@@ -73,3 +73,10 @@ if timeout 5 bash -c "</dev/tcp/$target/5514" 2>/dev/null; then
 else
     echo "WARNING: $target:5514 is not reachable now; rsyslog queues events on disk and retries." >&2
 fi
+
+# The DB server accepts status reports (script/statusReport.php) only from
+# registered routers, identified by the IPv4 address it sees.
+src=$(ip -4 route get "$target" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+echo
+echo "Register this node on the DB server, or its status reports are refused (HTTP 403):"
+echo "  Gatekeeper on $target -> Partners -> (partner) -> Add router, IP ${src:-<IPv4 of this node as seen by $target>}, netmask 255.255.255.255"
