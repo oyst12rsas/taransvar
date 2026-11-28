@@ -46,15 +46,17 @@ function operationsActivityBlockerLabel($blocker)
     return $labels[$blocker] ?? str_replace('_', ' ', (string)$blocker);
 }
 
-// The worker returns to "monitoring" between model calls, so a dead model
-// connection never shows in `status`. assessment_checked_at only advances after
-// a usable model decision; a model_request failure newer than it means every
-// call since has failed and all model-driven repair is halted.
+// The worker returns to "monitoring" between model calls, so failing AI
+// assessments never show in `status`. assessment_checked_at only advances after
+// a usable model decision. A model failure newer than it means no call has
+// produced a usable decision since, and all model-driven repair is halted.
+// model_request: the endpoint failed or was unreachable.
+// model_response: the endpoint answered but the reply was rejected.
 function operationsModelConnectionDown($agent): bool
 {
     if (!is_array($agent)) return false;
     $failure = $agent['last_failure'] ?? null;
-    if (!is_array($failure) || ($failure['stage'] ?? null) !== 'model_request') return false;
+    if (!is_array($failure) || !in_array($failure['stage'] ?? null, array('model_request', 'model_response'), true)) return false;
     $failedAt = $failure['checked_at'] ?? null;
     $assessedAt = $agent['assessment_checked_at'] ?? 0;
     return is_numeric($failedAt) && (float)$failedAt > (is_numeric($assessedAt) ? (float)$assessedAt : 0);
@@ -71,7 +73,10 @@ function operationsModelConnectionIssue($agent): ?string
     $open = count(array_filter(is_array($agent['issues'] ?? null) ? $agent['issues'] : array(),
         fn($item) => is_array($item) && ($item['status'] ?? '') !== 'solved'));
     $detail = is_string($failure['detail'] ?? null) && $failure['detail'] !== '' ? $failure['detail'] : 'reason not reported';
-    return 'AI model connection is down: '.$since.'. Last error at '.gmdate('Y-m-d H:i', (int)$failure['checked_at']).' UTC: '
+    $headline = $failure['stage'] === 'model_response'
+        ? 'AI assessments are failing (the model answers, but its replies are not usable decisions)'
+        : 'AI assessments are failing (the model endpoint is failing or unreachable)';
+    return $headline.': '.$since.'. Last error at '.gmdate('Y-m-d H:i', (int)$failure['checked_at']).' UTC: '
         .$detail.' Automated repair is halted'.($open ? '; '.$open.' open issue'.($open === 1 ? ' is' : 's are').' waiting' : '').'.';
 }
 

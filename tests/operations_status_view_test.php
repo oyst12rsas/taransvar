@@ -42,7 +42,7 @@ $down = array('status'=>'monitoring', 'last_assessment_status'=>'blocked', 'asse
     'last_failure'=>array('checked_at'=>1795888109, 'stage'=>'model_request', 'detail'=>'Model endpoint returned HTTP 500 <x>.'),
     'issues'=>array(array('status'=>'blocked'), array('status'=>'open'), array('status'=>'solved')));
 $issues = operationsStatusIssues($down);
-checkOperationsView(strpos($issues[0] ?? '', 'AI model connection is down') === 0, 'Model outage must be the first current issue');
+checkOperationsView(strpos($issues[0] ?? '', 'AI assessments are failing') === 0, 'Model outage must be the first current issue');
 checkOperationsView(strpos($issues[0], '2026-10-29') !== false && strpos($issues[0], 'HTTP 500') !== false
     && strpos($issues[0], '2 open issues are waiting') !== false, 'Model outage must give since, reason and impact');
 $html = operationsStatusDetails($down);
@@ -60,6 +60,13 @@ $other = $down;
 $other['last_failure']['stage'] = 'decision_validation';
 checkOperationsView(operationsModelConnectionIssue($other) === null, 'Non-model failures are not connection outages');
 checkOperationsView(operationsModelConnectionIssue(array('status'=>'monitoring')) === null, 'Reports without failures stay quiet');
+$rejected = $down;
+$rejected['last_failure'] = array('checked_at'=>1795891723, 'stage'=>'model_response',
+    'detail'=>'Model replied but the reply was rejected: Decision must contain a supported action');
+$message = operationsModelConnectionIssue($rejected);
+checkOperationsView(strpos($message ?? '', 'replies are not usable decisions') !== false
+    && strpos($message, 'supported action') !== false && strpos($message, 'HTTP 500') === false,
+    'A rejected reply must replace the older transport error');
 echo "Operations status view checks passed.\n";
 
 require __DIR__.'/../html/gatekeeper/func/unitsMore.php';
@@ -74,7 +81,7 @@ foreach (array(70 => null, 77 => null, 84 => null, 85 => 'yellow', 89 => 'yellow
 }
 checkOperationsView(diskStatusPercent('11G 8.5G 2.5G') === 77, 'Decimal disk sizes mismatch');
 $modelDot = array_values(array_filter(collectUnitIssues(array('operationsAgent' => $down), 0),
-    fn($issue) => strpos($issue['message'], 'AI model connection is down') === 0));
+    fn($issue) => strpos($issue['message'], 'AI assessments are failing') === 0));
 checkOperationsView(count($modelDot) === 1 && $modelDot[0]['severity'] === 'red', 'Model outage must be a red unit issue');
 
 $ssh = array_values(array_filter(collectUnitIssues(array('sshCtl' => array('missing' => array('manager SSH worker healthy', '<b>x</b>'))), 0), fn($issue) => $issue['label'] === 'SSH security'));
