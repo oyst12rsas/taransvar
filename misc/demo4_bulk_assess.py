@@ -50,10 +50,11 @@ def main():
     else: lines=traffic_rows(a.database,hours)
     candidates=parse_rows(lines,max(1,min(a.limit,50)))
     policy=json.dumps(candidates,sort_keys=True,separators=(",",":"))
+    observed_start=min((x["first_seen"] for x in candidates),default=started.replace(microsecond=0).isoformat())
+    observed_end=max((x["last_seen"] for x in candidates),default=datetime.now(timezone.utc).replace(microsecond=0).isoformat())
     output={"schema":"tarasec.demo4.bulk-assessment.v2","source":"traffic_table",
       "server_id":a.server_id,"server_name":a.server_name,
-      "observed_start":started.replace(microsecond=0).isoformat(),
-      "observed_end":datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+      "observed_start":observed_start,"observed_end":observed_end,
       "flow_count":sum(x["observations"] for x in candidates),"total_bytes":0,
       "ranking_basis":"observation_count_then_recency","candidates":candidates,
       "policy_hash":hashlib.sha256(policy.encode()).hexdigest(),
