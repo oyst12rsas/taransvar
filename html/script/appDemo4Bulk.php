@@ -18,6 +18,7 @@ try {
  if($_SERVER['REQUEST_METHOD']==='POST'){
   $b=json_decode(file_get_contents('php://input')?:'',true);
   if(!is_array($b)) bulkReply(400,['ok'=>false,'error'=>'invalid_json']);
+  if(($b['schema']??'')!=='tarasec.demo4.bulk-assessment.v2'||($b['source']??'')!=='traffic_table') bulkReply(400,['ok'=>false,'error'=>'traffic_table_assessment_required']);
   $id=(int)$unit['unitId'];$name=mb_substr((string)$unit['serverName'],0,128);
   $state=(string)($b['policy_state']??'observed');$candidates=$b['candidates']??[];
   if($id<1||$name===''||!in_array($state,['observed','approved','rejected'],true)||!is_array($candidates)||count($candidates)>50)
@@ -27,6 +28,7 @@ try {
   if($start==='1970-01-01 00:00:00'||$end==='1970-01-01 00:00:00'||$start>$end) bulkReply(400,['ok'=>false,'error'=>'invalid_observation_window']);
   $json=json_encode($candidates,JSON_UNESCAPED_SLASHES);$hash=(string)($b['policy_hash']??hash('sha256',$json));
   if(!preg_match('/^[a-f0-9]{64}$/',$hash)) bulkReply(400,['ok'=>false,'error'=>'invalid_policy_hash']);
+  if(!hash_equals(hash('sha256',$json),$hash)) bulkReply(400,['ok'=>false,'error'=>'policy_hash_mismatch']);
   $bytes=max(0,(int)($b['total_bytes']??0));$flows=max(0,(int)($b['flow_count']??0));
   $vpn=bulkBool($b['vpn_ready']??false);$fail=bulkBool($b['fail_closed_ready']??false);$control=bulkBool($b['control_ready']??false);
   $approved=$state==='approved'?date('Y-m-d H:i:s'):null;
