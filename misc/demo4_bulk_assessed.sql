@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS demo4BulkAssessment (
-  gatewayIp INT UNSIGNED NOT NULL,
-  serverId CHAR(36) NOT NULL,
+  unitId INT NOT NULL,
+  sourceIp INT UNSIGNED NOT NULL,
   serverName VARCHAR(128) NOT NULL,
   assessmentVersion INT UNSIGNED NOT NULL,
   observedStart DATETIME NOT NULL,
@@ -15,6 +15,6 @@ CREATE TABLE IF NOT EXISTS demo4BulkAssessment (
   controlReady TINYINT(1) NOT NULL DEFAULT 0,
   assessedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   approvedAt DATETIME NULL,
-  PRIMARY KEY (gatewayIp, serverId),
+  PRIMARY KEY (unitId),
   KEY demo4_bulk_assessed_at (assessedAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
