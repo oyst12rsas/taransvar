@@ -10,20 +10,20 @@ This is a new demo. The earlier selective tagged NetBird route remains available
 
 ## Mandatory server preflight
 
-Each participating server runs a bounded, read-only assessment before the demo. The collector ranks public destinations by observed bytes and flows, excludes private/link-local/multicast and NetBird CGNAT addresses, and emits a versioned policy candidate. A human must review it with `--approve`.
+Each participating **managed workload server** runs a bounded, read-only assessment before the demo. The collector reads that server's existing TaraSec `traffic` table and ranks public destinations by accumulated observation count and recency. It includes destination ports as review evidence, excludes private/link-local/multicast and NetBird CGNAT addresses, and emits a versioned policy candidate. The current table has no byte counter, so the tool must not claim to rank by bytes. A human must review it with `--approve`. Do not build the policy from the standard gateway: it has no representative Internet workload.
 
 Read-only example:
 
 ```bash
 clear
-python3 misc/demo4_bulk_assess.py --server-id "$(cat /etc/machine-id)" --server-name "$(hostname)" > /tmp/demo4-assessment.json
+python3 misc/demo4_bulk_assess.py > /tmp/demo4-assessment.json
 ```
 
 Review the JSON, then deliberately create the approved version:
 
 ```bash
 clear
-python3 misc/demo4_bulk_assess.py --server-id "$(cat /etc/machine-id)" --server-name "$(hostname)" --approve > /tmp/demo4-assessment-approved.json
+python3 misc/demo4_bulk_assess.py --approve > /tmp/demo4-assessment-approved.json
 ```
 
 Neither command changes routes, VPNs or firewall rules.
@@ -32,4 +32,12 @@ Neither command changes routes, VPNs or firewall rules.
 
 A server is ready only when the database has a fresh approved assessment and all three independently verified flags are true: customer VPN ready, fail-closed policy ready, and NetBird control plane ready. The API returns the missing conditions. The initial milestone does not activate a default route or kill switch; that requires a real ISP/VPN endpoint and a separate explicit local action.
 
-Install `misc/demo4_bulk_assessed.sql` on the DB, then POST the approved document plus the three readiness flags to `html/script/appDemo4Bulk.php` from a registered gateway. Do not include raw packets, credentials, hostnames containing secrets, or internal destination lists beyond the reviewed candidates.
+Install `misc/demo4_bulk_assessed.sql` on the DB. Run and submit the report **on the managed server** after that server is registered and has recently checked in to TaraSec:
+
+```bash
+clear
+sudo python3 misc/demo4_bulk_assess.py --approve \
+  --submit-url https://DB-SERVER/script/appDemo4Bulk.php
+```
+
+Add `--vpn-ready`, `--fail-closed-ready`, and `--control-ready` only after each condition is actually verified. The API derives unit identity and name from the registered source server; it does not trust caller-supplied identity. The standard gateway and app only read the combined readiness result. Do not include raw packets, credentials, hostnames containing secrets, or internal destination lists beyond the reviewed candidates.
