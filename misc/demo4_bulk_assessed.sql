@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS demo4BulkAssessment (
+  gatewayIp INT UNSIGNED NOT NULL,
+  serverId CHAR(36) NOT NULL,
+  serverName VARCHAR(128) NOT NULL,
+  assessmentVersion INT UNSIGNED NOT NULL,
+  observedStart DATETIME NOT NULL,
+  observedEnd DATETIME NOT NULL,
+  totalBytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  flowCount BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  candidateJson JSON NOT NULL,
+  policyHash CHAR(64) NOT NULL,
+  policyState ENUM('observed','approved','expired','rejected') NOT NULL DEFAULT 'observed',
+  vpnReady TINYINT(1) NOT NULL DEFAULT 0,
+  failClosedReady TINYINT(1) NOT NULL DEFAULT 0,
+  controlReady TINYINT(1) NOT NULL DEFAULT 0,
+  assessedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  approvedAt DATETIME NULL,
+  PRIMARY KEY (gatewayIp, serverId),
+  KEY demo4_bulk_assessed_at (assessedAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
