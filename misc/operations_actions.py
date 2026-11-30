@@ -172,9 +172,15 @@ def perform_resource(decision, config, run, trusted):
     return run([str(trusted(config['assistance_executable']))], 30)
 
 
-def prune_upgrade_dumps(directory=Path('/var/lib/tarasec/upgrade')):
-    """Retain two newest completed SQL dumps; never touch other recovery files."""
-    result = {'removed': 0, 'freed_bytes': 0, 'status': 'unchanged'}
+# Standard upgrades name backup folders by UTC time; managed (daily) upgrades
+# by epoch seconds. Both hold database/taransvar.sql.
+UPGRADE_BACKUP_NAME = re.compile(r'(?:[0-9]{8}T[0-9]{6}\.[0-9]{6}Z|daily-[0-9]{1,12})')
+
+
+def prune_upgrade_dumps(directory=Path('/var/lib/tarasec/upgrade'), keep=2):
+    """Retain the newest `keep` completed SQL dumps; never touch other recovery files."""
+    keep = max(1, int(keep))
+    result = {'removed': 0, 'freed_bytes': 0, 'status': 'unchanged', 'kept_newest': keep}
     try:
         if not directory.exists():
             return result
@@ -189,7 +195,7 @@ def prune_upgrade_dumps(directory=Path('/var/lib/tarasec/upgrade')):
                 return dict(result, status='upgrade_busy')
             complete = []
             for path in sorted((directory / 'backups').glob('*/database/taransvar.sql')):
-                if (not re.fullmatch(r'[0-9]{8}T[0-9]{6}\.[0-9]{6}Z', path.parent.parent.name)
+                if (not UPGRADE_BACKUP_NAME.fullmatch(path.parent.parent.name)
                         or path.resolve() != path.absolute()
                         or not stat.S_ISREG(path.lstat().st_mode)):
                     continue
@@ -200,7 +206,9 @@ def prune_upgrade_dumps(directory=Path('/var/lib/tarasec/upgrade')):
                     stream.seek(max(0, info.st_size - 8192))
                     if b'-- Dump completed on' in stream.read():
                         complete.append((path, info))
-            for path, info in complete[:-2]:
+            # Newest by when the dump was written, across both naming styles.
+            complete.sort(key=lambda item: (item[1].st_mtime_ns, item[0].parent.parent.name))
+            for path, info in complete[:-keep]:
                 current = path.lstat()
                 if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
                         info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns):
@@ -235,7 +243,9 @@ def automatic_log_rotation(policy, evidence, state, now, run, save, record):
         after = pressure(config)
     backup_result = None
     if after['disk_used_percent'] >= float(config.get('disk_used_percent', 85)):
-        backup_result = prune_upgrade_dumps()
+        # At critical usage keep only the newest completed dump; otherwise two.
+        critical = after['disk_used_percent'] >= float(config.get('disk_critical_percent', 90))
+        backup_result = prune_upgrade_dumps(keep=1 if critical else 2)
         after = pressure(config)
     state['last_log_rotation'] = {
         'checked_at': now, 'exit_code': result['exit_code'],
