@@ -31,6 +31,15 @@ function upgradeRolloutUnitProblems(array $r, string $candidate, int $generation
     if ((string)($r['lnk']??'')!=='1') $problems[]='taralink is not running';
     return $problems;
 }
+/**
+ * Observation period before promotion. 23 h, so a candidate that turns healthy in one nightly
+ * window (03:00–03:10) can promote in time for the next one. 86400 is the value older installers
+ * wrote into policy.json (no page sets it), so it is read as the new default. Minimum 1 h.
+ */
+function upgradeRolloutSoakSeconds(array $policy): int {
+    $s=is_numeric($policy['soak_seconds']??null) ? (int)$policy['soak_seconds'] : 82800;
+    return max(3600, $s===86400 ? 82800 : $s);
+}
 /** How many test units must be healthy on the candidate (default 2, never more than are assigned). */
 function upgradeRolloutRequiredUnits(array $policy, int $assigned): int {
     $n=is_numeric($policy['min_healthy_units']??null) ? (int)$policy['min_healthy_units'] : 2;
@@ -62,7 +71,7 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
         if (!$healthy || $now-($state['last_observed_at']??0)>180) unset($state['healthy_since']);
         if ($healthy) $state['healthy_since']??=$now;
         $state['last_observed_at']=$now;
-        $soak=max(3600,(int)($policy['soak_seconds']??86400));
+        $soak=upgradeRolloutSoakSeconds($policy);
         if (empty($state['failed'])&&$healthy&&$now-($state['healthy_since']??$now)>=$soak) {
             $state['stable_revision']=$candidate;
             $state['stable_version']=$state['candidate_version'];

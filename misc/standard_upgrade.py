@@ -1125,7 +1125,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         os.chown(rollout, 0, grp.getgrnam('www-data').gr_gid)
         os.chmod(rollout, 0o770)
         if not (rollout / 'policy.json').exists():
-            atomic(rollout / 'policy.json', json.dumps(dict(paused=True, canaries=[], generation=1, soak_seconds=86400))+'\n', 0o660)
+            atomic(rollout / 'policy.json', json.dumps(dict(paused=True, canaries=[], generation=1, soak_seconds=82800))+'\n', 0o660)
             os.chown(rollout / 'policy.json', 0, grp.getgrnam('www-data').gr_gid)
     elif name == 'operations':
         backup(Path('/usr/local/lib/tarasec-operations'), directory)
