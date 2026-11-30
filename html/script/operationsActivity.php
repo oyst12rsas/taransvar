@@ -36,16 +36,18 @@ try {
     // Missing tables/columns fail closed; never silently omit an unsupported demo.
     // Every check is bounded in time, so one abandoned row can never block
     // reboots on every demo node indefinitely (issue #366).
+    // Source names are a contract with misc/operations_activity.py DEMO_SOURCES;
+    // gateways drop unknown names, so rename only together with that list.
     $queries=[
-        'demo_ssh' => "SELECT EXISTS(SELECT 1 FROM demoSshSession WHERE state IN ('awaiting_node_a','demo_infected','awaiting_node_b','owner_clear_required') AND expires>NOW()) active",
+        'demoSshSession' => "SELECT EXISTS(SELECT 1 FROM demoSshSession WHERE state IN ('awaiting_node_a','demo_infected','awaiting_node_b','owner_clear_required') AND expires>NOW()) active",
         // Planned or actual release time plus the 10-minute observation window
         // and 5 minutes of slack. All Demo 3 times are stored in UTC.
-        'demo_assistance' => "SELECT EXISTS(SELECT 1 FROM demoAssistanceSession WHERE state IN ('active','contained','releasing') AND COALESCE(releaseAt,DATE_ADD(blockAt,INTERVAL containmentSeconds SECOND),startsAt)>DATE_SUB(UTC_TIMESTAMP(),INTERVAL 900 SECOND)) active",
-        'demo4' => 'SELECT EXISTS(SELECT 1 FROM demo4Session WHERE expiresAt>NOW()) active',
-        'demo5' => "SELECT EXISTS(SELECT 1 FROM demo5Session WHERE state NOT IN ('released','expired') AND expiresAt>NOW()) active",
+        'demoAssistanceSession' => "SELECT EXISTS(SELECT 1 FROM demoAssistanceSession WHERE state IN ('active','contained','releasing') AND COALESCE(releaseAt,DATE_ADD(blockAt,INTERVAL containmentSeconds SECOND),startsAt)>DATE_SUB(UTC_TIMESTAMP(),INTERVAL 900 SECOND)) active",
+        'demo4Session' => 'SELECT EXISTS(SELECT 1 FROM demo4Session WHERE expiresAt>NOW()) active',
+        'demo5Session' => "SELECT EXISTS(SELECT 1 FROM demo5Session WHERE state NOT IN ('released','expired') AND expiresAt>NOW()) active",
         // Demo infections without their own session expiry: count only while
         // seen within the last day. Session-backed demos are covered above.
-        'demo_infection' => "SELECT EXISTS(SELECT 1 FROM internalInfections WHERE active=b'1' AND why LIKE 'DEMO:%' AND GREATEST(inserted,lastSeen)>DATE_SUB(NOW(),INTERVAL 1 DAY)) active"
+        'demoInfection' => "SELECT EXISTS(SELECT 1 FROM internalInfections WHERE active=b'1' AND why LIKE 'DEMO:%' AND GREATEST(inserted,lastSeen)>DATE_SUB(NOW(),INTERVAL 1 DAY)) active"
     ];
     $sources=[];
     foreach ($queries as $source=>$sql) {
@@ -72,7 +74,7 @@ try {
         'kernel_running'=>is_array($status) && (string)($status['knl']??'')==='1',
         'link_running'=>is_array($status) && (string)($status['lnk']??'')==='1',
         'checked_at'=>time(),'complete'=>true,'active_demo'=>$active,'active_demo_sources'=>$sources,
-        'rollout'=>$rollout,'scope'=>'all central demo sessions and active DEMO infections']);
+        'rollout'=>$rollout,'scope'=>'all central demo sessions and active DEMO infections, each time-bounded']);
 } catch(Throwable $e) {
     error_log('Operations activity feed unavailable: '.get_class($e));
     operationsActivityReply(503,['complete'=>false]);
