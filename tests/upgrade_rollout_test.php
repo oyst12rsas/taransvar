@@ -102,4 +102,10 @@ $s6=[];upgradeRolloutEvaluate($p4,$s6,[],'100.68.2.1',$c,10,$now2);
 $bad=$good;$bad['software']['managed_upgrade']['status']='failed';
 for($t=$now2+60;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p4,$s6,$at($two+['100.68.2.3'=>$bad],$t),'100.68.9.9','',0,$t);
 verify(!$a['allowed']&&!empty($s6['failed']),'A failed upgrade on a third unit still holds the rollout');
+verify(upgradeRolloutSoakSeconds([])===82800&&upgradeRolloutSoakSeconds(['soak_seconds'=>86400])===82800&&upgradeRolloutSoakSeconds(['soak_seconds'=>3600])===3600&&upgradeRolloutSoakSeconds(['soak_seconds'=>60])===3600&&upgradeRolloutSoakSeconds(['soak_seconds'=>172800])===172800,'Observation period defaults to 23 h, legacy 24 h is upgraded, minimum 1 h');
+// Healthy from 03:10 one night, promoted by 03:05 the next.
+$p7=['paused'=>false,'canaries'=>['100.68.3.1','100.68.3.2'],'generation'=>7,'soak_seconds'=>86400];$s7=[];$n7=200000;
+upgradeRolloutEvaluate($p7,$s7,[],'100.68.3.1',$c,10,$n7);$units7=['100.68.3.1'=>$good,'100.68.3.2'=>$good];
+for($t=$n7+60;$t<=$n7+82800+60;$t+=120) $a=upgradeRolloutEvaluate($p7,$s7,$at($units7,$t),'100.68.9.9','',0,$t);
+verify($a['allowed']&&$a['target_revision']===$c,'Legacy 24 h policy promotes after 23 h');
 echo "Staged rollout and task visibility checks passed\n";

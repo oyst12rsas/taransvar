@@ -30,7 +30,7 @@ function upgradeRollout() {
     }
     $p=json_decode(file_get_contents($dir.'/policy.json'),true)??[];
     $s=is_file($dir.'/state.json')?json_decode(file_get_contents($dir.'/state.json'),true):[];
-    print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. Fleet units wait until enough test units (two by default) have sent fresh, healthy reports for 24 hours; a failed upgrade on any test unit holds the rollout. Tasks marked being_tested run only on designated test units. Tasks requiring manual installation or local testing are skipped and flagged red.</p>';
+    print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. Fleet units wait until enough test units (two by default) have sent fresh, healthy reports for 23 hours (so a release healthy after one night&rsquo;s window reaches the fleet in the next); a failed upgrade on any test unit holds the rollout. Tasks marked being_tested run only on designated test units. Tasks requiring manual installation or local testing are skipped and flagged red.</p>';
     print '<p>Status: '.(!empty($p['paused'])?'Paused':(!empty($s['failed'])?'Held after test failure':'Running')).'</p>';
     print '<p>Candidate: '.$esc($s['candidate_revision']??'none').'<br>Fleet release: '.$esc($s['stable_revision']??'not yet promoted').'</p>';
     upgradeRolloutPrintDiagnosis($p,is_array($s)?$s:[],$esc);
@@ -52,7 +52,7 @@ function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc): void {
     $checked=isset($s['units_checked_at']) ? (int)$s['units_checked_at'] : null;
     print '<p>Candidate nominated '.(isset($s['candidate_at']) ? $esc(upgradeRolloutAge(max(0,$now-(int)$s['candidate_at']))).' ago' : 'at an unknown time')
         .'. Last evaluated '.($checked ? $esc(upgradeRolloutAge(max(0,$now-$checked))).' ago' : 'never').' (evaluation runs whenever a unit asks for its rollout decision).</p>';
-    $soak=max(3600,(int)($p['soak_seconds']??86400));
+    $soak=upgradeRolloutSoakSeconds($p);
     $required=upgradeRolloutRequiredUnits($p,count($p['canaries']));
     $ready=count(array_filter($p['canaries'],static fn($ip)=>($s['units'][$ip]??null)===[]));
     if (($s['stable_revision']??'')===($s['candidate_revision']??'')) print '<p>The candidate has been promoted to the fleet.</p>';
