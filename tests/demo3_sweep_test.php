@@ -33,8 +33,11 @@ function sessionS(mysqli $db,string $state,string $releaseAgo,?int $releaseReque
 function stateS(mysqli $db,int $sid):array {return $db->query("SELECT state,releaseRequestId,closedAt FROM demoAssistanceSession WHERE sessionId=$sid")->fetch_assoc();}
 
 $feed=file_get_contents(__DIR__.'/../html/script/operationsActivity.php');
-preg_match('/\'demo_assistance\' => "([^"]+)"/',$feed,$m) || throw new RuntimeException('demo_assistance check not found');
+preg_match('/\'demoAssistanceSession\' => "([^"]+)"/',$feed,$m) || throw new RuntimeException('demoAssistanceSession check not found');
 $activityCheck=$m[1];
+preg_match_all('/^\s*\'([A-Za-z0-9]+)\' => [\'"]SELECT/m',$feed,$names);
+// Contract with the gateway observer (DEMO_SOURCES): it drops unknown names.
+checkS($names[1]===['demoSshSession','demoAssistanceSession','demo4Session','demo5Session','demoInfection'],'activity feed reports the source names gateways accept');
 function activeS(mysqli $db,string $sql):bool {return (bool)$db->query($sql)->fetch_assoc()['active'];}
 
 $orphan=sessionS($db,'releasing','4 DAY',99);
