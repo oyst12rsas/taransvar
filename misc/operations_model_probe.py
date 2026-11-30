@@ -10,7 +10,7 @@ if '--deployed-runtime' in sys.argv:
     sys.path.insert(0, '/usr/local/lib/tarasec-operations')
 from operations_agent import model, trusted, diagnostic_feedback
 from operations_prompt import build_prompt, validate_decision, progress_feedback
-from operations_tools import gateway_tools, resolve_tool
+from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 
 
 def connection_check():
@@ -113,6 +113,7 @@ def progression_probe(policy, quiet_verified=False):
             _available_tools=list(gateway_tools(policy,evidence,snapshot))), build_prompt(manual, policy,
             snapshot, evidence, previous, {}, {}))
         try:
+            decision = normalize_tool_reference(decision, gateway_tools(policy,evidence,snapshot))
             decision = validate_decision(decision)
             if decision['action'] == 'tool':
                 decision = resolve_tool(decision, gateway_tools(policy,evidence,snapshot))

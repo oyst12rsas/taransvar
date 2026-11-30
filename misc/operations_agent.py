@@ -15,7 +15,7 @@ from operations_model_errors import read_model_http_error
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
 from operations_prompt import build_prompt, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
-from operations_tools import gateway_tools, resolve_tool
+from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
 from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report
 from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
@@ -456,6 +456,7 @@ def main():
             state['current_stage'] = 'decision_validation'
 
             try:
+                decision = normalize_tool_reference(decision, gateway_tools(policy, diagnostic_results, snapshot))
                 decision = validate_decision(decision, allow_escalate=not escalated)
                 if decision['action'] == 'escalate':
                     # Beyond the routine model's paygrade: hand the same evidence to

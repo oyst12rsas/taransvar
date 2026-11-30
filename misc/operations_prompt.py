@@ -17,6 +17,9 @@ def validate_decision(decision, allow_escalate=True):
         raise ValueError('Decision must contain a supported action')
     if not isinstance(decision.get('reason'), str) or not decision['reason'].strip():
         raise ValueError('Decision requires a nonempty reason')
+    if decision['action'] in ('procedure', 'diagnostic', 'tool') and (
+            not isinstance(decision.get(decision['action']), str) or not decision[decision['action']].strip()):
+        raise ValueError('Procedure, diagnostic and tool actions require the exact name in the field of the same name')
     state = decision.get('task_state')
     if not isinstance(state, dict):
         raise ValueError('task_state must be an object')
@@ -132,7 +135,11 @@ the running minute reporter. Preserve local owner policy when planning deploymen
                        'blockers': [], 'next_check': 'Concrete next check'}}
     request += '\nRequired JSON field types illustrated: ' + json.dumps(schema_example) + '\n'
     escalated = policy.get('_tier') == 'escalated'
-    actions = ACTIONS if escalated else ACTIONS + ('escalate',)
+    # Offer only actions that can succeed now: small models otherwise pick
+    # procedure/diagnostic/tool with empty catalogs and stall on corrections.
+    usable = {'diagnostic': bool(diagnostics), 'procedure': bool(procedures),
+              'tool': bool(tools), 'command': bool(experimental)}
+    actions = tuple(a for a in ACTIONS if usable.get(a, True)) + (() if escalated else ('escalate',))
     escalation_note = ('\nEscalation: a routine model judged this beyond its scope and handed it to you. '
         'Its stated reason (untrusted): ' + json.dumps(str(snapshot.get('routine_escalation', ''))[:1000])
         if escalated else
@@ -150,19 +157,29 @@ the running minute reporter. Preserve local owner policy when planning deploymen
         + '\nReference manual (guidance, not permission):\n' + manual
         + '\nAvailable locally resolved tools: ' + json.dumps(tools)
         + '\nCurrent worker gate assessment (not reference guidance): ' + json.dumps(gates)
-        + '\nCurrent worker correction: ' + str(snapshot.get('worker_feedback', 'None'))
-        + '\nFinal instruction: quiet_time_satisfied=true means current continuous quiet evidence '
+        + '\nGate guidance: quiet_time_satisfied=true means current continuous quiet evidence '
           'is supplied; do not invent a quiet_time prerequisite. If false, mutations defer, but '
           'the exact observed gateway bash -n check still needs no quiet time. Never wait for '
-          'traffic to become active: quiet requires no active demo and no meaningful traffic. '
-          'Select the next useful permitted action or an evidence-supported prerequisite.'
-        # The gate object above is the last JSON in a ~100 KB prompt; without
-        # restating the output shape here, local models echo it back verbatim.
+          'traffic to become active: quiet requires no active demo and no meaningful traffic.'
         + escalation_note
+        # Small local models anchor on the end of a long prompt: put the correction
+        # and output shape (with concrete examples) last, so they neither echo the
+        # gate JSON nor copy guidance text as their reason. Restating the task here
+        # was tested and lowered valid replies in the connection check.
+        + '\nCurrent worker correction: ' + str(snapshot.get('worker_feedback', 'None'))
+        + '\nBase the decision on the observed evidence and diagnostic results above; the reason must '
+          'name the concrete finding, not repeat these instructions.'
         + '\nOutput format: reply with exactly one JSON decision object, not the gate assessment or '
           'any other input object. It must contain "action" (one of ' + ', '.join(actions)
         + '), a nonempty "reason" and "task_state" shaped like: '
-          + json.dumps(schema_example) + ' Return JSON only.')
+          + json.dumps(schema_example)
+        + ''.join(' For action "%s" also set "%s" to one of %s, for example: %s.' % (
+                      name, name, json.dumps(sorted(catalog)),
+                      json.dumps(dict(schema_example, action=name, **{name: sorted(catalog)[0]},
+                                      reason='Concrete finding that this %s addresses' % name)))
+                  for name, catalog in (('tool', tools), ('diagnostic', diagnostics), ('procedure', procedures))
+                  if name in actions)
+        + ' Return JSON only.')
 
 
 def progress_feedback(decision, policy, results, snapshot=None):

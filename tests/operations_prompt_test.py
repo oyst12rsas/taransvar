@@ -38,6 +38,18 @@ class PromptTest(unittest.TestCase):
         self.assertIn('ROUTINE_REASON',paid)
         self.assertNotIn('escalate)',paid[paid.index('Output format'):])
         self.assertNotIn(', escalate',paid[paid.index('Output format'):])
+    def test_only_usable_actions_are_offered_with_examples(self):
+        text=build_prompt('',dict(mode='inspect'),{},{},{},{},{})
+        output=text[text.index('Output format'):]
+        for absent in ('diagnostic','procedure','tool,','command'):
+            self.assertNotIn(absent,output.split('"action" (one of ')[1].split(')')[0])
+        text=build_prompt('',dict(mode='demo'),{},{},{},{'p1':{}},{'ssh_access':{}})
+        output=text[text.index('Output format'):]
+        self.assertIn('"diagnostic": "ssh_access"',output);self.assertIn('"procedure": "p1"',output)
+    def test_catalog_actions_require_their_name(self):
+        for action in ('procedure','diagnostic','tool'):
+            with self.assertRaises(ValueError):
+                validate_decision(dict(action=action,reason='r',task_state=dict(goal='g',verified=[],pending=[],blockers=[],next_check='n')))
     def test_production_cannot_receive_demo_permission(self):
         text=build_prompt('',dict(mode='production',execute=True,allow_experimental_commands=True),{},{},{},{},{})
         self.assertIn('command action is DISABLED',text)
