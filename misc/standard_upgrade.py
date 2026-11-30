@@ -366,7 +366,7 @@ def feature_guidance(name, root=Path('/')):
         print('  3. Open a second terminal on your workstation for testing.')
         print('     For guidance, you can use Codex CLI or Claude Code in that terminal.')
         print('\nAfter enabling')
-        print(f'  Select {nickname} in Machine control and approve a temporary SSH window.')
+        print(f'  Google sign-in alone does not open SSH: select {nickname} in Machine control and approve a temporary SSH window.')
         print('  Test a fresh login from the second terminal. New SSH connections are blocked outside an approved window.')
         print()
     elif name == 'honeypot':

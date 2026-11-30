@@ -3,6 +3,7 @@ import sys
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parents[1] / 'misc'))
 import importlib.util
 import io
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -610,7 +611,9 @@ class UpgradeTests(unittest.TestCase):
         self.assertFalse((self.root/'backup/taransvar.sql').exists())
 
     def test_current_schema_needs_no_dump_or_space(self):
-        with patch.object(u.shutil,'which',side_effect=lambda name:name),patch.object(u,'run',return_value=Mock(stdout='100')) as run,patch.object(u.shutil,'disk_usage') as disk:
+        # Use the checkout's latest migration so a new schema version cannot stale this test.
+        latest=max(map(int,re.findall(r'^#version\s+(\d+)\b',(u.REPO/'misc/install.sql').read_text(),re.M)))
+        with patch.object(u.shutil,'which',side_effect=lambda name:name),patch.object(u,'run',return_value=Mock(stdout=str(latest))) as run,patch.object(u.shutil,'disk_usage') as disk:
             result=u.apply_feature('database',self.root/'backup')
         self.assertEqual(result['migration'],'not_needed')
         self.assertEqual(run.call_count,1)
