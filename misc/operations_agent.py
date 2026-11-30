@@ -18,7 +18,7 @@ from operations_prompt import build_prompt, validate_decision, progress_feedback
 from operations_tools import gateway_tools, resolve_tool
 from operations_reporting import local_report, stage_error
 from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report
-from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed
+from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
 from operations_policy import maintenance_enabled, effective_policy
@@ -161,7 +161,7 @@ def model(policy, prompt):
     return decision
 
 
-SAFE_ERRORS = frozenset({'Unknown model provider', 'Configure the direct OpenAI model name', 'Direct model response refused or incomplete', 'Direct OpenAI key is empty', 'Interrupted command requires owner reconciliation before more commands: run operations_agent.py --reconcile after checking it', 'Symlink log paths are prohibited', 'Assistance adapter not configured', 'Disposable log must be a regular file', 'Configure an HTTPS Flowise agent prediction URL without embedded credentials', 'Policy/procedure path must be root owned and not group/world writable', 'Experimental commands require explicit demo authorization', 'Invalid service name', 'Use the separately governed reboot action', 'Invalid or repeated diagnostic request', 'Resource action requires Demo or Production mode and measured pressure', 'Service is not designated nonessential', 'Approved procedure changed', 'Disposable logs must be explicit paths under /var/log', 'Command must be a bounded argv array with an absolute executable', 'Log is not explicitly disposable', 'Log changed type', 'Task state must be an object', 'Model must return one JSON decision', 'Procedure lacks matching deployment-test evidence', 'Daily reboot limit reached', 'Unknown model action', 'Command requires reason, expected result and recovery plan', 'Local policy prohibits autonomous mutation', 'Unknown resource operation', 'Reboot disabled by local owner policy', 'Model response too large'})
+SAFE_ERRORS = frozenset({'Unknown model provider', 'Configure the direct OpenAI model name', 'Direct model response refused or incomplete', 'Direct OpenAI key is empty', 'Interrupted command requires owner reconciliation before more commands: run operations_agent.py --reconcile after checking it', 'Symlink log paths are prohibited', 'Assistance adapter not configured', 'Disposable log must be a regular file', 'Configure an HTTPS Flowise agent prediction URL without embedded credentials', 'Policy/procedure path must be root owned and not group/world writable', 'Experimental commands require explicit demo authorization', 'Invalid service name', 'Use the separately governed reboot action', 'Invalid or repeated diagnostic request', 'Resource action requires Demo or Production mode and measured pressure', 'Service is not designated nonessential', 'Approved procedure changed', 'Disposable logs must be explicit paths under /var/log', 'Command must be a bounded argv array with an absolute executable', 'Log is not explicitly disposable', 'Log changed type', 'Task state must be an object', 'Model must return one JSON decision', 'Procedure lacks matching deployment-test evidence', 'Daily reboot limit reached', 'Unknown model action', 'Command requires reason, expected result and recovery plan', 'Local policy prohibits autonomous mutation', 'Unknown resource operation', 'Reboot disabled by local owner policy', 'Model response too large', 'Escalation requires the direct OpenAI provider'})
 
 def safe_error(error):
     if type(error) is ValueError and str(error) in SAFE_ERRORS:
@@ -416,6 +416,8 @@ def main():
         record({'diagnostic': 'deployment_status', 'result': deployment})
         state['diagnostics'] = diagnostic_results
         save(path, state)
+        active = policy  # routine tier; switches to the paid tier only on escalate
+        paid_tier = escalation_policy(policy)  # misconfiguration blocks visibly, not as model feedback
         for round_number in range(4):
             # Diagnostics/model calls can outlive freshness; obtain a new sample
             # for each decision and still recheck independently at dispatch.
@@ -427,22 +429,23 @@ def main():
             snapshot['action_history'] = state.get('action_history', [])
             snapshot['boot_id'] = state.get('boot_id')
             save(path, state)
-            prompt = build_prompt(instructions, policy, snapshot, diagnostic_results,
+            prompt = build_prompt(instructions, active, snapshot, diagnostic_results,
                 state.get('task_state', {}), available,
                 remaining_diagnostics(diagnostic_results, round_number))
-            request_policy = dict(policy, _remaining_diagnostics=list(
+            request_policy = dict(active, _remaining_diagnostics=list(
                 remaining_diagnostics(diagnostic_results, round_number)),
                 _eligible_procedures=list(available),
                 _available_tools=list(gateway_tools(policy, diagnostic_results, snapshot)))
-            if not reserve_call(state, policy):
-                state['status'] = 'model_budget_deferred'
+            escalated = active is not policy
+            if not reserve_call(state, active):
+                state['status'] = 'escalation_budget_deferred' if escalated else 'model_budget_deferred'
                 save(path, state)
-                record({'model_budget_deferred': True})
+                record({state['status']: True})
                 return
             if round_number == 0:
                 mark_issue_assessed(state, time.time())
             state['current_stage'] = 'model_request'
-            state['model_provider'] = 'openai' if policy.get('model_provider') == 'openai' else 'flowise'
+            state['model_provider'] = 'openai' if active.get('model_provider') == 'openai' else 'flowise'
             save(path, state)
             request_started = time.monotonic()
             record({'model_request_start': state['model_provider'], 'round': round_number,
@@ -453,11 +456,27 @@ def main():
             state['current_stage'] = 'decision_validation'
 
             try:
-                decision = validate_decision(decision)
+                decision = validate_decision(decision, allow_escalate=not escalated)
+                if decision['action'] == 'escalate':
+                    # Beyond the routine model's paygrade: hand the same evidence to
+                    # the paid tier in the next round, or park it for an operator.
+                    record({'model_escalation_requested': state['model_provider']})
+                    paid = paid_tier
+                    if paid is None or round_number == 3:
+                        state['status'] = 'needs_escalation'
+                        state['summary'] = ('Routine model escalated; ' + ('no paid model configured: ' if paid is None
+                            else 'no rounds left for the paid model: ') + decision['reason'][:3000])
+                        state['task_state'] = decision['task_state']
+                        save(path, state)
+                        return
+                    active = paid
+                    snapshot['routine_escalation'] = decision['reason']
+                    snapshot.pop('worker_feedback', None)
+                    continue
                 if decision['action'] == 'tool':
                     record({'tool_selection': decision.get('tool')})
                     decision = resolve_tool(decision, gateway_tools(policy, diagnostic_results, snapshot))
-                    decision = validate_decision(decision)
+                    decision = validate_decision(decision, allow_escalate=False)
             except ValueError as error:
                 # Schema messages are fixed strings, never response text.
                 feedback = str(error)

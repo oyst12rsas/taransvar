@@ -58,11 +58,13 @@ def progress(state, now=None):
             event(item, 'progress', now, dict(worker_status=status, action='other_issue'))
             continue
         item['status'] = ('verification_pending' if selected and status in ('command_executed', 'procedure_ok', 'resource_ok') and result.get('read_only') is not True
-                          else 'blocked' if status in ('blocked', 'model_stalled', 'model_budget_deferred', 'command_failed', 'procedure_failed')
+                          else 'blocked' if status in ('blocked', 'model_stalled', 'model_budget_deferred', 'command_failed', 'procedure_failed',
+                                             'needs_escalation', 'escalation_budget_deferred')
                           else 'pending')
         item['checked_at'] = now
         item['blocker'] = detail['blocker'] or (status if item['status'] == 'blocked' else None)
-        item['next_action_at'] = now + (3600 if status == 'model_budget_deferred' else 900)
+        item['next_action_at'] = now + (3600 if status in ('model_budget_deferred', 'needs_escalation',
+                                                           'escalation_budget_deferred') else 900)
         # Commands stay local: model argv may contain sensitive data.
         if selected and decision.get('argv'):
             item['commands'] = decision['argv']

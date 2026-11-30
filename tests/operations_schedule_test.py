@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
-from operations_schedule import choose_trigger, reserve_call
+from operations_schedule import choose_trigger, reserve_call, escalation_policy
 
 class ScheduleTests(unittest.TestCase):
     def evidence(self, disk=60, memory=50, used=1000, triggered=False):
@@ -28,7 +28,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertIsNone(choose_trigger(state, {}, self.evidence(used=20000000), [], 1061))
     def test_every_call_counts_including_retries(self):
         state = {}
-        policy = {'model_schedule': {'max_calls_per_hour': 2}}
+        policy = {'model_provider': 'openai', 'model_schedule': {'max_calls_per_hour': 2}}
         self.assertTrue(reserve_call(state, policy, 10000))
         self.assertTrue(reserve_call(state, policy, 10001))
         self.assertFalse(reserve_call(state, policy, 10002))
@@ -37,6 +37,38 @@ class ScheduleTests(unittest.TestCase):
         evidence = dict(self.evidence(), reboot_required=True)
         self.assertEqual(choose_trigger({}, {}, evidence, [], 10000), 'reboot_required')
         self.assertIsNone(choose_trigger(dict(last_model_pressure=evidence), {}, evidence, [], 10000))
+
+    def test_self_hosted_provider_is_not_budgeted(self):
+        state = {}
+        policy = {'model_provider': 'flowise', 'model_schedule': {'max_calls_per_hour': 1, 'max_calls_per_day': 1}}
+        self.assertTrue(all(reserve_call(state, policy, 10000 + n) for n in range(20)))
+        self.assertTrue(reserve_call({}, {'model_schedule': {'max_calls_per_hour': 1}}, 10000))
+
+    def test_zero_budget_disables_model_for_every_provider(self):
+        for provider in ('openai', 'flowise'):
+            self.assertFalse(reserve_call({}, {'model_provider': provider,
+                                               'model_schedule': {'max_calls_per_day': 0}}, 10000))
+
+    def test_self_hosted_calls_do_not_consume_paid_budget(self):
+        state = {}
+        for n in range(10):
+            reserve_call(state, {'model_provider': 'flowise'}, 10000 + n)
+        paid = {'model_provider': 'openai', 'model_schedule': {'max_calls_per_hour': 1}}
+        self.assertTrue(reserve_call(state, paid, 10020))
+        self.assertFalse(reserve_call(state, paid, 10021))
+
+    def test_escalation_policy_is_paid_tier_with_own_budget(self):
+        self.assertIsNone(escalation_policy({'model_provider': 'flowise'}))
+        base = {'model_provider': 'flowise', 'model_url': 'https://x', 'model_schedule': {'max_calls_per_day': 32},
+                'escalation': {'model_provider': 'openai', 'openai_model': 'm', 'openai_key_file': '/k',
+                               'model_schedule': {'max_calls_per_day': 4}}}
+        paid = escalation_policy(base)
+        self.assertEqual(paid['model_provider'], 'openai')
+        self.assertEqual(paid['model_schedule'], {'max_calls_per_day': 4})
+        self.assertEqual(paid['_tier'], 'escalated')
+        self.assertNotIn('escalation', paid)
+        with self.assertRaises(ValueError):
+            escalation_policy({'escalation': {'model_provider': 'flowise'}})
 
     def test_zero_budget_disables_model(self):
         self.assertFalse(reserve_call({}, {'model_schedule': {'max_calls_per_day': 0}}, 10000))

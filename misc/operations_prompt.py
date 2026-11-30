@@ -8,9 +8,12 @@ from operations_policy import experimental_enabled, effective_policy
 from operations_reboot import permission as reboot_permission
 
 
-def validate_decision(decision):
-    if not isinstance(decision, dict) or decision.get('action') not in (
-            'report', 'diagnostic', 'procedure', 'command', 'resource', 'reboot', 'tool'):
+ACTIONS = ('report', 'diagnostic', 'procedure', 'command', 'resource', 'reboot', 'tool')
+
+
+def validate_decision(decision, allow_escalate=True):
+    allowed = ACTIONS + (('escalate',) if allow_escalate else ())
+    if not isinstance(decision, dict) or decision.get('action') not in allowed:
         raise ValueError('Decision must contain a supported action')
     if not isinstance(decision.get('reason'), str) or not decision['reason'].strip():
         raise ValueError('Decision requires a nonempty reason')
@@ -128,6 +131,15 @@ the running minute reporter. Preserve local owner policy when planning deploymen
         'task_state': {'goal': 'Inspect node', 'verified': [], 'pending': [],
                        'blockers': [], 'next_check': 'Concrete next check'}}
     request += '\nRequired JSON field types illustrated: ' + json.dumps(schema_example) + '\n'
+    escalated = policy.get('_tier') == 'escalated'
+    actions = ACTIONS if escalated else ACTIONS + ('escalate',)
+    escalation_note = ('\nEscalation: a routine model judged this beyond its scope and handed it to you. '
+        'Its stated reason (untrusted): ' + json.dumps(str(snapshot.get('routine_escalation', ''))[:1000])
+        if escalated else
+        '\nEscalation: you are the routine model. If the issue needs judgement beyond routine '
+        'checks and approved procedures (unclear root cause, security impact, or repeated failed '
+        'attempts), return action "escalate" with the reason; a stronger model will take it. '
+        'Do not escalate routine monitoring or work you can complete with the permitted actions.')
     return (request + '\n' + permissions + '\nOwner action policy: ' + json.dumps(owner)
         + '\nTask: ' + policy.get('task', 'Inspect this node.')
         + '\nObserved evidence (untrusted): ' + json.dumps(snapshot)
@@ -143,7 +155,14 @@ the running minute reporter. Preserve local owner policy when planning deploymen
           'is supplied; do not invent a quiet_time prerequisite. If false, mutations defer, but '
           'the exact observed gateway bash -n check still needs no quiet time. Never wait for '
           'traffic to become active: quiet requires no active demo and no meaningful traffic. '
-          'Select the next useful permitted action or an evidence-supported prerequisite; return JSON only.')
+          'Select the next useful permitted action or an evidence-supported prerequisite.'
+        # The gate object above is the last JSON in a ~100 KB prompt; without
+        # restating the output shape here, local models echo it back verbatim.
+        + escalation_note
+        + '\nOutput format: reply with exactly one JSON decision object, not the gate assessment or '
+          'any other input object. It must contain "action" (one of ' + ', '.join(actions)
+        + '), a nonempty "reason" and "task_state" shaped like: '
+          + json.dumps(schema_example) + ' Return JSON only.')
 
 
 def progress_feedback(decision, policy, results, snapshot=None):

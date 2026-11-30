@@ -1,4 +1,4 @@
-"""Local cheap trigger selection and durable per-call model budgets."""
+"""Local cheap trigger selection and durable per-call budgets for paid model providers."""
 import time
 
 DEFAULTS = dict(periodic_review_seconds=0, cooldown_seconds=900,
@@ -60,6 +60,13 @@ def choose_trigger(state, policy, evidence, failed_services, now, requested=Fals
 def reserve_call(state, policy, now=None):
     now = time.time() if now is None else now
     cfg = limits(policy)
+    if cfg['max_calls_per_day'] == 0:
+        return False  # explicit owner kill switch, for every provider
+    # Call budgets exist to cap paid API spend. Self-hosted models (Flowise in
+    # front of Ollama) cost nothing per call, and a budget there starves the
+    # schema-correction retry inside one assessment, stalling every issue.
+    if policy.get('model_provider') != 'openai':
+        return True
     calls = [stamp for stamp in state.get('model_call_times', []) if 0 <= now - stamp < 86400]
     state['model_call_times'] = calls
     if (len(calls) >= cfg['max_calls_per_day'] or
@@ -67,6 +74,23 @@ def reserve_call(state, policy, now=None):
         return False
     calls.append(now)
     return True
+
+
+def escalation_policy(policy):
+    """Paid-tier policy for issues the routine model declares beyond its paygrade.
+
+    The routine (self-hosted) model never calls a paid model itself; it returns
+    action=escalate and the worker makes one budgeted call here. Returns None
+    when no paid tier is configured."""
+    config = policy.get('escalation')
+    if not isinstance(config, dict):
+        return None
+    if config.get('model_provider') != 'openai':
+        raise ValueError('Escalation requires the direct OpenAI provider')
+    merged = dict(policy, **config)
+    merged.pop('escalation', None)
+    merged['_tier'] = 'escalated'
+    return merged
 
 
 def choose_issue(state, now, requested=False):
