@@ -323,6 +323,9 @@ def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, r
         blockers += activity_blockers(sample, time.time())
     if blockers:
         state['reboot'].update(status='waiting_for_quiet', blockers=blockers)
+        if 'demo_currently_active' in blockers and isinstance(sample.get('active_demo_sources'), list):
+            # Name the central check that reports the demo, so an operator can clear the cause.
+            state['reboot']['active_demo_sources'] = sample['active_demo_sources']
         return False
     # Repeat readiness and activity immediately before dispatch. No model output
     # or cached diagnosis can substitute for either observation.
