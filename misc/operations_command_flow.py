@@ -9,9 +9,57 @@ import time
 from pathlib import Path
 
 import operations_commands as oc
+import operations_rule_packs as packs
 
 BRIDGE = Path(__file__).with_name('operations_commands_bridge.pl')
 TAMPER_ISSUE = {'command-tamper': 'Command approval records in the local DB were changed outside the approval path'}
+
+
+def load_soc_packs(authority, record, pack_dir, now):
+    """Verify SOC packs against the owner's pinned keys. Returns (rule lists, overrides, status, changed)."""
+    lists, overrides, status, changed, active = [], [], [], False, set()
+    record.setdefault('packs', {})
+    pinned = authority.get('soc_packs') or {}
+    files = sorted(Path(pack_dir).glob('*.json'))[:32] if pinned and Path(pack_dir).is_dir() else []
+    by_kid = {packs.kid_of(bytes.fromhex(spec['key'])): (name, spec) for name, spec in pinned.items()}
+    for path in files:
+        try:
+            signed = oc._trusted_file(path)
+            name, spec = by_kid.get(signed.get('kid') if isinstance(signed, dict) else None, (None, None))
+            if name is None:
+                raise ValueError('Pack not signed by a pinned SOC key')
+            pack = packs.verify_pack(signed, bytes.fromhex(spec['key']))
+            if pack['pack'] != name:
+                raise ValueError('Pack name does not match its pinned key')
+            if name in active:
+                raise ValueError('Duplicate pack file')
+            seen = record['packs'].get(name)
+            if seen and (pack['version'] < seen['version'] or (
+                    pack['version'] == seen['version'] and pack['_body_sha256'] != seen['body_sha256'])):
+                raise ValueError('Older or altered pack version refused')
+            rules, pack_overrides = oc.pack_rules(pack, spec)
+            if not seen or seen['version'] != pack['version']:
+                for key in [k for k, v in record['always_run'].items() if v.get('source') == 'soc:' + name]:
+                    record['always_run'].pop(key)
+                for rule in rules:
+                    if rule['flag'] == 'always_run':  # only present when the owner delegated it
+                        record['always_run'][rule['key']] = {'argv': rule['argv'], 'params': rule['params'],
+                                                             'source': 'soc:' + name}
+                record['packs'][name] = {'version': pack['version'], 'body_sha256': pack['_body_sha256'],
+                                         'accepted_at': now}
+                changed = True
+            active.add(name)
+            lists.append(rules)
+            overrides += pack_overrides
+            status.append({'pack': name, 'version': pack['version'], 'status': 'active', 'rules': len(rules)})
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            status.append({'file': path.name, 'status': 'refused', 'reason': str(error)[:120]})
+    # A pack that is gone (or refused) no longer grants always_run.
+    for key in [k for k, v in record['always_run'].items()
+                if str(v.get('source', '')).startswith('soc:') and v['source'][4:] not in active]:
+        record['always_run'].pop(key)
+        changed = True
+    return lists, overrides, status, changed
 
 
 def bridge(changes, runner=subprocess.run):
@@ -29,12 +77,18 @@ class Registry:
     """One tick's view: authority, merged rules, record, DB asks and tamper findings."""
 
     def __init__(self, record_path=oc.RECORD_PATH, authority_path=oc.AUTHORITY_PATH,
-                 base_path=oc.BASE_PACK_PATH, sync=bridge, now=time.time):
+                 base_path=oc.BASE_PACK_PATH, sync=bridge, now=time.time, pack_dir=oc.SOC_PACK_DIR):
         self.record_path, self.sync, self.now = record_path, sync, now
         self.authority = oc.load_authority(authority_path)
         self.base = oc.load_base_pack(base_path)
         self.record = oc.load_record(record_path)
-        self.rules, self.db_rules, self.db_asks, self.findings = list(self.base), [], [], []
+        self.soc_lists, overrides, self.pack_status, changed = load_soc_packs(
+            self.authority, self.record, pack_dir, self.now())
+        self.authority['pack_overrides'] = overrides
+        if changed:
+            self.save()
+        self.rules = oc.layer_rules(self.base, self.soc_lists, [])
+        self.db_rules, self.db_asks, self.findings = [], [], []
 
     def save(self):
         oc.save_record(self.record, self.record_path)
@@ -42,8 +96,9 @@ class Registry:
     def refresh(self, changes=None):
         changes = dict(changes or {})
         changes.setdefault('rules_insert', [])
-        changes['rules_insert'] = changes['rules_insert'] + [
-            dict(rule, at=self.now()) for rule in self.base]
+        mirrored = self.base + [rule for rules in self.soc_lists for rule in rules]
+        changes['rules_insert'] = changes['rules_insert'] + [dict(rule, at=self.now()) for rule in mirrored]
+        changes['mirror_flags'] = [{'key': rule['key'], 'flag': rule['flag']} for rule in mirrored]
         reply = self.sync(changes)
         db_rules, findings = [], []
         for row in reply['rules']:
@@ -58,8 +113,8 @@ class Registry:
             db_rules.append(rule)
         self.db_rules = db_rules
         self.db_asks = [ask for ask in reply['asks'] if isinstance(ask, dict) and isinstance(ask.get('ask_id'), str)]
-        # merge_rules keeps a base never from being relaxed; stricter DB flags win.
-        self.rules = oc.merge_rules(self.base, db_rules)
+        # Base < SOC packs < DB; the DB can only tighten pack rules, and a base never stays never.
+        self.rules = oc.layer_rules(self.base, self.soc_lists, db_rules)
         # Tightening in the DB (e.g. by an admin in Gatekeeper) is always accepted: drop the
         # recorded always_run, so a later flip back in the DB is not trusted.
         current = {rule['key']: rule['flag'] for rule in db_rules}

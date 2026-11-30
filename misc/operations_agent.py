@@ -276,6 +276,7 @@ def start_command_approvals(state, policy, path, record):
             registry.refresh({'asks_finish': finish, 'flag_set': flags, 'ran': ran})
         state['command_approvals'] = {'pending': len(registry.record['pending']),
                                       'approved_waiting': len(registry.record.get('approved', {})),
+                                      'rule_packs': [{'pack': 'tarasec-base', 'status': 'active'}] + registry.pack_status,
                                       'checked_at': time.time()}
         save(path, state)
         return registry

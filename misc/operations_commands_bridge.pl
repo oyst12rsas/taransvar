@@ -30,12 +30,18 @@ sub sync_commands {
     die "Command approval schema unavailable\n" unless defined $version && $version >= 101;
     $db->begin_work;
     eval {
-        for my $r (@{ bounded_list($in->{rules_insert}, 512) }) {
+        for my $r (@{ bounded_list($in->{rules_insert}, 2048) }) {
             next unless ref($r) eq 'HASH' && hex64($r->{key}) && $FLAG{$r->{flag} // ''}
-                && ($r->{source} // '') =~ /^(base|learned|local)$/;
+                && ($r->{source} // '') =~ /^(base|soc|learned|local)$/;
             # Never overwrite an existing row: flags change only through flag_set or the admin page.
             $db->do('INSERT IGNORE INTO operationsCommand (ruleKey,argvTemplate,params,flag,source,firstSeen) VALUES (?,?,?,?,?,?)',
                 undef, $r->{key}, $JSON->encode($r->{argv}), $JSON->encode($r->{params} // {}), $r->{flag}, $r->{source}, $r->{at});
+        }
+        for my $m (@{ bounded_list($in->{mirror_flags}, 2048) }) {
+            # Display copy of base/SOC pack flags; never overwrites a flag an admin changed.
+            next unless ref($m) eq 'HASH' && hex64($m->{key}) && $FLAG{$m->{flag} // ''};
+            $db->do("UPDATE operationsCommand SET flag=? WHERE ruleKey=? AND source IN ('base','soc') AND flagChangedVia IS NULL",
+                undef, $m->{flag}, $m->{key});
         }
         for my $f (@{ bounded_list($in->{flag_set}, 64) }) {
             next unless ref($f) eq 'HASH' && hex64($f->{key}) && $FLAG{$f->{flag} // ''};
