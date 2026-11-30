@@ -1,0 +1,170 @@
+<?php
+/*
+ * Operations command approvals (docs/OPERATIONS_COMMAND_APPROVALS.md).
+ * Gatekeeper is an unverified channel: it records choices, the operations
+ * worker verifies them against its own root-only record before anything runs.
+ * It can never grant "Always run", and it can only make rules stricter.
+ */
+
+const COMMANDS_CHOICE_LABELS = [
+    'no' => ['No', 'Do not run it now. It will be asked again next time.'],
+    'run' => ['Run', 'Run it once. It will be asked again next time.'],
+    'always_ask' => ['Always ask', 'Run it once and keep asking each time.'],
+    'never' => ['Never', 'Do not run it, and never run or ask about it again.'],
+];
+const COMMANDS_STRICTER = ['always_run' => ['always_ask', 'never'], 'always_ask' => ['never'], 'never' => []];
+
+function commandsEscape($value): string
+{
+    return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function commandsArgvText(?string $json): string
+{
+    $argv = json_decode((string)$json, true);
+    if (!is_array($argv)) return '(unreadable)';
+    return implode(' ', array_map(function ($part) {
+        $part = (string)$part;
+        return preg_match('/^[A-Za-z0-9_@%+=:,.\/{}*-]+$/', $part) ? $part : "'".str_replace("'", "'\\''", $part)."'";
+    }, $argv));
+}
+
+function commandsAdminName(mysqli $conn): string
+{
+    $id = (int)($_SESSION['userid'] ?? 0);
+    $stmt = $conn->prepare('SELECT username FROM user WHERE userId=?');
+    $stmt->bind_param('i', $id); $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc(); $stmt->close();
+    return 'gatekeeper:'.($row['username'] ?? ('user'.$id));
+}
+
+function commandsSubmit(mysqli $conn, array &$session, array $post): string
+{
+    if (!is_string($post['csrf'] ?? null) || !is_string($session['commandsCsrf'] ?? null)
+        || !hash_equals($session['commandsCsrf'], $post['csrf']))
+        throw new RuntimeException('The form expired. Reload and try again.');
+    $now = microtime(true);
+    $by = commandsAdminName($conn);
+    if (($post['action'] ?? '') === 'decide') {
+        $ask = is_string($post['ask'] ?? null) ? $post['ask'] : '';
+        $choice = is_string($post['choice'] ?? null) ? $post['choice'] : '';
+        if (!isset(COMMANDS_CHOICE_LABELS[$choice])) throw new RuntimeException('Unknown choice.');
+        $conn->begin_transaction();
+        try {
+            $stmt = $conn->prepare("SELECT allowedChoices FROM operationsCommandAsk WHERE askId=? AND decision='pending' AND deadline>? AND consumedAt IS NULL FOR UPDATE");
+            $stmt->bind_param('sd', $ask, $now); $stmt->execute();
+            $row = $stmt->get_result()->fetch_assoc(); $stmt->close();
+            if (!$row) throw new RuntimeException('This question is no longer open.');
+            $allowed = json_decode((string)$row['allowedChoices'], true);
+            if (!in_array($choice, (array)($allowed['gatekeeper'] ?? []), true))
+                throw new RuntimeException('That choice is not available in Gatekeeper for this command.');
+            $stmt = $conn->prepare("UPDATE operationsCommandAsk SET decision=?, decidedBy=?, decidedVia='gatekeeper', decidedAt=? WHERE askId=? AND decision='pending'");
+            $stmt->bind_param('ssds', $choice, $by, $now, $ask); $stmt->execute(); $stmt->close();
+            $conn->commit();
+        } catch (Throwable $e) { $conn->rollback(); throw $e; }
+        return 'Recorded "'.COMMANDS_CHOICE_LABELS[$choice][0].'". The operations worker applies it on its next check, within about a minute.';
+    }
+    if (($post['action'] ?? '') === 'tighten') {
+        $key = is_string($post['rule'] ?? null) ? $post['rule'] : '';
+        $flag = is_string($post['flag'] ?? null) ? $post['flag'] : '';
+        $conn->begin_transaction();
+        try {
+            $stmt = $conn->prepare('SELECT flag FROM operationsCommand WHERE ruleKey=? FOR UPDATE');
+            $stmt->bind_param('s', $key); $stmt->execute();
+            $row = $stmt->get_result()->fetch_assoc(); $stmt->close();
+            if (!$row) throw new RuntimeException('Rule not found.');
+            if (!in_array($flag, COMMANDS_STRICTER[$row['flag']] ?? [], true))
+                throw new RuntimeException('Gatekeeper can only make a rule stricter.');
+            $stmt = $conn->prepare("UPDATE operationsCommand SET flag=?, flagChangedBy=?, flagChangedVia='gatekeeper', flagChangedAt=? WHERE ruleKey=?");
+            $stmt->bind_param('ssds', $flag, $by, $now, $key); $stmt->execute(); $stmt->close();
+            $conn->commit();
+        } catch (Throwable $e) { $conn->rollback(); throw $e; }
+        return 'Rule changed to "'.str_replace('_', ' ', $flag).'".';
+    }
+    throw new RuntimeException('Unknown action.');
+}
+
+function commands()
+{
+    if (!isAdmin()) { print '<p>Administrator login required.</p>'; return; }
+    $conn = getConnection();
+    $_SESSION['commandsCsrf'] ??= bin2hex(random_bytes(32));
+    print '<h1>Commands proposed by the operations agent</h1>';
+    try {
+        $version = (int)($conn->query('SELECT dbVersion FROM setup LIMIT 1')->fetch_assoc()['dbVersion'] ?? 0);
+        if ($version < 101) {
+            print '<p>Command approvals need database version 101 or later (this server has '.$version.'). Run the standard upgrade.</p>';
+            $conn->close();
+            return;
+        }
+        if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+            try { $message = commandsSubmit($conn, $_SESSION, $_POST); }
+            catch (RuntimeException $e) { $message = $e->getMessage(); }
+            $_SESSION['commandsCsrf'] = bin2hex(random_bytes(32));
+            print '<p><strong>'.commandsEscape($message).'</strong></p>';
+        }
+        $csrf = commandsEscape($_SESSION['commandsCsrf']);
+        $now = microtime(true);
+
+        print '<h2>Waiting for a decision</h2>';
+        print '<p>Check the exact command before choosing. Gatekeeper cannot grant "Always run": that needs the verified TaraSec app. The worker checks every choice against its own record before running anything.</p>';
+        $stmt = $conn->prepare("SELECT askId,argv,approverRole,allowedChoices,reason,expectedResult,recoveryPlan,createdAt,deadline,issueKey FROM operationsCommandAsk WHERE decision='pending' AND deadline>? AND consumedAt IS NULL ORDER BY createdAt LIMIT 100");
+        $stmt->bind_param('d', $now); $stmt->execute();
+        $asks = $stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();
+        if (!$asks) print '<p>No commands are waiting.</p>';
+        foreach ($asks as $ask) {
+            $allowed = (array)(json_decode((string)$ask['allowedChoices'], true)['gatekeeper'] ?? []);
+            print '<div class="command-ask" style="border:1px solid #ccc;padding:8px;margin:8px 0">';
+            print '<p><code>'.commandsEscape(commandsArgvText($ask['argv'])).'</code></p>';
+            print '<p>Why: '.commandsEscape($ask['reason']).'<br>Expected result: '.commandsEscape($ask['expectedResult'])
+                .'<br>If it goes wrong: '.commandsEscape($ask['recoveryPlan']).'<br>Issue: '.commandsEscape($ask['issueKey'])
+                .' · Routed to: '.commandsEscape($ask['approverRole']).' · Open until '.commandsEscape(gmdate('Y-m-d H:i', (int)$ask['deadline'])).' UTC</p>';
+            if (!$allowed) print '<p>This command cannot be answered from Gatekeeper.</p>';
+            else {
+                print '<form method="post" action="index.php?f=commands"><input type="hidden" name="csrf" value="'.$csrf.'">'
+                    .'<input type="hidden" name="action" value="decide"><input type="hidden" name="ask" value="'.commandsEscape($ask['askId']).'">';
+                foreach (COMMANDS_CHOICE_LABELS as $choice => [$label, $help])
+                    if (in_array($choice, $allowed, true))
+                        print '<button name="choice" value="'.$choice.'" title="'.commandsEscape($help).'">'.commandsEscape($label).'</button> ';
+                print '</form>';
+            }
+            print '</div>';
+        }
+
+        print '<h2>Recent decisions</h2>';
+        $rows = $conn->query("SELECT argv,decision,decidedBy,decidedVia,decidedAt,outcome,exitCode FROM operationsCommandAsk WHERE decision<>'pending' ORDER BY COALESCE(decidedAt,createdAt) DESC LIMIT 20")->fetch_all(MYSQLI_ASSOC);
+        if (!$rows) print '<p>None yet.</p>';
+        else {
+            print '<table><tr><th>Command</th><th>Choice</th><th>By</th><th>Outcome</th></tr>';
+            foreach ($rows as $row)
+                print '<tr><td><code>'.commandsEscape(commandsArgvText($row['argv'])).'</code></td><td>'.commandsEscape(str_replace('_', ' ', $row['decision']))
+                    .'</td><td>'.commandsEscape(trim(($row['decidedBy'] ?? '').' '.($row['decidedVia'] ? 'via '.$row['decidedVia'] : '')))
+                    .'</td><td>'.commandsEscape(trim(($row['outcome'] ?? 'pending').($row['exitCode'] !== null ? ' (exit '.$row['exitCode'].')' : ''))).'</td></tr>';
+            print '</table>';
+        }
+
+        print '<h2>Command rules</h2>';
+        print '<p>Rules decide what happens when the agent proposes a matching command. <code>{name}</code> parts match a pattern; <code>{*}</code> matches any remaining arguments. You can make a rule stricter here. Loosening a rule to "always run" needs the verified app.</p>';
+        $rules = $conn->query('SELECT ruleKey,argvTemplate,params,flag,source,timesProposed,timesRun,lastProposed,flagChangedBy FROM operationsCommand ORDER BY source, flag DESC, timesProposed DESC LIMIT 500')->fetch_all(MYSQLI_ASSOC);
+        if (!$rules) print '<p>No rules yet. They appear when the agent proposes commands, and after the next worker check.</p>';
+        else {
+            print '<table><tr><th>Command</th><th>Rule</th><th>From</th><th>Proposed / run</th><th>Make stricter</th></tr>';
+            foreach ($rules as $rule) {
+                $params = json_decode((string)$rule['params'], true);
+                $paramText = is_array($params) && $params ? ' <small>'.commandsEscape(json_encode($params, JSON_UNESCAPED_SLASHES)).'</small>' : '';
+                print '<tr><td><code>'.commandsEscape(commandsArgvText($rule['argvTemplate'])).'</code>'.$paramText.'</td><td>'.commandsEscape(str_replace('_', ' ', $rule['flag']))
+                    .'</td><td>'.commandsEscape($rule['source']).'</td><td>'.(int)$rule['timesProposed'].' / '.(int)$rule['timesRun'].'</td><td>';
+                foreach (COMMANDS_STRICTER[$rule['flag']] ?? [] as $flag)
+                    print '<form method="post" action="index.php?f=commands" style="display:inline"><input type="hidden" name="csrf" value="'.$csrf.'">'
+                        .'<input type="hidden" name="action" value="tighten"><input type="hidden" name="rule" value="'.commandsEscape($rule['ruleKey']).'">'
+                        .'<button name="flag" value="'.$flag.'">'.commandsEscape(str_replace('_', ' ', $flag)).'</button></form> ';
+                print '</td></tr>';
+            }
+            print '</table>';
+        }
+    } catch (Throwable $e) {
+        error_log('Command approvals page unavailable: '.get_class($e));
+        print '<p>Command approvals are unavailable right now.</p>';
+    }
+    $conn->close();
+}

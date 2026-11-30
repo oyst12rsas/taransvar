@@ -1,0 +1,155 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parents[1] / 'misc'))
+import json
+import tempfile
+import unittest
+import operations_commands as oc
+import operations_command_flow as flow
+
+DECISION = dict(reason='Restart failed unit', expected_result='unit active', recovery_plan='stop it again',
+                task_state={})
+ARGV = ['/usr/bin/systemctl', 'restart', 'tarasec-demo.service']
+
+
+class FakeDB:
+    """Python model of operations_commands_bridge.pl semantics."""
+    def __init__(self):
+        self.rules, self.asks, self.calls = {}, {}, []
+
+    def __call__(self, changes):
+        self.calls.append(changes)
+        for r in changes.get('rules_insert', []):
+            self.rules.setdefault(r['key'], dict(key=r['key'], argv=r['argv'], params=r.get('params', {}),
+                                                 flag=r['flag'], source=r['source']))
+        for f in changes.get('flag_set', []):
+            if f['key'] in self.rules:
+                self.rules[f['key']]['flag'] = f['flag']
+        for a in changes.get('asks_insert', []):
+            self.asks.setdefault(a['ask_id'], dict(ask_id=a['ask_id'], argv=a['argv'], argv_sha256=a['argv_sha256'],
+                                                   approver=a['approver'], decision='pending', consumed=False))
+        for d in changes.get('asks_finish', []):
+            ask = self.asks[d['ask_id']]
+            if d.get('decision') in ('expired', 'rejected'):
+                ask['decision'] = d['decision']
+            ask['consumed'] = True
+        return {'rules': [dict(r) for r in self.rules.values()],
+                'asks': [dict(a) for a in self.asks.values() if not a['consumed']]}
+
+
+class FlowTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.record = Path(self.dir.name) / 'record.json'
+        self.db = FakeDB()
+        self.clock = [1000.0]
+        self.events = []
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def registry(self):
+        return flow.Registry(record_path=self.record, authority_path=Path(self.dir.name) / 'absent.json',
+                             sync=self.db, now=lambda: self.clock[0]).refresh()
+
+    def test_full_lifecycle_run_once_then_asked_again(self):
+        reg = self.registry()
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'ask')
+        entry, created = flow.ask_for(reg, ARGV, oc.best_match(reg.rules, ARGV), DECISION, 'service:x', self.events.append)
+        self.assertTrue(created)
+        self.assertIn(entry['ask_id'], json.loads(self.record.read_text())['pending'])  # record written
+        self.assertEqual(self.db.asks[entry['ask_id']]['decision'], 'pending')        # then mirrored
+        self.assertEqual(flow.ask_for(reg, ARGV, None, DECISION, 'service:x', self.events.append)[1], False)  # deduped
+        # an admin chooses Run in Gatekeeper
+        self.db.asks[entry['ask_id']].update(decision='run', decided_via='gatekeeper', decided_by='admin')
+        reg = self.registry()
+        finish, flags, approved = flow.collect_decisions(reg, self.events.append)
+        self.assertEqual([a['ask_id'] for a in approved], [entry['ask_id']])
+        self.assertEqual(flags, [])
+        self.assertEqual(reg.record['pending'], {})
+
+    def test_forged_always_run_from_gatekeeper_is_rejected(self):
+        reg = self.registry()
+        entry, _ = flow.ask_for(reg, ARGV, None, DECISION, 'service:x', self.events.append)
+        self.db.asks[entry['ask_id']].update(decision='always_run', decided_via='gatekeeper', decided_by='x')
+        reg = self.registry()
+        finish, flags, approved = flow.collect_decisions(reg, self.events.append)
+        self.assertEqual(approved, [])
+        self.assertEqual(finish[0]['decision'], 'rejected')
+        self.assertEqual(reg.record['always_run'], {})
+
+    def test_never_choice_blocks_future_proposals(self):
+        reg = self.registry()
+        entry, _ = flow.ask_for(reg, ARGV, None, DECISION, 'service:x', self.events.append)
+        self.db.asks[entry['ask_id']].update(decision='never', decided_via='gatekeeper', decided_by='admin')
+        reg = self.registry()
+        finish, flags, approved = flow.collect_decisions(reg, self.events.append)
+        reg.save(); reg.refresh({'asks_finish': finish, 'flag_set': flags})
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'never')
+
+    def test_db_edit_to_always_run_fires_tripwire_and_is_not_trusted(self):
+        reg = self.registry()
+        flow.ask_for(reg, ARGV, None, DECISION, 'service:x', self.events.append)
+        key = next(k for k, r in self.db.rules.items() if r['argv'] == ARGV)
+        self.db.rules[key]['flag'] = 'always_run'           # attacker edits the DB
+        reg = self.registry()
+        self.assertIn(('always_run_without_record', key), reg.findings)
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'ask')
+        state = {}
+        flow.report_tamper(reg, state, lambda s, c, f: s.setdefault('issues', {}).update({c + ':' + k: v for k, v in f.items()}), self.events.append)
+        self.assertIn('security:command-tamper', state['issues'])
+        self.assertEqual(self.db.rules[key]['flag'], 'always_run')  # silent: row left in place
+
+    def test_planted_and_changed_asks_are_never_acted_on(self):
+        reg = self.registry()
+        entry, _ = flow.ask_for(reg, ARGV, None, DECISION, 'service:x', self.events.append)
+        self.db.asks[entry['ask_id']].update(argv=['/usr/bin/bash', '-c', 'evil'], decision='run', decided_via='gatekeeper')
+        self.db.asks['00000000-0000-4000-8000-000000000000'] = dict(ask_id='00000000-0000-4000-8000-000000000000',
+            argv=['/usr/bin/id'], argv_sha256=oc.argv_sha256(['/usr/bin/id']), approver='operator',
+            decision='run', decided_via='gatekeeper', consumed=False)
+        reg = self.registry()
+        kinds = {kind for kind, _ in reg.findings}
+        self.assertTrue({'pending_ask_changed', 'ask_without_record'} <= kinds)
+        self.assertEqual(flow.collect_decisions(reg, self.events.append)[2], [])
+
+    def test_unanswered_ask_expires(self):
+        reg = self.registry()
+        entry, _ = flow.ask_for(reg, ARGV, None, DECISION, 'service:x', self.events.append)
+        self.clock[0] += 3601
+        reg = self.registry()
+        finish, _, _ = flow.collect_decisions(reg, self.events.append)
+        self.assertEqual(finish[0], {'ask_id': entry['ask_id'], 'decision': 'expired', 'outcome': 'expired', 'at': self.clock[0]})
+
+    def test_tightening_in_db_drops_recorded_always_run(self):
+        reg = self.registry()
+        key = oc.rule_key(ARGV, {})
+        self.db.rules[key] = dict(key=key, argv=ARGV, params={}, flag='always_run', source='learned')
+        reg.record['always_run'][key] = {'argv': ARGV, 'params': {}}
+        reg.save()
+        self.assertEqual(oc.evaluate(ARGV, self.registry().rules, oc.load_record(self.record))[0], 'run')
+        self.db.rules[key]['flag'] = 'always_ask'      # admin tightens in Gatekeeper
+        self.registry()
+        self.db.rules[key]['flag'] = 'always_run'      # later flipped back in the DB
+        reg = self.registry()
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'ask')
+        self.assertIn(('always_run_without_record', key), reg.findings)
+
+    def test_admin_can_tighten_a_base_rule(self):
+        self.registry()
+        base_rule = next(r for r in self.db.rules.values() if r['source'] == 'base' and r['flag'] == 'always_ask'
+                         and r['argv'][1] == 'restart')
+        base_rule['flag'] = 'never'
+        reg = self.registry()
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'never')
+
+    def test_base_never_cannot_be_relaxed_in_db(self):
+        reg = self.registry()
+        never = ['/usr/sbin/nft', 'flush', 'ruleset']
+        key = oc.rule_key(never, {})
+        self.db.rules[key]['flag'] = 'always_ask'
+        reg = self.registry()
+        self.assertEqual(oc.evaluate(never, reg.rules, reg.record)[0], 'never')
+
+
+if __name__ == '__main__':
+    unittest.main()
