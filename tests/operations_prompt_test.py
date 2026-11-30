@@ -106,6 +106,28 @@ class ProgressTest(unittest.TestCase):
         self.evidence['gateway_startup']['result']['properties']['ActiveState']='active'
         self.assertIsNone(progress_feedback(self.report,self.policy,self.evidence))
 
+class PromptSizeTests(unittest.TestCase):
+    def test_issues_are_compacted_for_the_model(self):
+        from operations_prompt import prompt_issues
+        issues=[dict(key='service:a',status='open',description='a failed',history=[{'e':1}]*16,incarnation='x',sequence=9,last_attempt={'worker_status':'w'}),
+                dict(key='service:b',status='solved',solved_at=99990,description='b'),
+                dict(key='service:c',status='solved',solved_at=1,description='c'),
+                dict(key='manual:d',status='solved',solved_at=1,description='focus')]
+        out=prompt_issues(issues,'manual:d',now=100000)
+        self.assertEqual([i['key'] for i in out],['service:a','service:b','manual:d'])
+        self.assertNotIn('history',out[0]);self.assertNotIn('incarnation',out[0])
+        self.assertEqual(out[1],{'key':'service:b','status':'solved'})
+        self.assertEqual(out[0]['last_attempt'],{'worker_status':'w'})
+    def test_issue_history_is_bounded(self):
+        from operations_issues import event, observe, HISTORY_LIMIT
+        item={'sequence':0}
+        for n in range(HISTORY_LIMIT+50): event(item,'progress',n,{})
+        self.assertEqual(len(item['history']),HISTORY_LIMIT)
+        self.assertEqual(item['history'][-1]['event_id'],HISTORY_LIMIT+50)
+        state={'issues':{'old':{'history':[{'event_id':n} for n in range(5000)],'status':'open'}}}
+        observe(state,'service',{},now=1)
+        self.assertEqual(len(state['issues']['old']['history']),HISTORY_LIMIT)
+
 if __name__ == '__main__':unittest.main()
 
 class ManualInvestigationTest(unittest.TestCase):

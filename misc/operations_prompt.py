@@ -69,6 +69,30 @@ def activity_gate(policy, snapshot, now=None):
         'dispatch_rechecks_observer': True}
 
 
+ISSUE_PROMPT_FIELDS = ('key', 'description', 'status', 'status_explanation', 'verification_needed',
+    'blocker', 'last_attempt', 'command_executable', 'maintenance_blockers', 'maintenance_status',
+    'discovered_at', 'last_assessed_at')
+
+
+def prompt_issues(issues, focus=None, now=None, solved_window=86400):
+    """Unsolved issues in full; recently solved ones as key and status only.
+
+    Issue history stays local (Gatekeeper shows it); the model gets the last attempt.
+    """
+    now = time.time() if now is None else now
+    result = []
+    for item in issues if isinstance(issues, list) else []:
+        if not isinstance(item, dict):
+            continue
+        if item.get('status') == 'solved' and item.get('key') != focus:
+            solved = item.get('solved_at')
+            if isinstance(solved, (int, float)) and now - solved <= solved_window:
+                result.append({'key': item.get('key'), 'status': 'solved'})
+            continue
+        result.append({k: item[k] for k in ISSUE_PROMPT_FIELDS if item.get(k) not in (None, [], '')})
+    return result
+
+
 def build_prompt(manual, policy, snapshot, results, previous, procedures, diagnostics):
     gates = activity_gate(policy, snapshot)
     tools = gateway_tools(policy, results, snapshot)
