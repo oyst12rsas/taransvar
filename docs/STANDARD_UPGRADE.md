@@ -41,6 +41,12 @@ When migration is needed, free space must cover a conservative size estimate and
 a 256 MiB reserve before dumping. A dump is published as taransvar.sql only after
 success; interrupted or failed dumps created by this run are removed. Completed
 recovery backups are preserved. No migration runs after a failed backup.
+With MariaDB's dump client, the backup keeps every table definition but leaves out
+the rows of the bulk telemetry tables `traffic`, `partnerRouterStatusLog` and
+`syslog`, and the space estimate excludes them too. Those rows have their own
+retention and archive path and dominate the database size, so this lets upgrades
+run on small disks. A client without `--ignore-table-data` (for example older
+MySQL) keeps the full dump and full space estimate.
 
 At model setup, **blank selects the TaraSec system** (including at the Flowise
 prediction URL prompt); **none postpones**. A custom Flowise HTTP(S) prediction
