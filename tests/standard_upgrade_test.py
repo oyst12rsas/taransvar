@@ -934,6 +934,17 @@ class UpgradeTests(unittest.TestCase):
             refresh=['bash',u.REPO/'misc/setup_manager_ssh.sh','--refresh-only']
             self.assertEqual(refresh in [c.args[0] for c in run.call_args_list], present)
 
+    def test_runtime_repoints_launcher_only_from_a_git_checkout(self):
+        # Managed upgrades run from a temporary release export without .git.
+        for checkout in (True, False):
+            repo = self.root / ('checkout' if checkout else 'export'); (repo / 'misc').mkdir(parents=True)
+            if checkout: (repo / '.git').mkdir()
+            with patch.object(u,'REPO',repo),patch.object(u,'backup'),patch.object(u,'copy_tree'),patch.object(u,'atomic'),patch.object(u,'run') as run,\
+                 patch('install_operations_reporter_bridge.patched_source',return_value=''),patch.object(Path,'read_text',return_value=''):
+                u.apply_feature('runtime',self.root/'backup')
+            launcher=['bash',repo/'misc/setup_upgrade_source.sh',repo]
+            self.assertEqual(launcher in [c.args[0] for c in run.call_args_list], checkout)
+
     def test_existing_honeypot_uses_refresh_only_without_confirmation_or_policy_write(self):
         with patch.object(u,'settings',return_value={'SSH_PORT':'5822'}),patch.object(u,'existing_honeypot_setup',return_value=True),patch('builtins.input',side_effect=AssertionError('Refresh must not prompt for migration')),patch.object(u,'run') as run,patch.object(u,'set_setting') as write,patch('sys.stdout',new=io.StringIO()):
             result=u.apply_feature('honeypot',self.root/'backup')
