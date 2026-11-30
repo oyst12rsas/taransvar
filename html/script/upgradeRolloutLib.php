@@ -1,5 +1,36 @@
 <?php
 declare(strict_types=1);
+function upgradeRolloutAge(int $seconds): string {
+    if ($seconds < 120) return $seconds.' s';
+    if ($seconds < 7200) return intdiv($seconds, 60).' min';
+    if ($seconds < 172800) return intdiv($seconds, 3600).' h';
+    return intdiv($seconds, 86400).' days';
+}
+/**
+ * Why one test unit does not (yet) count as healthy for the candidate. An empty list means healthy.
+ * These are exactly the conditions the promotion check requires; text from the unit is truncated.
+ */
+function upgradeRolloutUnitProblems(array $r, string $candidate, int $generation, int $now): array {
+    if (!$r) return ['No status report received from this unit'];
+    $problems=[];
+    $m=$r['software']['managed_upgrade']??[];
+    $age=is_int($r['received_at']??null) ? $now-$r['received_at'] : null;
+    if ($age===null || $age<0 || $age>180)
+        $problems[]='Status report is stale (last report '.($age===null ? 'unknown' : upgradeRolloutAge(max(0,$age)).' ago').')';
+    $revision=(string)($m['revision']??'');
+    if ($revision!==$candidate) $problems[]='Not running the candidate (running '.($revision!=='' ? substr($revision,0,9) : 'an unknown revision').')';
+    elseif (($m['generation']??-1)!==$generation) $problems[]='Upgrade receipt is from another rollout round';
+    $status=(string)($m['status']??'');
+    if ($status!=='verified') $problems[]='Upgrade status is '.($status!=='' ? substr($status,0,40) : 'unknown').', not verified';
+    $h=$m['health']??[];
+    $healthAge=is_numeric($h['checked_at']??null) ? $now-(int)$h['checked_at'] : null;
+    if ($healthAge===null || $healthAge<0 || $healthAge>180) $problems[]='Health check is stale ('.($healthAge===null ? 'never reported' : upgradeRolloutAge(max(0,$healthAge)).' old').')';
+    elseif (($h['ok']??false)!==true) $problems[]='Health check is failing';
+    if (($m['scheduler']['status']??'')==='blocked') $problems[]='Upgrade scheduler is blocked: '.substr((string)($m['scheduler']['reason']??'no reason given'),0,120);
+    if ((string)($r['knl']??'')!=='1') $problems[]='Kernel module is not running';
+    if ((string)($r['lnk']??'')!=='1') $problems[]='taralink is not running';
+    return $problems;
+}
 /** A rollout decision is data only; it never contains executable commands. */
 function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, string $ip, string $offered, int $version, int $now): array {
     $generation=(int)($policy['generation']??0);
@@ -9,17 +40,17 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     if (($policy['paused']??true)!==false) {unset($state['healthy_since']);$state['last_observed_at']=$now;return $base;}
     if (!is_array($tests)||!$tests) return array_replace($base,['reason'=>'No test units assigned']); // No test machines can never establish readiness.
     $candidate=$state['candidate_revision']??'';
+    $detail='No candidate yet: a test unit nominates the newest revision at its next daily run (03:00–03:10 Europe/Oslo)';
+    $state['units']=[];
     if ($candidate!=='') {
         $healthy=true;
         foreach ($tests as $test) {
             $r=$reports[$test]??[];$m=$r['software']['managed_upgrade']??[];
-            $fresh=is_int($r['received_at']??null)&&$now-$r['received_at']>=0&&$now-$r['received_at']<=180;
             $matches=($m['revision']??'')===$candidate&&($m['generation']??-1)===$generation;
             if ($matches&&($m['status']??'')==='failed') $state['failed']=true;
-            $h=$m['health']??[];
-            $healthFresh=is_numeric($h['checked_at']??null)&&$now-$h['checked_at']>=0&&$now-$h['checked_at']<=180&&($h['ok']??false)===true;
-            $healthy=$healthy&&$healthFresh&&$fresh&&$matches&&($m['status']??'')==='verified'&&($m['scheduler']['status']??'')!=='blocked'
-                &&(string)($r['knl']??'')==='1'&&(string)($r['lnk']??'')==='1';
+            $problems=upgradeRolloutUnitProblems($r,$candidate,$generation,$now);
+            $state['units'][$test]=$problems;
+            $healthy=$healthy&&!$problems;
         }
         if (!$healthy || $now-($state['last_observed_at']??0)>180) unset($state['healthy_since']);
         if ($healthy) $state['healthy_since']??=$now;
@@ -29,18 +60,26 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
             $state['stable_revision']=$candidate;
             $state['stable_version']=$state['candidate_version'];
         }
+        $notReady=count(array_filter($state['units']));
+        $detail=$notReady ? $notReady.' of '.count($tests).' test units not ready for candidate '.substr($candidate,0,9).'; see Upgrade rollout on the central server'
+            : (($state['stable_revision']??'')===$candidate ? 'Candidate '.substr($candidate,0,9).' promoted'
+            : 'All test units healthy; promotion in '.upgradeRolloutAge(max(0,$soak-($now-($state['healthy_since']??$now)))));
     }
+    $state['units_checked_at']=$now;
     $isTest=in_array($ip,$tests,true);
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
         && ($candidate===''||($state['stable_revision']??'')===$candidate) && $offered!==$candidate) {
-        $state['candidate_revision']=$offered;$state['candidate_version']=$version;
+        $state['candidate_revision']=$offered;$state['candidate_version']=$version;$state['candidate_at']=$now;
+        $detail='Candidate '.substr($offered,0,9).' nominated; the other test units install it at their next daily run';
         unset($state['healthy_since'],$state['failed']);$state['last_observed_at']=$now;
     }
     // A failed candidate stops the fleet as well as test retries until the operator resets it.
-    if (!empty($state['failed'])) return array_replace($base,['reason'=>'Test-machine failure; rollout held until reset']);
+    if (!empty($state['failed'])) return array_replace($base,['reason'=>'Test-machine failure; rollout held until reset',
+        'detail'=>'A test unit reported a failed upgrade of candidate '.substr((string)($state['candidate_revision']??''),0,9).'; see Upgrade rollout on the central server, then use Discard failed candidate and test latest']);
     $target=$isTest?($state['candidate_revision']??''):($state['stable_revision']??'');
     return array_replace($base,['allowed'=>$target!=='','target_revision'=>$target,
-        'cohort'=>$isTest?'canary':'fleet','reason'=>$target!==''?'Eligible pinned release':'Waiting for healthy test machines and observation period']);
+        'cohort'=>$isTest?'canary':'fleet','reason'=>$target!==''?'Eligible pinned release':'Waiting for healthy test machines and observation period',
+        'detail'=>$detail]);
 }
 function upgradeRolloutLocalAddresses(): array {
     $path='/etc/tarasec-operations-feed/rollout-local-addresses.json';

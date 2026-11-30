@@ -59,4 +59,30 @@ for($at=24000;$at<=28000;$at+=60) {
 }
 verify(!$decision['allowed'],'Old central report cannot promote a release');
 
+
+// Diagnosis: every promotion condition is named per test unit, and nodes get a count-only detail line.
+$c=str_repeat('c',40);$now2=50000;
+$good=['received_at'=>$now2,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$c,'generation'=>7,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>$now2]]]];
+verify(upgradeRolloutUnitProblems($good,$c,7,$now2)===[],'Healthy unit has no problems');
+verify(upgradeRolloutUnitProblems([],$c,7,$now2)===['No status report received from this unit'],'Missing report is named');
+$cases=[
+  ['received_at'=>$now2-4000,'Status report is stale'],
+  ['software.revision'=>str_repeat('d',40),'Not running the candidate (running ddddddddd)'],
+  ['software.generation'=>6,'another rollout round'],
+  ['software.status'=>'installing','Upgrade status is installing'],
+  ['software.health'=>['ok'=>false,'checked_at'=>$now2],'Health check is failing'],
+  ['software.health'=>['ok'=>true,'checked_at'=>1],'Health check is stale'],
+  ['software.scheduler'=>['status'=>'blocked','reason'=>'activity'],'scheduler is blocked: activity'],
+  ['knl'=>'0','Kernel module is not running'],['lnk'=>'0','taralink is not running']];
+foreach($cases as $case){$expect=array_pop($case);$r=$good;foreach($case as $k=>$v){if(str_starts_with($k,'software.'))$r['software']['managed_upgrade'][substr($k,9)]=$v;else $r[$k]=$v;}
+  $found=implode(' | ',upgradeRolloutUnitProblems($r,$c,7,$now2));verify(str_contains($found,$expect),"Problem named: $expect (got: $found)");}
+$p2=['paused'=>false,'canaries'=>['100.68.1.1','100.68.1.2'],'generation'=>7,'soak_seconds'=>3600];$s2=[];
+$a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.9.9','',0,$now2);verify(str_starts_with($a['detail'],'No candidate yet'),'Detail explains missing candidate');
+$a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.1.1',$c,10,$now2);verify(str_contains($a['detail'],'nominated'),'Detail on nomination');
+$a=upgradeRolloutEvaluate($p2,$s2,['100.68.1.1'=>$good],'100.68.9.9','',0,$now2);
+verify($a['detail']==='1 of 2 test units not ready for candidate ccccccccc; see Upgrade rollout on the central server','Count-only detail for fleet (got '.$a['detail'].')');
+verify(!str_contains($a['detail'],'100.68.1.2'),'Fleet detail does not reveal other units');
+verify($s2['units']['100.68.1.1']===[]&&$s2['units']['100.68.1.2']===['No status report received from this unit'],'Per-unit problems stored for the admin page');
+$both=['100.68.1.1'=>$good,'100.68.1.2'=>$good];
+$a=upgradeRolloutEvaluate($p2,$s2,$both,'100.68.9.9','',0,$now2+60);verify(str_contains($a['detail'],'promotion in'),'Soak countdown shown');
 echo "Staged rollout and task visibility checks passed\n";

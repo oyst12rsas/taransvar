@@ -447,6 +447,8 @@ def daily(policy):
     generation = decision.get('generation', 0)
     if decision.get('allowed') is not True or not isinstance(target, str) or not SHA.fullmatch(target):
         reason=str(decision.get('reason','rollout not ready'))
+        if isinstance(decision.get('detail'),str) and decision['detail']:
+            reason=(reason+': '+decision['detail'])[:300]  # central explains why (counts only, no other units)
         scheduler_notice('waiting',reason)
         print('Daily upgrade waiting: '+reason)
         return 0
