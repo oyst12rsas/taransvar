@@ -27,7 +27,7 @@ file_put_contents($temp.'/dbfunc.php', <<<'PHP'
 <?php
 function getConnection(){return new mysqli('127.0.0.1','root',getenv('DEMO3_TEST_PASSWORD')?:'','tarasec_demo3_test',(int)getenv('DEMO3_TEST_PORT'));}
 PHP);
-foreach(['appDemoAssistance.php','partnerRequest.php']as $file)copy(__DIR__.'/../html/script/'.$file,$temp.'/script/'.$file);
+foreach(['appDemoAssistance.php','demoAssistanceLib.php','partnerRequest.php']as $file)copy(__DIR__.'/../html/script/'.$file,$temp.'/script/'.$file);
 file_put_contents($temp.'/invoke.php', <<<'PHP'
 <?php
 $case=json_decode(base64_decode($argv[2]),true);
