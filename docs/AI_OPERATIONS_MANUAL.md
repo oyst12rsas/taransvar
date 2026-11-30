@@ -762,3 +762,22 @@ DB assessment verifies the deployed release. No SSH bypass is added. See
 The deployment inventory recognizes root minute reporting jobs in root’s crontab, `/etc/crontab`, and valid files under `/etc/cron.d`. A reporter scheduled in `/etc/cron.d/tarasec-status` does not need a duplicate root crontab entry. Schedule detection does not prove database receipt.
 
 Under measured disk pressure, the agent performs log rotation, package-cache cleanup, then upgrade database-dump retention if pressure persists. This housekeeping runs before model scheduling and reboot quiet-time checks in demo and production maintenance modes. It retains the two newest dumps bearing a completion marker under `/var/lib/tarasec/upgrade/backups`, leaves incomplete dumps and configuration backups intact, and skips pruning while the standard upgrade lock is held. A completion marker is not a restore test. Cleanup counts and bytes are recorded in `last_log_rotation.upgrade_backup_cleanup`.
+
+## Routine and escalated tiers
+
+The configured model (Flowise in front of a local Ollama model) is the routine
+tier. It is free per call and has no call budget. It handles monitoring and
+issues it can finish with the permitted actions. When an issue is beyond it
+(unclear root cause, security impact, repeated failed attempts) it returns
+`action=escalate` with a reason. Flowise never calls a paid model itself.
+
+The worker then gives the same evidence and that reason to the paid tier
+configured under `escalation` in `/etc/tarasec/operations-agent.json`
+(currently direct OpenAI). Only paid calls count against a budget, and that
+budget is the `model_schedule` inside `escalation`. The paid tier cannot
+escalate again. Without an `escalation` block the issue becomes
+`needs_escalation`; with the budget spent it becomes
+`escalation_budget_deferred`. Both are retried after an hour and shown to the
+operator. `model_schedule.max_calls_per_day: 0` at top level still disables
+all model calls.
+

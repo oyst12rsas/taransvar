@@ -20,6 +20,24 @@ class PromptTest(unittest.TestCase):
         text=build_prompt('',dict(mode='demo',execute=True,allow_experimental_commands=True),{},{},previous,{},{})
         self.assertNotIn('STALE_BLOCKER',text);self.assertNotIn('STALE_NEXT',text)
         self.assertIn('Checked logs',text);self.assertEqual(previous['blockers'],['STALE_BLOCKER'])
+    def test_prompt_ends_with_decision_shape_not_gate_object(self):
+        text=build_prompt('',dict(mode='demo'),{},{},{},{},{})
+        tail=text[text.rindex('Current worker gate assessment'):]
+        output=tail[tail.index('Output format'):]
+        self.assertIn('"action"',output);self.assertIn('"task_state"',output)
+        self.assertNotIn('quiet_time_satisfied',output)
+        self.assertTrue(text.rstrip().endswith('Return JSON only.'))
+    def test_only_routine_tier_may_escalate(self):
+        esc=dict(action='escalate',reason='Unclear root cause',task_state=dict(goal='g',verified=[],pending=[],blockers=[],next_check='n'))
+        self.assertEqual(validate_decision(esc)['action'],'escalate')
+        with self.assertRaises(ValueError):
+            validate_decision(esc,allow_escalate=False)
+        routine=build_prompt('',dict(mode='demo'),{},{},{},{},{})
+        self.assertIn('return action "escalate"',routine)
+        paid=build_prompt('',dict(mode='demo',_tier='escalated'),{'routine_escalation':'ROUTINE_REASON'},{},{},{},{})
+        self.assertIn('ROUTINE_REASON',paid)
+        self.assertNotIn('escalate)',paid[paid.index('Output format'):])
+        self.assertNotIn(', escalate',paid[paid.index('Output format'):])
     def test_production_cannot_receive_demo_permission(self):
         text=build_prompt('',dict(mode='production',execute=True,allow_experimental_commands=True),{},{},{},{},{})
         self.assertIn('command action is DISABLED',text)
