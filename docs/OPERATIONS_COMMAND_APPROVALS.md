@@ -1,6 +1,6 @@
 # Operations command approvals (design)
 
-Status: **design for review, not implemented.** Applies to every TaraSec node.
+Status: **partly implemented.** Stages 1–3 (section 10): DB tables (migration 101), base rule pack, root-only record, rule matching, the five choices, step-in ladder, expiry, tamper tripwire, and the Gatekeeper page (`index.php?f=commands`). **Not yet:** the AI answering AI-routed asks (they stay open for people), signed SOC rule packs (section 9), and the verified app channel (needs #379). Applies to every TaraSec node.
 Related: #377 (protocol proposal), #379 (TSEC1 message spec), #378 (`escalate` action).
 
 Recommended by AI; not yet reviewed or authorized by the TaraSec team.

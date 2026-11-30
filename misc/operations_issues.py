@@ -59,7 +59,8 @@ def progress(state, now=None):
             continue
         item['status'] = ('verification_pending' if selected and status in ('command_executed', 'procedure_ok', 'resource_ok') and result.get('read_only') is not True
                           else 'blocked' if status in ('blocked', 'model_stalled', 'model_budget_deferred', 'command_failed', 'procedure_failed',
-                                             'needs_escalation', 'escalation_budget_deferred')
+                                             'needs_escalation', 'escalation_budget_deferred',
+                                             'command_blocked_by_owner', 'command_approval_unavailable')
                           else 'pending')
         item['checked_at'] = now
         item['blocker'] = detail['blocker'] or (status if item['status'] == 'blocked' else None)
