@@ -51,7 +51,7 @@ Local configuration decides who answers an `always_ask` command. It lives in the
   "channels": {
     "app":        {"trust": "verified"},
     "gatekeeper": {"trust": "unverified", "choices": ["no", "never", "run", "always_ask"]},
-    "ops_agent":  {"trust": "unverified", "choices": ["no", "never"]}
+    "ops_agent":  {"trust": "unverified", "choices": ["no", "never", "run", "always_ask"]}
   }
 }
 ```
@@ -128,7 +128,7 @@ Each tick, the worker compares the DB with its root record. Any of these fires t
 | Gatekeeper (local web) | unverified | The browser trusts whatever the server renders, so a compromised web app could show one command while the approval covers another. |
 | tarasec.org approval page | unverified | Same reason. |
 
-Unverified channels may offer only the choices listed for them in the authority file. By default that excludes **Always run**. A compromised node (root) is out of scope: it does not need approvals.
+Unverified channels may offer only the choices listed for them in the authority file. By default that is No, Never, Run and Always ask. **Always run** is excluded, because it permanently removes the question. A compromised node (root) is out of scope: it does not need approvals.
 
 ## 8. Flow
 
@@ -152,8 +152,8 @@ Unverified channels may offer only the choices listed for them in the authority 
 3. Gatekeeper page: pending asks and the command list, with the choices allowed for the unverified channel and stricter flag changes.
 4. App channel over TSEC1, once the Flowise broker from #379 exists.
 
-## 10. Open questions
+## 10. Decisions (operator, 2026-11-30)
 
-1. Should unverified channels be allowed **Run** by default, or only No and Never?
-2. Should **Never** also apply to commands that merely match a `never` placeholder rule, or only exact ones? This design applies it to any match.
-3. Should "Always ask" chosen by SOC be able to change the configured approver for that rule, or does that always stay in the authority file? This design keeps it in the authority file.
+1. **Run on unverified channels:** allowed by default, in Gatekeeper and on the tarasec.org page as well as in the app. Always run stays limited to the verified app.
+2. **Never and patterns:** Never applies to any matching rule, including placeholder and `{*}` rules.
+3. **Who is asked:** stays in the authority file for now. Choosing Always ask does not change the configured approver.
