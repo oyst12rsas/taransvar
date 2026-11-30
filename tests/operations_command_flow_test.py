@@ -22,6 +22,10 @@ class FakeDB:
         for r in changes.get('rules_insert', []):
             self.rules.setdefault(r['key'], dict(key=r['key'], argv=r['argv'], params=r.get('params', {}),
                                                  flag=r['flag'], source=r['source']))
+        for m in changes.get('mirror_flags', []):
+            r = self.rules.get(m['key'])
+            if r and r['source'] in ('base', 'soc') and not r.get('admin_changed'):
+                r['flag'] = m['flag']
         for f in changes.get('flag_set', []):
             if f['key'] in self.rules:
                 self.rules[f['key']]['flag'] = f['flag']
@@ -37,7 +41,7 @@ class FakeDB:
             if d.get('decision') in ('expired', 'rejected'):
                 ask['decision'] = d['decision']
             ask['consumed'] = True
-        return {'rules': [dict(r) for r in self.rules.values()],
+        return {'rules': [{k: v for k, v in r.items() if k != 'admin_changed'} for r in self.rules.values()],
                 'asks': [dict(a) for a in self.asks.values() if not a['consumed']]}
 
 
@@ -142,7 +146,7 @@ class FlowTest(unittest.TestCase):
         self.registry()
         base_rule = next(r for r in self.db.rules.values() if r['source'] == 'base' and r['flag'] == 'always_ask'
                          and r['argv'][1] == 'restart')
-        base_rule['flag'] = 'never'
+        base_rule.update(flag='never', admin_changed=True)   # Gatekeeper sets flagChangedVia
         reg = self.registry()
         self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'never')
 
@@ -150,7 +154,7 @@ class FlowTest(unittest.TestCase):
         reg = self.registry()
         never = ['/usr/sbin/nft', 'flush', 'ruleset']
         key = oc.rule_key(never, {})
-        self.db.rules[key]['flag'] = 'always_ask'
+        self.db.rules[key].update(flag='always_ask', admin_changed=True)
         reg = self.registry()
         self.assertEqual(oc.evaluate(never, reg.rules, reg.record)[0], 'never')
 
@@ -239,6 +243,94 @@ class AiApprovalTest(unittest.TestCase):
         _, decide, (_, _, approved) = self.tick(self.PAID, self.model('never'))
         self.assertEqual((decide, approved), ([], []))
         self.assertIn(entry['ask_id'], oc.load_record(self.record)['pending'])
+
+
+class SocPackTest(unittest.TestCase):
+    SEED = bytes(range(1, 33))
+    OTHER = bytes(range(2, 34))
+
+    def setUp(self):
+        import operations_rule_packs as packs
+        self.packs = packs
+        self.dir = tempfile.TemporaryDirectory()
+        root = Path(self.dir.name)
+        self.record, self.pack_dir, self.authority = root / 'record.json', root / 'soc', root / 'authority.json'
+        self.pack_dir.mkdir()
+        _, public = packs.sign_pack(self.SEED, b'{}')
+        self.public = public.hex()
+        self.delegate(False)
+        self._trusted = oc._trusted_file
+        oc._trusted_file = lambda p: json.loads(Path(p).read_text())
+        self.db, self.clock = FakeDB(), [1000.0]
+
+    def tearDown(self):
+        oc._trusted_file = self._trusted
+        self.dir.cleanup()
+
+    def delegate(self, may):
+        self.authority.write_text(json.dumps({'soc_packs': {'soc-a': {'key': self.public, 'may_set_always_run': may}}}))
+
+    def write_pack(self, rules, version=1, name='soc-a', seed=None, overrides=None, file='soc-a.json'):
+        body = json.dumps({'pack': name, 'version': version, 'rules': rules, 'overrides': overrides or []}).encode()
+        signed, _ = self.packs.sign_pack(seed or self.SEED, body)
+        (self.pack_dir / file).write_text(json.dumps(signed))
+        return signed
+
+    def registry(self):
+        return flow.Registry(record_path=self.record, authority_path=self.authority, sync=self.db,
+                             now=lambda: self.clock[0], pack_dir=self.pack_dir).refresh()
+
+    def test_sign_verify_and_tampering(self):
+        signed = self.write_pack([])
+        self.assertEqual(self.packs.verify_pack(signed, bytes.fromhex(self.public))['pack'], 'soc-a')
+        body = bytearray(self.packs._unb64u(signed['body'])); body[2] ^= 1
+        for bad in (dict(signed, body=self.packs._b64u(bytes(body))), dict(signed, kid='0' * 32)):
+            with self.assertRaises(ValueError):
+                self.packs.verify_pack(bad, bytes.fromhex(self.public))
+
+    def test_pack_never_applies_and_undelegated_always_run_still_asks(self):
+        self.write_pack([{'argv': ['/usr/bin/id'], 'flag': 'never'}, {'argv': ARGV, 'flag': 'always_run'}])
+        reg = self.registry()
+        self.assertEqual(reg.pack_status[0]['status'], 'active')
+        self.assertEqual(oc.evaluate(['/usr/bin/id'], reg.rules, reg.record)[0], 'never')
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'ask')
+        self.assertEqual(reg.findings, [])
+
+    def test_delegated_always_run_runs_and_is_dropped_when_pack_goes(self):
+        self.delegate(True)
+        self.write_pack([{'argv': ARGV, 'flag': 'always_run'}])
+        reg = self.registry()
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'run')
+        self.assertEqual(reg.findings, [])
+        (self.pack_dir / 'soc-a.json').unlink()
+        reg = self.registry()
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'ask')
+
+    def test_rollback_altered_version_wrong_key_and_name_refused(self):
+        self.write_pack([], version=2)
+        self.registry()
+        for kwargs in ({'version': 1}, {'version': 2, 'rules': [{'argv': ['/usr/bin/id'], 'flag': 'never'}]},
+                       {'version': 3, 'seed': self.OTHER}, {'version': 3, 'name': 'soc-b'}):
+            with self.subTest(kwargs=kwargs):
+                args = dict({'rules': []}, **kwargs)
+                self.write_pack(args.pop('rules'), **args)
+                self.assertEqual(self.registry().pack_status[0]['status'], 'refused')
+
+    def test_soc_cannot_relax_base_never_and_db_can_only_tighten(self):
+        never = ['/usr/sbin/nft', 'flush', 'ruleset']
+        self.write_pack([{'argv': never, 'flag': 'always_ask'}, {'argv': ARGV, 'flag': 'always_ask'}])
+        reg = self.registry()
+        self.assertEqual(oc.evaluate(never, reg.rules, reg.record)[0], 'never')
+        key = oc.rule_key(ARGV, {})
+        self.db.rules[key].update(flag='never', admin_changed=True)
+        reg = self.registry()
+        self.assertEqual(oc.evaluate(ARGV, reg.rules, reg.record)[0], 'never')
+
+    def test_pack_approver_overrides_apply_after_owner_overrides(self):
+        self.write_pack([], overrides=[{'match': ['/usr/bin/systemctl', '{*}'], 'approver': 'soc'}])
+        reg = self.registry()
+        self.assertEqual(oc.approver_for(reg.authority, ARGV), 'soc')
+        self.assertEqual(oc.approver_for(reg.authority, ['/usr/bin/id']), 'operator')
 
 
 if __name__ == '__main__':

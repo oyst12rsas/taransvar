@@ -23,6 +23,8 @@ RANK = {'ai': 0, 'soc': 1, 'operator': 2}
 AUTHORITY_PATH = Path('/etc/tarasec/operations-commands.json')
 BASE_PACK_PATH = Path(__file__).with_name('operations-rules') / 'base.json'
 RECORD_PATH = Path('/var/lib/tarasec-operations/command-record.json')
+SOC_PACK_DIR = Path('/etc/tarasec/operations-rules/soc')
+PACK_NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 PLACEHOLDER = re.compile(r'^\{([a-z][a-z0-9_]{0,31}|\*)\}$')
 DEFAULT_AUTHORITY = {
     'ask': {'default_approver': 'operator', 'overrides': [], 'ai_delay_seconds': 600, 'expires_seconds': 3600},
@@ -153,7 +155,14 @@ def load_authority(path=AUTHORITY_PATH):
     for name, role in roles.items():
         if name not in ROLES or not isinstance(role, dict) or not isinstance(role.get('channels', []), list):
             raise ValueError('Invalid role ' + str(name))
-    return {'ask': ask, 'roles': roles, 'channels': channels}
+    soc_packs = {}
+    for name, spec in (raw.get('soc_packs') or {}).items():
+        if (not PACK_NAME.match(str(name)) or not isinstance(spec, dict)
+                or not re.fullmatch(r'[a-f0-9]{64}', str(spec.get('key', '')))
+                or not isinstance(spec.get('may_set_always_run', False), bool)):
+            raise ValueError('soc_packs entries need a pack name, a 64-hex Ed25519 key and a boolean may_set_always_run')
+        soc_packs[name] = {'key': spec['key'], 'may_set_always_run': spec.get('may_set_always_run', False)}
+    return {'ask': ask, 'roles': roles, 'channels': channels, 'soc_packs': soc_packs}
 
 
 def load_base_pack(path=BASE_PACK_PATH):
@@ -167,7 +176,7 @@ def load_base_pack(path=BASE_PACK_PATH):
 
 
 def merge_rules(base, local):
-    """Local rules replace base rules with the same key; a base never cannot be relaxed."""
+    """Local rules replace base rules with the same key; a base never cannot be relaxed. (See layer_rules.)"""
     merged = {rule['key']: rule for rule in base}
     for rule in local:
         old = merged.get(rule['key'])
@@ -177,9 +186,53 @@ def merge_rules(base, local):
     return list(merged.values())
 
 
+def pack_rules(pack, delegation):
+    """Rules and approver overrides from a verified SOC pack. Undelegated always_run becomes always_ask."""
+    rules = []
+    for raw in pack['rules']:
+        rule = normalize_rule(raw, 'soc')
+        if rule['flag'] == 'always_run' and not delegation.get('may_set_always_run'):
+            rule['flag'] = 'always_ask'
+        rule['pack'] = pack['pack']
+        rules.append(rule)
+    overrides = []
+    for item in (pack.get('overrides') or []):
+        if not isinstance(item, dict) or item.get('approver') not in ROLES:
+            raise ValueError('Pack override needs match and approver')
+        _validate_template(item.get('match'), item.get('params', {}), allow_tail=True)
+        overrides.append({'argv': item['match'], 'params': item.get('params', {}), 'approver': item['approver']})
+    return rules, overrides
+
+
+def stricter(a, b):
+    return a if STRICTNESS[a] >= STRICTNESS[b] else b
+
+
+def layer_rules(base, soc_lists, db_rules):
+    """Base < SOC packs < local DB. A SOC rule replaces a base rule unless the base says never;
+    for any rule a pack defines, the DB can only make it stricter."""
+    packed = {rule['key']: dict(rule) for rule in base}
+    for rules in soc_lists:
+        for rule in rules:
+            old = packed.get(rule['key'])
+            if old is None or (old['source'] == 'base' and old['flag'] != 'never'):
+                packed[rule['key']] = dict(rule)
+            elif old['source'] == 'soc':
+                packed[rule['key']] = dict(rule, flag=stricter(old['flag'], rule['flag']))
+    result = dict(packed)
+    for rule in db_rules:
+        pack = packed.get(rule['key'])
+        result[rule['key']] = dict(pack, flag=stricter(pack['flag'], rule['flag'])) if pack else rule
+    return list(result.values())
+
+
 def approver_for(authority, argv):
-    override = best_match(authority['ask']['overrides'], argv, flag_of=lambda entry: 'always_ask')
-    return override['approver'] if override else authority['ask']['default_approver']
+    """Owner overrides first, then overrides from accepted SOC packs, then the default."""
+    for overrides in (authority['ask']['overrides'], authority.get('pack_overrides', [])):
+        override = best_match(overrides, argv, flag_of=lambda entry: 'always_ask')
+        if override:
+            return override['approver']
+    return authority['ask']['default_approver']
 
 
 def channel_choices(authority, approver):

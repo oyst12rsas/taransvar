@@ -1,6 +1,6 @@
 # Operations command approvals (design)
 
-Status: **partly implemented.** Stages 1–3 (section 10): DB tables (migration 101), base rule pack, root-only record, rule matching, the five choices, step-in ladder, expiry, tamper tripwire, and the Gatekeeper page (`index.php?f=commands`). AI-routed asks are answered by the paid tier after `ai_delay_seconds` (Run or No only; verdict and provenance in the root record first). **Not yet:** signed SOC rule packs (section 9) and the verified app channel (needs #379). Applies to every TaraSec node.
+Status: **partly implemented.** Stages 1–3 (section 10): DB tables (migration 101), base rule pack, root-only record, rule matching, the five choices, step-in ladder, expiry, tamper tripwire, and the Gatekeeper page (`index.php?f=commands`). AI-routed asks are answered by the paid tier after `ai_delay_seconds` (Run or No only; verdict and provenance in the root record first). Signed SOC rule packs (section 9) are loaded from `/etc/tarasec/operations-rules/soc/`. **Not yet:** distributing packs over TSEC1, and the verified app channel (both need #379). Applies to every TaraSec node.
 Related: #377 (protocol proposal), #379 (TSEC1 message spec), #378 (`escalate` action).
 
 Recommended by AI; not yet reviewed or authorized by the TaraSec team.
@@ -174,6 +174,23 @@ In practice, each SOC will fork the rules and adapt them for the servers it look
 - **Visibility:** the node reports which base and SOC pack versions are active, and Gatekeeper and the app show which layer each rule came from.
 
 Forking means copying the base pack and editing it. Rule changes need no code changes and no new TaraSec release.
+
+### Publishing a SOC pack (implemented)
+
+1. **Create a key once:** `python3 misc/operations_rule_packs.py keygen soc.seed`. Keep `soc.seed` secret. It prints the `public_key` and `kid`.
+2. **Fork** `misc/operations-rules/base.json` and set `"pack": "<name>"` and `"version": N`. Raise `version` on every change. Rules use the format from section 4. Optional `"overrides"` (same shape as the owner's) set who is asked when the owner has no matching override.
+3. **Sign:** `python3 misc/operations_rule_packs.py sign soc.seed pack.json pack.signed.json`. Check it with `verify <public_key> pack.signed.json`.
+4. **Each server owner pins the key** in `/etc/tarasec/operations-commands.json`:
+   ```json
+   "soc_packs": {"<name>": {"key": "<public_key hex>", "may_set_always_run": false}}
+   ```
+5. **Install** the signed file as `/etc/tarasec/operations-rules/soc/<name>.json` (root, not group/world writable).
+
+**What the worker checks:**
+- The signature against the pinned key, and that the pack name matches.
+- **No rollback:** an older version, or the same version with different content, is refused.
+- **Delegation:** `always_run` rules count only with `may_set_always_run: true`. Those grants enter the root record when the version is accepted, and are dropped when the pack changes or disappears.
+- **Status:** the node reports active and refused packs in its status (`command_approvals.rule_packs`).
 
 ## 10. Implementation stages
 
