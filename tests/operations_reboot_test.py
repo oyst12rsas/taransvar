@@ -43,7 +43,8 @@ class RebootTests(unittest.TestCase):
         if argv[0] == 'modinfo': output = self.kernel + ' SMP'
         if argv[0] == 'lsmod': output = 'tarakernel 100 0'
         if argv[0] == '/quiet': output = json.dumps(dict(checked_at=1000, complete=True,
-            active_demo=self.active, meaningful_traffic=False, quiet_for_seconds=400))
+            active_demo=self.active, meaningful_traffic=False, quiet_for_seconds=400,
+            **({'active_demo_sources': ['demoAssistanceSession']} if self.active else {})))
         return dict(exit_code=0, output=output)
 
     def tick(self, boot='old'):
@@ -157,6 +158,7 @@ class RebootTests(unittest.TestCase):
         self.active = True
         self.assertFalse(self.tick())
         self.assertEqual(self.state['reboot']['status'], 'waiting_for_quiet')
+        self.assertEqual(self.state['reboot']['active_demo_sources'], ['demoAssistanceSession'])
         (self.root / 'probe').chmod(0o600)
         self.active = False
         self.assertFalse(self.tick())

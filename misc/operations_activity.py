@@ -7,6 +7,9 @@ import time
 from operations_agent import run, save, trusted
 
 
+DEMO_SOURCES = frozenset({'demoSshSession', 'demoAssistanceSession', 'demo4Session', 'demo5Session', 'demoInfection'})
+
+
 def combine(previous, demo, traffic, now, boot_id):
     def fresh(sample):
         stamp = sample.get('checked_at')
@@ -18,6 +21,11 @@ def combine(previous, demo, traffic, now, boot_id):
     sample = {'checked_at': now, 'complete': valid, 'active_demo': demo.get('active_demo'),
               'meaningful_traffic': traffic.get('meaningful_traffic'), 'boot_id': boot_id,
               'quiet_for_seconds': 0}
+    # Which central check reported the demo, so a blocked reboot names its cause.
+    # Names only, from a fixed set; anything else is dropped.
+    sources = demo.get('active_demo_sources')
+    if isinstance(sources, list):
+        sample['active_demo_sources'] = sorted({s for s in sources if s in DEMO_SOURCES})
     if not valid:
         sample['blockers'] = []
         if not fresh(demo) or not isinstance(demo.get('active_demo'), bool):
