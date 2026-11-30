@@ -463,8 +463,11 @@ and a ready taralink task cannot silently install an experimental kernel module.
 
 The central service pins exact Git revisions. Only test units may nominate a new
 candidate. Fleet units receive the previous promoted revision until the new one
-has accumulated **24 continuous hours** of fresh, healthy test-unit reports and
-fresh post-deployment health evidence. The next daily fleet window deploys it.
+has accumulated **24 continuous hours** in which enough test units (setting
+*Test units that must be healthy*, default **2**, never more than are assigned)
+send fresh, healthy reports and fresh post-deployment health evidence. Other test
+units may be offline or behind without blocking promotion, but a failed upgrade on
+any test unit still holds the rollout. The next daily fleet window deploys it.
 Pending setup, missing/stale reports, stale health samples or wrong-generation
 receipts cannot promote a candidate. A test failure latches a hold; automatic
 retry cannot clear it. **Discard failed candidate and test latest** explicitly

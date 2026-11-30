@@ -80,9 +80,26 @@ $p2=['paused'=>false,'canaries'=>['100.68.1.1','100.68.1.2'],'generation'=>7,'so
 $a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.9.9','',0,$now2);verify(str_starts_with($a['detail'],'No candidate yet'),'Detail explains missing candidate');
 $a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.1.1',$c,10,$now2);verify(str_contains($a['detail'],'nominated'),'Detail on nomination');
 $a=upgradeRolloutEvaluate($p2,$s2,['100.68.1.1'=>$good],'100.68.9.9','',0,$now2);
-verify($a['detail']==='1 of 2 test units not ready for candidate ccccccccc; see Upgrade rollout on the central server','Count-only detail for fleet (got '.$a['detail'].')');
+verify($a['detail']==='1 of 2 test units ready for candidate ccccccccc; promotion needs 2; see Upgrade rollout on the central server','Count-only detail for fleet (got '.$a['detail'].')');
 verify(!str_contains($a['detail'],'100.68.1.2'),'Fleet detail does not reveal other units');
 verify($s2['units']['100.68.1.1']===[]&&$s2['units']['100.68.1.2']===['No status report received from this unit'],'Per-unit problems stored for the admin page');
 $both=['100.68.1.1'=>$good,'100.68.1.2'=>$good];
 $a=upgradeRolloutEvaluate($p2,$s2,$both,'100.68.9.9','',0,$now2+60);verify(str_contains($a['detail'],'promotion in'),'Soak countdown shown');
+$at=static function(array $units,int $t):array{foreach($units as &$r){$r['received_at']=$t;$r['software']['managed_upgrade']['health']['checked_at']=$t;}return $units;};
+// Two of four healthy test units are enough by default; a failure on any unit still holds.
+verify(upgradeRolloutRequiredUnits([],4)===2&&upgradeRolloutRequiredUnits([],1)===1&&upgradeRolloutRequiredUnits(['min_healthy_units'=>9],4)===4&&upgradeRolloutRequiredUnits(['min_healthy_units'=>0],4)===1,'Required units default to 2 and are clamped');
+$p4=['paused'=>false,'canaries'=>['100.68.2.1','100.68.2.2','100.68.2.3','100.68.2.4'],'generation'=>7,'soak_seconds'=>3600];$s4=[];
+upgradeRolloutEvaluate($p4,$s4,[],'100.68.2.1',$c,10,$now2);
+$two=['100.68.2.1'=>$good,'100.68.2.2'=>$good];
+$a=upgradeRolloutEvaluate($p4,$s4,['100.68.2.1'=>$good],'100.68.9.9','',0,$now2+30);verify(!$a['allowed']&&!isset($s4['healthy_since']),'One of four healthy does not start the clock');
+upgradeRolloutEvaluate($p4,$s4,$two,'100.68.9.9','',0,$now2+60);verify(isset($s4['healthy_since']),'Two of four healthy start the clock');
+for($t=$now2+120;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p4,$s4,$at($two,$t),'100.68.9.9','',0,$t);
+verify($a['allowed']&&$a['target_revision']===$c,'Two of four healthy for the soak promotes to the fleet');
+$s5=[];$p5=$p4+['min_healthy_units'=>3];upgradeRolloutEvaluate($p5,$s5,[],'100.68.2.1',$c,10,$now2);
+for($t=$now2+60;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p5,$s5,$at($two,$t),'100.68.9.9','',0,$t);
+verify(!$a['allowed'],'Configured three of four is honoured');
+$s6=[];upgradeRolloutEvaluate($p4,$s6,[],'100.68.2.1',$c,10,$now2);
+$bad=$good;$bad['software']['managed_upgrade']['status']='failed';
+for($t=$now2+60;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p4,$s6,$at($two+['100.68.2.3'=>$bad],$t),'100.68.9.9','',0,$t);
+verify(!$a['allowed']&&!empty($s6['failed']),'A failed upgrade on a third unit still holds the rollout');
 echo "Staged rollout and task visibility checks passed\n";

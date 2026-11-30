@@ -31,6 +31,11 @@ function upgradeRolloutUnitProblems(array $r, string $candidate, int $generation
     if ((string)($r['lnk']??'')!=='1') $problems[]='taralink is not running';
     return $problems;
 }
+/** How many test units must be healthy on the candidate (default 2, never more than are assigned). */
+function upgradeRolloutRequiredUnits(array $policy, int $assigned): int {
+    $n=is_numeric($policy['min_healthy_units']??null) ? (int)$policy['min_healthy_units'] : 2;
+    return max(1,min($assigned,$n));
+}
 /** A rollout decision is data only; it never contains executable commands. */
 function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, string $ip, string $offered, int $version, int $now): array {
     $generation=(int)($policy['generation']??0);
@@ -43,15 +48,17 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     $detail='No candidate yet: a test unit nominates the newest revision at its next daily run (03:00–03:10 Europe/Oslo)';
     $state['units']=[];
     if ($candidate!=='') {
-        $healthy=true;
+        $required=upgradeRolloutRequiredUnits($policy,count($tests));
         foreach ($tests as $test) {
             $r=$reports[$test]??[];$m=$r['software']['managed_upgrade']??[];
             $matches=($m['revision']??'')===$candidate&&($m['generation']??-1)===$generation;
             if ($matches&&($m['status']??'')==='failed') $state['failed']=true;
             $problems=upgradeRolloutUnitProblems($r,$candidate,$generation,$now);
             $state['units'][$test]=$problems;
-            $healthy=$healthy&&!$problems;
         }
+        // Enough healthy units promote; a failed upgrade on any unit still holds (see below).
+        $ready=count($tests)-count(array_filter($state['units']));
+        $healthy=$ready>=$required;
         if (!$healthy || $now-($state['last_observed_at']??0)>180) unset($state['healthy_since']);
         if ($healthy) $state['healthy_since']??=$now;
         $state['last_observed_at']=$now;
@@ -60,10 +67,9 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
             $state['stable_revision']=$candidate;
             $state['stable_version']=$state['candidate_version'];
         }
-        $notReady=count(array_filter($state['units']));
-        $detail=$notReady ? $notReady.' of '.count($tests).' test units not ready for candidate '.substr($candidate,0,9).'; see Upgrade rollout on the central server'
-            : (($state['stable_revision']??'')===$candidate ? 'Candidate '.substr($candidate,0,9).' promoted'
-            : 'All test units healthy; promotion in '.upgradeRolloutAge(max(0,$soak-($now-($state['healthy_since']??$now)))));
+        $detail=($state['stable_revision']??'')===$candidate ? 'Candidate '.substr($candidate,0,9).' promoted'
+            : (!$healthy ? $ready.' of '.count($tests).' test units ready for candidate '.substr($candidate,0,9).'; promotion needs '.$required.'; see Upgrade rollout on the central server'
+            : $ready.' of '.count($tests).' test units healthy (needs '.$required.'); promotion in '.upgradeRolloutAge(max(0,$soak-($now-($state['healthy_since']??$now)))));
     }
     $state['units_checked_at']=$now;
     $isTest=in_array($ip,$tests,true);
