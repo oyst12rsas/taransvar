@@ -366,7 +366,7 @@ def feature_guidance(name, root=Path('/')):
         print('  3. Open a second terminal on your workstation for testing.')
         print('     For guidance, you can use Codex CLI or Claude Code in that terminal.')
         print('\nAfter enabling')
-        print(f'  Select {nickname} in Machine control and approve a temporary SSH window.')
+        print(f'  Google sign-in alone does not open SSH: select {nickname} in Machine control and approve a temporary SSH window.')
         print('  Test a fresh login from the second terminal. New SSH connections are blocked outside an approved window.')
         print()
     elif name == 'honeypot':
@@ -1020,6 +1020,21 @@ def activate_operations(directory, root=Path('/'), interactive=False):
     return {'activation': 'active', 'mode': mode, 'activity_observer': activity}
 
 
+# High-volume telemetry with its own retention/archive path. Rows are left out of
+# the pre-migration dump so upgrades fit on small disks; schemas are still dumped.
+BULK_TELEMETRY_TABLES = ('traffic', 'partnerRouterStatusLog', 'syslog')
+
+
+def dump_can_skip_table_data(dump):
+    """True only when this dump client documents --ignore-table-data (MariaDB);
+    otherwise the full dump and full space estimate are kept."""
+    try:
+        result = subprocess.run([dump, '--help'], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and '--ignore-table-data' in result.stdout
+
+
 def apply_feature(name, directory, allow_enrollment=False, configure_activity=False):
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     if name == 'database':
@@ -1038,8 +1053,13 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
             return {'schema_version': current, 'migration': 'not_needed'}
         dump = shutil.which('mariadb-dump') or shutil.which('mysqldump')
         if not dump: raise ValueError('Install mariadb-client before database migration')
+        # Bulk telemetry rows dominate the database and are not needed to roll a
+        # migration back. Their tables (schema) stay in the dump; their rows are
+        # recoverable from their archives/source logs, not from this backup.
+        skip_rows = BULK_TELEMETRY_TABLES if dump_can_skip_table_data(dump) else ()
+        excluded = ''.join(f" AND table_name<>'{table}'" for table in skip_rows)
         size = run([client, '--batch', '--skip-column-names', '-e',
-                    "SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema='taransvar'"],
+                    "SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema='taransvar'" + excluded],
                    capture_output=True, text=True).stdout.strip()
         if not size.isdigit(): raise ValueError('Could not estimate database backup size')
         required = 2 * int(size) + 256 * 1024 * 1024
@@ -1050,7 +1070,10 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         try:
             with partial.open('xb') as out:
                 created = True
-                run([dump, '--single-transaction', '--routines', '--events', '--triggers', 'taransvar'], stdout=out)
+                if skip_rows:
+                    print('Database backup keeps the table definitions but not the rows of ' + ', '.join(skip_rows) + '; restore those rows from their archives if ever needed.')
+                run([dump, '--single-transaction', '--routines', '--events', '--triggers',
+                     *[f'--ignore-table-data=taransvar.{table}' for table in skip_rows], 'taransvar'], stdout=out)
                 out.flush(); os.fsync(out.fileno())
             partial.replace(directory / 'taransvar.sql')
         except BaseException:
@@ -1102,7 +1125,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         os.chown(rollout, 0, grp.getgrnam('www-data').gr_gid)
         os.chmod(rollout, 0o770)
         if not (rollout / 'policy.json').exists():
-            atomic(rollout / 'policy.json', json.dumps(dict(paused=True, canaries=[], generation=1, soak_seconds=86400))+'\n', 0o660)
+            atomic(rollout / 'policy.json', json.dumps(dict(paused=True, canaries=[], generation=1, soak_seconds=82800))+'\n', 0o660)
             os.chown(rollout / 'policy.json', 0, grp.getgrnam('www-data').gr_gid)
     elif name == 'operations':
         backup(Path('/usr/local/lib/tarasec-operations'), directory)

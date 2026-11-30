@@ -676,8 +676,50 @@ CREATE TABLE IF NOT EXISTS issueReport (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 100;
 
+#version 101 (261130)
+# Operations command approvals: command list and asks (docs/OPERATIONS_COMMAND_APPROVALS.md).
+CREATE TABLE IF NOT EXISTS operationsCommand (
+    ruleKey CHAR(64) NOT NULL PRIMARY KEY,
+    argvTemplate TEXT NOT NULL,
+    params TEXT NOT NULL,
+    flag ENUM('always_run','always_ask','never') NOT NULL DEFAULT 'always_ask',
+    source VARCHAR(16) NOT NULL,
+    firstSeen DOUBLE NOT NULL,
+    lastProposed DOUBLE NULL,
+    timesProposed INT UNSIGNED NOT NULL DEFAULT 0,
+    timesRun INT UNSIGNED NOT NULL DEFAULT 0,
+    flagChangedBy VARCHAR(255) NULL,
+    flagChangedVia VARCHAR(32) NULL,
+    flagChangedAt DOUBLE NULL,
+    KEY idx_operations_command_flag (flag)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS operationsCommandAsk (
+    askId CHAR(36) NOT NULL PRIMARY KEY,
+    ruleKey CHAR(64) NOT NULL,
+    argv TEXT NOT NULL,
+    argvSha256 CHAR(64) NOT NULL,
+    issueKey VARCHAR(255) NULL,
+    approverRole ENUM('ai','soc','operator') NOT NULL,
+    allowedChoices TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    expectedResult TEXT NOT NULL,
+    recoveryPlan TEXT NOT NULL,
+    createdAt DOUBLE NOT NULL,
+    deadline DOUBLE NOT NULL,
+    decision ENUM('pending','no','run','always_ask','always_run','never','expired','rejected') NOT NULL DEFAULT 'pending',
+    decidedBy VARCHAR(255) NULL,
+    decidedVia VARCHAR(32) NULL,
+    decidedAt DOUBLE NULL,
+    outcome VARCHAR(64) NULL,
+    exitCode INT NULL,
+    consumedAt DOUBLE NULL,
+    KEY idx_operations_ask_pending (decision, deadline),
+    KEY idx_operations_ask_created (createdAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 101;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 101;
+#update setup set dbVersion = 102;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

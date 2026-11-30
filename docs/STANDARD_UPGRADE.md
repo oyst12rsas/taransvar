@@ -41,6 +41,12 @@ When migration is needed, free space must cover a conservative size estimate and
 a 256 MiB reserve before dumping. A dump is published as taransvar.sql only after
 success; interrupted or failed dumps created by this run are removed. Completed
 recovery backups are preserved. No migration runs after a failed backup.
+With MariaDB's dump client, the backup keeps every table definition but leaves out
+the rows of the bulk telemetry tables `traffic`, `partnerRouterStatusLog` and
+`syslog`, and the space estimate excludes them too. Those rows have their own
+retention and archive path and dominate the database size, so this lets upgrades
+run on small disks. A client without `--ignore-table-data` (for example older
+MySQL) keeps the full dump and full space estimate.
 
 At model setup, **blank selects the TaraSec system** (including at the Flowise
 prediction URL prompt); **none postpones**. A custom Flowise HTTP(S) prediction
@@ -463,8 +469,12 @@ and a ready taralink task cannot silently install an experimental kernel module.
 
 The central service pins exact Git revisions. Only test units may nominate a new
 candidate. Fleet units receive the previous promoted revision until the new one
-has accumulated **24 continuous hours** of fresh, healthy test-unit reports and
-fresh post-deployment health evidence. The next daily fleet window deploys it.
+has accumulated **23 continuous hours** (so a candidate that becomes healthy in
+one nightly window can promote in time for the next one) in which enough test units (setting
+*Test units that must be healthy*, default **2**, never more than are assigned)
+send fresh, healthy reports and fresh post-deployment health evidence. Other test
+units may be offline or behind without blocking promotion, but a failed upgrade on
+any test unit still holds the rollout. The next daily fleet window deploys it.
 Pending setup, missing/stale reports, stale health samples or wrong-generation
 receipts cannot promote a candidate. A test failure latches a hold; automatic
 retry cannot clear it. **Discard failed candidate and test latest** explicitly

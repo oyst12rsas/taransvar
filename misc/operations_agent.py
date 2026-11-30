@@ -22,6 +22,8 @@ from operations_schedule import choose_trigger, reserve_call, choose_issue, acti
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
 from operations_policy import maintenance_enabled, effective_policy
+import operations_commands as command_rules
+import operations_command_flow as command_flow
 from operations_upgrade import maintain as maintain_upgrade
 from operations_observer import maintain as maintain_activity
 
@@ -236,6 +238,99 @@ def owner_reconcile(directory):
     return 0
 
 
+def owner_block_feedback(decision, registry):
+    """A command the owner marked Never is corrected inside the assessment, never asked about."""
+    if registry is None or decision.get('action') != 'command' or not isinstance(decision.get('argv'), list):
+        return None
+    if command_rules.evaluate(decision['argv'], registry.rules, registry.record)[0] == 'never':
+        return 'The owner blocked this exact command (Never). Choose a different step; do not propose it again.'
+    return None
+
+
+def start_command_approvals(state, policy, path, record):
+    """Sync approvals, report tampering, apply verified decisions and run approved commands.
+
+    Returns the tick's Registry, or None when approvals are unavailable (commands then do not run).
+    """
+    try:
+        registry = command_flow.Registry().refresh()
+        command_flow.report_tamper(registry, state, observe_issues, record)
+        decide = command_flow.ai_decisions(registry, state, paid_approval_policy(policy, record),
+                                           ask_approval_model, reserve_call, record)
+        if decide:
+            registry.save()
+            registry.refresh({'asks_decide': decide})
+        finish, flags, approved = command_flow.collect_decisions(registry, record)
+        registry.save()  # record first, then DB
+        ran = []
+        for entry in approved:
+            outcome = run_approved_command(entry, state, policy, path, record)
+            if outcome is None:
+                continue  # still waiting for quiet; stays approved until it expires
+            registry.record['approved'].pop(entry['ask_id'], None)
+            finish.append(dict(outcome, ask_id=entry['ask_id'], at=time.time()))
+            if outcome.get('exit_code') is not None:
+                ran.append(entry['rule_key'])
+        registry.save()
+        if finish or flags or ran:
+            registry.refresh({'asks_finish': finish, 'flag_set': flags, 'ran': ran})
+        state['command_approvals'] = {'pending': len(registry.record['pending']),
+                                      'approved_waiting': len(registry.record.get('approved', {})),
+                                      'rule_packs': [{'pack': 'tarasec-base', 'status': 'active'}] + registry.pack_status,
+                                      'checked_at': time.time()}
+        save(path, state)
+        return registry
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        record({'command_approvals_unavailable': type(error).__name__})
+        state['command_approvals'] = {'unavailable': True, 'checked_at': time.time()}
+        save(path, state)
+        return None
+
+
+def paid_approval_policy(policy, record):
+    """The paid tier that answers AI-routed asks, or None. Misconfiguration is reported, not fatal."""
+    try:
+        return escalation_policy(policy)
+    except ValueError as error:
+        record({'command_ai_unavailable': str(error)})
+        return None
+
+
+def ask_approval_model(paid_policy, prompt):
+    from operations_model import direct_model, APPROVAL_SCHEMA
+    return direct_model(paid_policy, prompt, trusted, schema=APPROVAL_SCHEMA, schema_name='tarasec_command_approval')
+
+
+def run_approved_command(entry, state, policy, path, record):
+    """Run one approved command through the normal guards. None means: wait for quiet."""
+    decision = {'action': 'command', 'argv': entry['argv'], 'reason': entry['reason'],
+                'expected_result': entry['expected_result'], 'recovery_plan': entry['recovery_plan']}
+    try:
+        argv = validate_command(decision, policy)
+        if not maintenance_enabled(policy):
+            raise ValueError('Local policy prohibits autonomous mutation')
+    except ValueError as error:
+        record({'approved_command_refused': entry['ask_id'], 'reason': str(error)})
+        return {'outcome': 'policy_refused'}
+    if state.get('command_pending'):
+        return {'outcome': 'interrupted_command_pending'}
+    observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
+    sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
+    if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
+        return None
+    state['command_pending'] = {'argv': argv, 'reason': entry['reason'], 'ask_id': entry['ask_id'],
+                                'expected_result': entry['expected_result'], 'recovery_plan': entry['recovery_plan']}
+    save(path, state)
+    record({'approved_command_start': entry['ask_id'], 'choice': entry['choice']})
+    result = run(argv, max(1, min(300, int(policy.get('command_timeout_seconds', 120)))))
+    record({'approved_command_result': entry['ask_id'], 'exit_code': result['exit_code']})
+    state.pop('command_pending', None)
+    state['last_action_result'] = {'action': 'command', 'argv': argv, 'approved_ask': entry['ask_id'],
+                                   'exit_code': result['exit_code'], 'expected_result': entry['expected_result']}
+    save(path, state)
+    return {'outcome': 'ran', 'exit_code': result['exit_code']}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default='/etc/tarasec/operations-agent.json')
@@ -285,6 +380,8 @@ def main():
         state['last_action_result'] = {'action': 'command', 'argv': cleared.get('argv'),
                                        'interrupted': True, 'reconciled': cleared['reconciled']}
         save(path, state)
+
+    registry = start_command_approvals(state, policy, path, record)
 
     try:
         state['current_stage'] = 'snapshot'
@@ -495,7 +592,8 @@ def main():
                 snapshot['reboot'] = inspect_reboot(run)
             feedback = (reboot_decision_feedback(decision, policy, snapshot, state)
                 or completed_check_feedback(decision, diagnostic_results, snapshot)
-                or progress_feedback(decision, policy, diagnostic_results, snapshot))
+                or progress_feedback(decision, policy, diagnostic_results, snapshot)
+                or owner_block_feedback(decision, registry))
             if feedback:
                 state['decision_feedback'] = feedback
                 record({'model_progress_correction': feedback})
@@ -583,6 +681,27 @@ def main():
                 state['status'] = 'command_executed' if result['exit_code'] == 0 else 'command_failed'
                 save(path, state)
                 return
+            approval_rule = None
+            if registry is None:
+                state['status'] = 'command_approval_unavailable'
+                state['summary'] = 'Command not run: the command approval database is unavailable.'
+                save(path, state)
+                return
+            verdict, approval_rule = command_rules.evaluate(argv, registry.rules, registry.record)
+            if verdict == 'never':
+                state['status'] = 'command_blocked_by_owner'
+                state['summary'] = 'The owner blocked this command (Never).'
+                record({'command_blocked_by_owner': command_rules.argv_sha256(argv)})
+                save(path, state)
+                return
+            if verdict == 'ask':
+                entry, created = command_flow.ask_for(registry, argv, approval_rule, decision,
+                                                      state.get('active_issue_key'), record)
+                state['status'] = 'awaiting_approval'
+                state['summary'] = 'Waiting for ' + entry['approver'] + ' approval to run: ' + ' '.join(argv)[:400]
+                state['task_state'] = decision.get('task_state', {})
+                save(path, state)
+                return
         if not maintenance_enabled(policy):
             raise ValueError('Local policy prohibits autonomous mutation')
         if action == 'procedure' and decision.get('procedure') not in available:
@@ -613,6 +732,11 @@ def main():
             state.pop('command_pending', None)
             state['status'] = 'command_executed' if result['exit_code'] == 0 else 'command_failed'
             save(path, state)
+            if approval_rule is not None:
+                try:
+                    registry.sync({'ran': [approval_rule['key']], 'proposed': [{'key': approval_rule['key'], 'at': time.time()}]})
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    record({'command_approval_sync_failed': 'ran'})
             return
         if action == 'procedure':
             entry = available[decision['procedure']]

@@ -447,6 +447,8 @@ def daily(policy):
     generation = decision.get('generation', 0)
     if decision.get('allowed') is not True or not isinstance(target, str) or not SHA.fullmatch(target):
         reason=str(decision.get('reason','rollout not ready'))
+        if isinstance(decision.get('detail'),str) and decision['detail']:
+            reason=(reason+': '+decision['detail'])[:300]  # central explains why (counts only, no other units)
         scheduler_notice('waiting',reason)
         print('Daily upgrade waiting: '+reason)
         return 0
@@ -526,7 +528,7 @@ def prepare_rollout_web(source):
     directory.mkdir(parents=True,exist_ok=True,mode=0o770)
     os.chown(directory,0,grp.getgrnam('www-data').gr_gid);os.chmod(directory,0o770)
     if not (directory/'policy.json').exists():
-        atomic(directory/'policy.json',dict(paused=True,canaries=[],generation=1,soak_seconds=86400),0o660)
+        atomic(directory/'policy.json',dict(paused=True,canaries=[],generation=1,soak_seconds=82800),0o660)
         os.chown(directory/'policy.json',0,grp.getgrnam('www-data').gr_gid)
     web=Path('/var/www/html')
     if not (web/'dbfunc.php').is_file(): raise ValueError('Central Gatekeeper web root is not configured')

@@ -3,6 +3,7 @@ import sys
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parents[1] / 'misc'))
 import importlib.util
 import io
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -610,7 +611,9 @@ class UpgradeTests(unittest.TestCase):
         self.assertFalse((self.root/'backup/taransvar.sql').exists())
 
     def test_current_schema_needs_no_dump_or_space(self):
-        with patch.object(u.shutil,'which',side_effect=lambda name:name),patch.object(u,'run',return_value=Mock(stdout='100')) as run,patch.object(u.shutil,'disk_usage') as disk:
+        # Use the checkout's latest migration so a new schema version cannot stale this test.
+        latest=max(map(int,re.findall(r'^#version\s+(\d+)\b',(u.REPO/'misc/install.sql').read_text(),re.M)))
+        with patch.object(u.shutil,'which',side_effect=lambda name:name),patch.object(u,'run',return_value=Mock(stdout=str(latest))) as run,patch.object(u.shutil,'disk_usage') as disk:
             result=u.apply_feature('database',self.root/'backup')
         self.assertEqual(result['migration'],'not_needed')
         self.assertEqual(run.call_count,1)
@@ -622,6 +625,48 @@ class UpgradeTests(unittest.TestCase):
                 u.apply_feature('database',self.root/'backup')
         self.assertEqual(run.call_count,2)
         self.assertFalse((self.root/'backup/taransvar.sql.partial').exists())
+
+    def _dump_with_row_skipping(self, supported):
+        calls = []
+        def execute(argv, **kwargs):
+            calls.append(list(map(str, argv)))
+            if 'stdout' in kwargs:
+                kwargs['stdout'].write(b'-- Dump completed\n'); return Mock()
+            if 'SELECT dbVersion FROM setup' in argv: return Mock(stdout='1')
+            if any('information_schema' in str(a) for a in argv): return Mock(stdout='1024')
+            return Mock(stdout='')
+        output = io.StringIO()
+        with patch.object(u.shutil, 'which', side_effect=lambda name: name), \
+             patch.object(u, 'dump_can_skip_table_data', return_value=supported), \
+             patch.object(u.shutil, 'disk_usage', return_value=Mock(free=1024**3)), \
+             patch.object(u, 'run', side_effect=execute), patch('sys.stdout', new=output):
+            u.apply_feature('database', self.root / 'backup')
+        size_query = next(a for c in calls for a in c if 'information_schema' in a)
+        dump_argv = next(c for c in calls if c[0] == 'mariadb-dump')
+        return size_query, dump_argv, output.getvalue()
+
+    def test_premigration_dump_skips_bulk_telemetry_rows_when_supported(self):
+        size_query, dump_argv, text = self._dump_with_row_skipping(True)
+        for table in u.BULK_TELEMETRY_TABLES:
+            self.assertIn(f"table_name<>'{table}'", size_query)
+            self.assertIn(f'--ignore-table-data=taransvar.{table}', dump_argv)
+        self.assertEqual(dump_argv[-1], 'taransvar')
+        self.assertIn('keeps the table definitions but not the rows', text)
+        self.assertTrue((self.root / 'backup/taransvar.sql').exists())
+
+    def test_premigration_dump_stays_full_without_row_skipping_support(self):
+        size_query, dump_argv, text = self._dump_with_row_skipping(False)
+        self.assertNotIn('table_name<>', size_query)
+        self.assertFalse(any(a.startswith('--ignore-table-data') for a in dump_argv))
+        self.assertNotIn('not the rows', text)
+
+    def test_dump_row_skipping_probe_fails_closed(self):
+        with patch.object(u.subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertFalse(u.dump_can_skip_table_data('mysqldump'))
+        with patch.object(u.subprocess, 'run', return_value=Mock(returncode=0, stdout='--ignore-table=name')):
+            self.assertFalse(u.dump_can_skip_table_data('mysqldump'))
+        with patch.object(u.subprocess, 'run', return_value=Mock(returncode=0, stdout='--ignore-table-data=name')):
+            self.assertTrue(u.dump_can_skip_table_data('mariadb-dump'))
 
     def test_production_refuses_active_services(self):
         with patch.object(u, 'settings', return_value={}), patch.object(u.subprocess, 'run', return_value=Mock(returncode=0)):

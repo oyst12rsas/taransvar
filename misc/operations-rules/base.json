@@ -1,0 +1,17 @@
+{
+  "pack": "tarasec-base",
+  "version": 1,
+  "comment": "TaraSec base rules. SOCs fork this file; owners override locally. The base pack may contain only always_ask and never rules.",
+  "rules": [
+    {"argv": ["/usr/sbin/iptables", "-F"], "flag": "never"},
+    {"argv": ["/usr/sbin/iptables", "--flush"], "flag": "never"},
+    {"argv": ["/usr/sbin/ip6tables", "-F"], "flag": "never"},
+    {"argv": ["/usr/sbin/ip6tables", "--flush"], "flag": "never"},
+    {"argv": ["/usr/sbin/nft", "flush", "ruleset"], "flag": "never"},
+    {"argv": ["/usr/bin/rm", "-rf", "/"], "flag": "never"},
+    {"argv": ["/usr/sbin/userdel", "{*}"], "flag": "never"},
+    {"argv": ["/usr/bin/passwd", "{*}"], "flag": "never"},
+    {"argv": ["/usr/bin/systemctl", "restart", "{unit}"], "params": {"unit": "^tarasec-[a-z0-9-]+\\.service$"}, "flag": "always_ask"},
+    {"argv": ["/usr/bin/systemctl", "stop", "{unit}"], "params": {"unit": "^[a-z0-9@_.-]+\\.service$"}, "flag": "always_ask"}
+  ]
+}
