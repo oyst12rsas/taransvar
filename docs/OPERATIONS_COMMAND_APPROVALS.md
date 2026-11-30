@@ -145,15 +145,45 @@ Unverified channels may offer only the choices listed for them in the authority 
    The worker sends `cancel` to the other identities that were asked, deletes the pending entry from the root record, and records the result in the DB.
 4. On expiry: report `ask_expired`, delete the pending entry, and the command does not run.
 
-## 9. Implementation stages
+## 9. Rule packs: SOCs fork and adapt
 
-1. Migration for both tables, the Perl bridge, and the authority file loader with validation.
+In practice, each SOC will fork the rules and adapt them for the servers it looks after. So rules and approver settings are **data in versioned rule packs**, not code. Three layers apply, lowest first:
+
+| Layer | Who maintains it | Where it lives |
+|---|---|---|
+| Base pack | TaraSec, in this repository | `misc/operations-rules/base.json`, shipped by releases |
+| SOC pack | Each SOC, in its own fork or repository | Distributed to that SOC's servers (over TSEC1 once #379 exists; until then by the managed upgrade) |
+| Local overrides | The server owner | Root-only authority file and the local DB |
+
+**Pack format** (JSON, same rule shape as section 4):
+
+```json
+{"pack": "soc-example", "version": 12, "extends": "tarasec-base@3",
+ "rules": [{"argv": [...], "params": {...}, "flag": "always_ask", "approver": "soc"}],
+ "approvers": {"default_approver": "soc"},
+ "sig": "<Ed25519 by the SOC key>"}
+```
+
+**Merge rules:**
+- **Precedence:** a higher layer replaces a lower layer's rule with the same template.
+- **Tightening always wins**, from any layer. A `never` from any layer cannot be relaxed by a higher one unless the owner removes it locally.
+- **Who may relax:** a SOC pack may set `always_run` only if the owner has delegated that to that SOC in the authority file (`"soc_packs": {"soc-example": {"key": "<pinned public key>", "may_set_always_run": false}}`, default `false`). Without that delegation, a SOC `always_run` rule is treated as `always_ask`.
+- **Signatures:** a SOC pack is accepted only if it is signed by the SOC key pinned in the owner's authority file. The base pack is verified as part of the release.
+- **Trust rules apply to the merged result.** The rules from section 5 work on the merged rule set: an `always_run` from a delegated, signed SOC pack is written into the root record when the pack is accepted, and the tripwire protects it the same way.
+- **Visibility:** the node reports which base and SOC pack versions are active, and Gatekeeper and the app show which layer each rule came from.
+
+Forking means copying the base pack and editing it. Rule changes need no code changes and no new TaraSec release.
+
+## 10. Implementation stages
+
+1. Migration for both tables, the Perl bridge, the authority file loader with validation, and the base rule pack with its loader and merge logic.
 2. Worker: matching, root record, the five choices, the step-in ladder, AI delay, expiry, tripwire. Unit tests for matching specificity, tightening versus relaxing, and every tripwire case.
 3. Gatekeeper page: pending asks and the command list, with the choices allowed for the unverified channel and stricter flag changes.
 4. App channel over TSEC1, once the Flowise broker from #379 exists.
 
-## 10. Decisions (operator, 2026-11-30)
+## 11. Decisions (operator, 2026-11-30)
 
 1. **Run on unverified channels:** allowed by default, in Gatekeeper and on the tarasec.org page as well as in the app. Always run stays limited to the verified app.
 2. **Never and patterns:** Never applies to any matching rule, including placeholder and `{*}` rules.
 3. **Who is asked:** stays in the authority file for now. Choosing Always ask does not change the configured approver.
+4. **SOCs will fork and change the rules for their servers** (section 9). Rules are layered, signed data packs. The owner delegates explicitly before a SOC pack can set `always_run`.
