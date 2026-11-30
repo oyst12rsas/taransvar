@@ -28,6 +28,10 @@ class FakeDB:
         for a in changes.get('asks_insert', []):
             self.asks.setdefault(a['ask_id'], dict(ask_id=a['ask_id'], argv=a['argv'], argv_sha256=a['argv_sha256'],
                                                    approver=a['approver'], decision='pending', consumed=False))
+        for d in changes.get('asks_decide', []):
+            ask = self.asks[d['ask_id']]
+            if ask['decision'] == 'pending' and not ask['consumed']:
+                ask.update(decision=d['decision'], decided_via='ai', decided_by=d['by'])
         for d in changes.get('asks_finish', []):
             ask = self.asks[d['ask_id']]
             if d.get('decision') in ('expired', 'rejected'):
@@ -149,6 +153,92 @@ class FlowTest(unittest.TestCase):
         self.db.rules[key]['flag'] = 'always_ask'
         reg = self.registry()
         self.assertEqual(oc.evaluate(never, reg.rules, reg.record)[0], 'never')
+
+
+class AiApprovalTest(unittest.TestCase):
+    PAID = {'model_provider': 'openai', 'openai_model': 'test-model'}
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.record = Path(self.dir.name) / 'record.json'
+        authority = Path(self.dir.name) / 'authority.json'
+        authority.write_text(json.dumps({'ask': {'default_approver': 'ai', 'ai_delay_seconds': 600, 'expires_seconds': 3600},
+                                         'roles': {'operator': {'channels': ['gatekeeper']}},
+                                         'channels': {'gatekeeper': {'trust': 'unverified', 'choices': ['no', 'never', 'run', 'always_ask']}}}))
+        self.authority = authority
+        self._trusted = oc._trusted_file
+        oc._trusted_file = lambda p: json.loads(Path(p).read_text())
+        self.db, self.clock, self.events, self.calls = FakeDB(), [1000.0], [], []
+
+    def tearDown(self):
+        oc._trusted_file = self._trusted
+        self.dir.cleanup()
+
+    def registry(self):
+        return flow.Registry(record_path=self.record, authority_path=self.authority, sync=self.db,
+                             now=lambda: self.clock[0]).refresh()
+
+    def model(self, verdict):
+        def ask(policy, prompt):
+            self.calls.append(prompt)
+            return {'verdict': verdict, 'reason': 'checked'}
+        return ask
+
+    def tick(self, paid, model, reserve=lambda state, policy: True):
+        reg = self.registry()
+        decide = flow.ai_decisions(reg, {}, paid, model, reserve, self.events.append)
+        if decide:
+            reg.save(); reg.refresh({'asks_decide': decide})
+        return reg, decide, flow.collect_decisions(reg, self.events.append)
+
+    def new_ask(self):
+        reg = self.registry()
+        return flow.ask_for(reg, ARGV, None, DECISION, 'service:x', self.events.append)[0]
+
+    def test_waits_for_delay_then_ai_run_is_approved_with_provenance(self):
+        entry = self.new_ask()
+        self.assertEqual(entry['approver'], 'ai')
+        _, decide, _ = self.tick(self.PAID, self.model('run'))
+        self.assertEqual(decide, [])                         # people get the first 600 s
+        self.clock[0] += 601
+        reg, decide, (finish, flags, approved) = self.tick(self.PAID, self.model('run'))
+        self.assertEqual([a['ask_id'] for a in approved], [entry['ask_id']])
+        self.assertEqual(flags, [])                          # the AI never changes rules
+        self.assertEqual(approved[0]['ai_provenance']['model'], 'test-model')
+        self.assertTrue(approved[0]['ai_provenance']['external_data_shared'])
+        self.assertIn(json.dumps(ARGV), self.calls[0])
+
+    def test_no_paid_tier_or_budget_keeps_ask_open_for_people(self):
+        entry = self.new_ask()
+        self.clock[0] += 601
+        self.tick(None, self.model('run'))
+        self.tick(self.PAID, self.model('run'), reserve=lambda state, policy: False)
+        self.assertEqual(self.calls, [])
+        self.assertIn(entry['ask_id'], oc.load_record(self.record)['pending'])
+
+    def test_forged_ai_decision_in_db_is_rejected(self):
+        entry = self.new_ask()
+        self.db.asks[entry['ask_id']].update(decision='run', decided_via='ai', decided_by='openai:x')
+        _, _, (finish, _, approved) = self.tick(None, self.model('run'))
+        self.assertEqual(approved, [])
+        self.assertEqual(finish[0]['decision'], 'rejected')
+
+    def test_person_answering_first_wins(self):
+        entry = self.new_ask()
+        self.clock[0] += 601
+        self.db.asks[entry['ask_id']].update(decision='no', decided_via='gatekeeper', decided_by='admin')
+        reg = self.registry()
+        finish, _, approved = flow.collect_decisions(reg, self.events.append)   # same tick, people first
+        reg.save()
+        self.assertEqual(flow.ai_decisions(reg, {}, self.PAID, self.model('run'), lambda s, p: True, self.events.append), [])
+        self.assertEqual((approved, finish[0]['outcome']), ([], 'declined'))
+
+    def test_invalid_ai_reply_keeps_ask_open(self):
+        entry = self.new_ask()
+        self.clock[0] += 601
+        _, decide, (_, _, approved) = self.tick(self.PAID, self.model('never'))
+        self.assertEqual((decide, approved), ([], []))
+        self.assertIn(entry['ask_id'], oc.load_record(self.record)['pending'])
 
 
 if __name__ == '__main__':

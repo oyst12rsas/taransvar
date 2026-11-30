@@ -255,6 +255,11 @@ def start_command_approvals(state, policy, path, record):
     try:
         registry = command_flow.Registry().refresh()
         command_flow.report_tamper(registry, state, observe_issues, record)
+        decide = command_flow.ai_decisions(registry, state, paid_approval_policy(policy, record),
+                                           ask_approval_model, reserve_call, record)
+        if decide:
+            registry.save()
+            registry.refresh({'asks_decide': decide})
         finish, flags, approved = command_flow.collect_decisions(registry, record)
         registry.save()  # record first, then DB
         ran = []
@@ -279,6 +284,20 @@ def start_command_approvals(state, policy, path, record):
         state['command_approvals'] = {'unavailable': True, 'checked_at': time.time()}
         save(path, state)
         return None
+
+
+def paid_approval_policy(policy, record):
+    """The paid tier that answers AI-routed asks, or None. Misconfiguration is reported, not fatal."""
+    try:
+        return escalation_policy(policy)
+    except ValueError as error:
+        record({'command_ai_unavailable': str(error)})
+        return None
+
+
+def ask_approval_model(paid_policy, prompt):
+    from operations_model import direct_model, APPROVAL_SCHEMA
+    return direct_model(paid_policy, prompt, trusted, schema=APPROVAL_SCHEMA, schema_name='tarasec_command_approval')
 
 
 def run_approved_command(entry, state, policy, path, record):

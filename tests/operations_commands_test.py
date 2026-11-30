@@ -141,5 +141,18 @@ class RecordAndDecisionTest(unittest.TestCase):
         self.assertEqual(oc.argv_sha256(['a', 'b']), __import__('hashlib').sha256(b'a\x00b\x00').hexdigest())
 
 
+
+class ApprovalSchemaTest(unittest.TestCase):
+    def test_paid_model_payload_uses_strict_two_choice_schema(self):
+        from operations_model import direct_payload, APPROVAL_SCHEMA
+        payload = direct_payload({'openai_model': 'm'}, 'prompt', APPROVAL_SCHEMA, 'tarasec_command_approval')
+        schema = payload['response_format']['json_schema']
+        self.assertEqual(schema['name'], 'tarasec_command_approval')
+        self.assertTrue(schema['strict'])
+        self.assertEqual(schema['schema']['properties']['verdict']['enum'], ['run', 'no'])
+        self.assertEqual(direct_payload({'openai_model': 'm'}, 'p')['response_format']['json_schema']['name'],
+                         'tarasec_operations_decision')
+
+
 if __name__ == '__main__':
     unittest.main()
