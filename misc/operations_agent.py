@@ -14,7 +14,7 @@ import urllib.error
 from operations_model_errors import read_model_http_error
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
-from operations_prompt import build_prompt, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
+from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
 from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report
@@ -490,7 +490,6 @@ def main():
         system = 'ubuntu-' + dict(line.split('=', 1) for line in Path('/etc/os-release')
             .read_text().splitlines() if '=' in line).get('VERSION_ID', '').strip('"')
         available = {name: entry for name, entry in procedures.items() if eligible(entry, policy, system)}
-        instructions = trusted('/usr/local/lib/tarasec-operations/AI_OPERATIONS_MANUAL.md').read_text()
         observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
         snapshot['activity'] = json.loads(observed['output']) if observed['exit_code'] == 0 else {'complete': False}
         snapshot['resource_pressure'] = pressure(policy.get('resource_protection', {}))
@@ -521,12 +520,12 @@ def main():
             observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
             snapshot['activity'] = json.loads(observed['output']) if observed['exit_code'] == 0 else {'complete': False}
             state['activity'] = snapshot['activity']
-            snapshot['issues'] = issue_report(state)
             snapshot['focus_issue_key'] = state.get('active_issue_key')
-            snapshot['action_history'] = state.get('action_history', [])
+            snapshot['issues'] = prompt_issues(issue_report(state), snapshot['focus_issue_key'])
+            snapshot['action_history'] = state.get('action_history', [])[-6:]
             snapshot['boot_id'] = state.get('boot_id')
             save(path, state)
-            prompt = build_prompt(instructions, active, snapshot, diagnostic_results,
+            prompt = build_prompt(active, snapshot, diagnostic_results,
                 state.get('task_state', {}), available,
                 remaining_diagnostics(diagnostic_results, round_number))
             request_policy = dict(active, _remaining_diagnostics=list(

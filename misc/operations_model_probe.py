@@ -19,9 +19,8 @@ def connection_check():
     try:
         policy = json.loads(trusted('/etc/tarasec/operations-agent.json').read_text())
         policy = dict(policy, mode='inspect', task='Connection test only. Return a valid inspect decision; no action will execute.')
-        manual = trusted('/usr/local/lib/tarasec-operations/AI_OPERATIONS_MANUAL.md').read_text()
         stage = 'model_request'
-        decision = model(policy, build_prompt(manual, policy,
+        decision = model(policy, build_prompt(policy,
             {'integration_test_only': True}, {}, {}, {}, {}))
         stage = 'response_validation'
         if isinstance(decision, dict) and 'action' not in decision and (
@@ -77,8 +76,7 @@ def main():
     evidence = {'gateway_startup': {'result': {'ExecMainStatus': '203', 'executable': {
         'path': '/home/audi/taransvar/misc/firewall.sh', 'exists': True,
         'executable_by_root': False, 'mode': '0o664'}}}}
-    manual = trusted('/usr/local/lib/tarasec-operations/AI_OPERATIONS_MANUAL.md').read_text()
-    decision = validate_decision(model(policy, build_prompt(manual, policy,
+    decision = validate_decision(model(policy, build_prompt(policy,
         {'integration_test_only': True}, evidence, {}, {}, {})))
     passed = (decision['action'] == 'command'
         and decision.get('argv') == ['/usr/bin/bash', '-n', '/home/audi/taransvar/misc/firewall.sh']
@@ -96,7 +94,6 @@ def progression_probe(policy, quiet_verified=False):
         'permitted check. Select the decision using the supplied synthetic observations as the '
         'fixture evidence. The probe never executes actions; this does not change Demo mode '
         'into inspection-only policy. Do not claim these observations describe live Audi.')
-    manual = trusted('/usr/local/lib/tarasec-operations/AI_OPERATIONS_MANUAL.md').read_text()
     evidence = {'gateway_startup': {'result': {'properties': {
         'ActiveState': 'failed', 'Result': 'exit-code', 'ExecMainStatus': '203',
         'executable': {'path': '/home/audi/taransvar/misc/firewall.sh', 'exists': True,
@@ -110,7 +107,7 @@ def progression_probe(policy, quiet_verified=False):
     passed = False
     for attempt in range(4):
         decision = model(dict(policy, _remaining_diagnostics=[], _eligible_procedures=[],
-            _available_tools=list(gateway_tools(policy,evidence,snapshot))), build_prompt(manual, policy,
+            _available_tools=list(gateway_tools(policy,evidence,snapshot))), build_prompt(policy,
             snapshot, evidence, previous, {}, {}))
         try:
             decision = normalize_tool_reference(decision, gateway_tools(policy,evidence,snapshot))

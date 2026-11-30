@@ -6,17 +6,27 @@ import uuid
 from pathlib import Path
 
 
+HISTORY_LIMIT = 200
+
+
 def event(issue, kind, now, detail):
     history = issue.setdefault('history', [])
     serial = issue.get('sequence', 0) + 1
     issue['sequence'] = serial
     history.append(dict(event_id=serial, at=now, kind=kind, detail=detail))
+    # Keep the newest events only: a progress event is added on every assessment,
+    # and state.json is rewritten each minute. event_id keeps counting, so
+    # acknowledgements (event_id > ack) stay correct.
+    del history[:-HISTORY_LIMIT]
 
 
 def observe(state, category, findings, now=None, complete=True):
     """Only call with a fresh, successful check; absent evidence is not recovery."""
     now = time.time() if now is None else now
     issues = state.setdefault('issues', {})
+    for item in issues.values():  # also trims histories saved before the limit existed
+        if isinstance(item.get('history'), list):
+            del item['history'][:-HISTORY_LIMIT]
     for key, description in findings.items():
         identity = category + ':' + key
         item = issues.get(identity)
