@@ -18,6 +18,7 @@ FLAGS = ('always_run', 'always_ask', 'never')
 STRICTNESS = {'always_run': 0, 'always_ask': 1, 'never': 2}
 CHOICES = ('no', 'run', 'always_ask', 'always_run', 'never')
 ROLES = ('ai', 'soc', 'operator')
+AI_CHOICES = ('run', 'no')  # the AI never changes rules
 RANK = {'ai': 0, 'soc': 1, 'operator': 2}
 AUTHORITY_PATH = Path('/etc/tarasec/operations-commands.json')
 BASE_PACK_PATH = Path(__file__).with_name('operations-rules') / 'base.json'
@@ -258,6 +259,12 @@ def verify_decision(entry, row, authority, now=None):
     if now > entry['deadline']:
         raise ValueError('Ask expired')
     choice, via = row.get('decision'), row.get('decided_via')
+    if via == 'ai':
+        # The worker asks the AI itself and stores the verdict in the root record before
+        # writing the DB; a DB row claiming an AI decision must match that verdict.
+        if entry['approver'] != 'ai' or choice not in AI_CHOICES or entry.get('ai_verdict') != choice:
+            raise ValueError('AI decision not confirmed by the record')
+        return choice
     channel = authority['channels'].get(via)
     if choice not in CHOICES or channel is None:
         raise ValueError('Unknown choice or channel')

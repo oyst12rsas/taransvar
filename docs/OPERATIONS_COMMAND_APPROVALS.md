@@ -1,6 +1,6 @@
 # Operations command approvals (design)
 
-Status: **partly implemented.** Stages 1–3 (section 10): DB tables (migration 101), base rule pack, root-only record, rule matching, the five choices, step-in ladder, expiry, tamper tripwire, and the Gatekeeper page (`index.php?f=commands`). **Not yet:** the AI answering AI-routed asks (they stay open for people), signed SOC rule packs (section 9), and the verified app channel (needs #379). Applies to every TaraSec node.
+Status: **partly implemented.** Stages 1–3 (section 10): DB tables (migration 101), base rule pack, root-only record, rule matching, the five choices, step-in ladder, expiry, tamper tripwire, and the Gatekeeper page (`index.php?f=commands`). AI-routed asks are answered by the paid tier after `ai_delay_seconds` (Run or No only; verdict and provenance in the root record first). **Not yet:** signed SOC rule packs (section 9) and the verified app channel (needs #379). Applies to every TaraSec node.
 Related: #377 (protocol proposal), #379 (TSEC1 message spec), #378 (`escalate` action).
 
 Recommended by AI; not yet reviewed or authorized by the TaraSec team.
@@ -59,6 +59,7 @@ Local configuration decides who answers an `always_ask` command. It lives in the
 - **Approver roles:** `ai` (the paid model, see #378), `soc` and `operator`.
 - **Step-in ladder:** an operator may answer any ask, SOC may answer SOC and AI asks, and the AI answers only AI asks.
 - **AI delay:** an AI ask goes to the AI only after `ai_delay_seconds`, and only if no person has answered by then. If no paid tier is configured or its budget is spent, the ask stays open for people.
+- **AI choices:** the AI may answer only **Run** or **No**; it never changes rules. The worker calls the paid tier itself, stores the verdict and its provenance (#372) in the root record, and only then writes the decision to the DB with `decidedVia='ai'`, and only while no person has answered. A DB decision via `ai` that doesn't match the recorded verdict is rejected. Only the ask itself (argv, issue, reason, expected result, recovery plan) is sent.
 - **Expiry:** an ask nobody qualified answers within `expires_seconds` expires, is reported as `ask_expired`, and the command does not run.
 - **Overrides:** they use the same argv-template matching as the command list (section 4). If several match, the most specific wins.
 - **Operators:** the operator source may also be the existing local managers in `/etc/tarasec/access.conf`.

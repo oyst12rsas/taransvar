@@ -58,6 +58,12 @@ sub sync_commands {
                 $a->{approver}, $JSON->encode($a->{choices} // {}), substr($a->{reason} // '', 0, 4000),
                 substr($a->{expected_result} // '', 0, 4000), substr($a->{recovery_plan} // '', 0, 4000), $a->{created_at}, $a->{deadline});
         }
+        for my $d (@{ bounded_list($in->{asks_decide}, 64) }) {
+            # AI verdicts from the worker's own model call. Only while no person has answered.
+            next unless ref($d) eq 'HASH' && uuid($d->{ask_id}) && ($d->{decision} // '') =~ /^(run|no)$/;
+            $db->do("UPDATE operationsCommandAsk SET decision=?,decidedBy=?,decidedVia='ai',decidedAt=? WHERE askId=? AND decision='pending' AND consumedAt IS NULL",
+                undef, $d->{decision}, substr($d->{by} // 'ai', 0, 255), $d->{at}, $d->{ask_id});
+        }
         for my $d (@{ bounded_list($in->{asks_finish}, 64) }) {
             next unless ref($d) eq 'HASH' && uuid($d->{ask_id});
             my $final = $FINAL{$d->{decision} // ''} ? $d->{decision} : undef;
