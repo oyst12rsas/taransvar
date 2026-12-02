@@ -133,6 +133,15 @@ def run(argv, timeout=60):
     return {'exit_code': code, 'output': bytes(captured).decode('utf-8', errors='replace')}
 
 
+def unfenced(answer):
+    """Remove one code fence around the whole answer; any other text stays and is rejected as before."""
+    if not isinstance(answer, str): return answer
+    lines = answer.strip().splitlines()
+    if len(lines) >= 3 and lines[0].strip().lower() in ('```json', '```') and lines[-1].strip() == '```':
+        return '\n'.join(lines[1:-1])
+    return answer
+
+
 def model(policy, prompt):
     provider = policy.get('model_provider', 'flowise')
     if provider == 'openai':
@@ -157,7 +166,7 @@ def model(policy, prompt):
         raise ValueError('Model response too large')
     content = json.loads(body)
     answer = content.get('text', content.get('answer', ''))
-    decision = json.loads(answer)
+    decision = json.loads(unfenced(answer))
     if not isinstance(decision, dict):
         raise ValueError('Model must return one JSON decision')
     return decision
