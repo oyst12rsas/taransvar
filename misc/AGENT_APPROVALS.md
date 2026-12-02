@@ -25,7 +25,8 @@ For each node:
    `node_not_registered` from the live service.
 4. Install with `sudo bash misc/install_agent_approvals.sh` from a current
    taransvar checkout. The installer copies scripts to a root-owned path
-   and enables a one-minute systemd timer. Inspect its journal before
+   and enables a one-minute assessment timer plus a separate five-second approved-job
+   poller (or retains existing coordinator scheduling). Inspect its journal before
    allowing any operations.
 
 The first operator-approved executable proposal is
@@ -64,11 +65,8 @@ the supplied example; values shown are defaults.
 
 | Setting | Values and current effect |
 | --- | --- |
-| `AI_AGENT_MODE=conservative` | Assessment label only. `conservative` is the only documented value. This key does not grant privileges or select an LLM. |
 | `AI_STATUS_REPORT_ENABLED=yes` | Include the latest agent summary in the normal per-minute node status. Set `no` to send `"aiAgent":"report disabled"` instead. This does not stop the worker or its separate approval heartbeat. |
-| `TERMINAL_AVAILABLE=no` | Boolean declaration of a genuine independent recovery console. SSH on the protected port does not qualify. |
-| `TERMINAL_HEARTBEAT_FILE=/run/tarasec/operator-terminal.heartbeat` | Local path whose modification time proves that an operator recently checked the console. Do not refresh it automatically. |
-| `TERMINAL_HEARTBEAT_MAX_AGE_SECONDS=120` | Maximum age, clamped to 30–3600 seconds. Console is verified only when declared and fresh. |
+| `TERMINAL_AVAILABLE=no` | Persistent owner declaration of an independent recovery console. Set yes for an accessible VM/hypervisor console. No heartbeat is required; an SSH session does not qualify. |
 | `AI_MAY_CLOSE_SSH_DURING_ACTIVE_ATTACK=no` | Boolean permission to temporarily reject **new** admin-SSH connections after the attack threshold and console checks. |
 | `AI_MAY_TERMINATE_EXISTING_SSH_SESSIONS=no` | Independent boolean permission to SIGTERM established admin-SSH sessions after the same checks. A legitimate session may be disconnected. |
 | `SSH_ATTACK_WINDOW_SECONDS=120` | Journal lookback, clamped to 60–900 seconds. |
@@ -103,18 +101,14 @@ TaraSec manages the live approval page, operator accounts, node enrollment,
 and authenticator setup separately. Node configuration changes do not change
 website login or approval requirements.
 
-`TERMINAL_AVAILABLE=yes` declares that a local or out-of-band recovery terminal
-exists. It is considered usable only while
-`TERMINAL_HEARTBEAT_FILE` is newer than
-`TERMINAL_HEARTBEAT_MAX_AGE_SECONDS`. An operator at that terminal can refresh
-the default heartbeat with:
+`TERMINAL_AVAILABLE=yes` persistently declares independent recovery access, such
+as an accessible VM/hypervisor console. It does not require a heartbeat, periodic
+manual commands or an operator currently present. Missing/no denies console-
+dependent actions. This is an owner declaration, not an automatic verification
+of hypervisor access. Legacy TERMINAL_HEARTBEAT_* settings are ignored and removed
+on installer upgrade after backup.
 
-```bash
-sudo install -d -m 0755 /run/tarasec
-sudo touch /run/tarasec/operator-terminal.heartbeat
-```
-
-When `AI_MAY_CLOSE_SSH_DURING_ACTIVE_ATTACK=yes`, a fresh terminal heartbeat
+When `AI_MAY_CLOSE_SSH_DURING_ACTIVE_ATTACK=yes`, owner-declared console access
 and the configured authentication-failure threshold permit the agent to reject
 only **new** connections to the real administrative SSH port for a bounded
 period. Existing sessions and the FORWARD chain are unchanged. A transient
@@ -132,3 +126,31 @@ The `AUTH_*` keys record intended authentication capabilities; they do not
 enable methods on TaraSec's live approval page. That page currently uses
 Google sign-in and a separate authenticator code for approvals. TaraSec must
 enforce any stronger approval policy in the live service itself.
+
+## Google-authorized temporary SSH
+
+The installer now includes `ssh_google_window.py` and its approval-worker
+integration. See [the Google SSH deployment guide](../docs/google-ssh.md)
+for enrollment, prerequisites, explicit enablement, acceptance and recovery.
+Ordinary installation does not enable this policy.
+
+Manager execution grants now live only in root-owned `/etc/tarasec/access.conf`.
+Configure local emails or normalized email SHA-256 identifiers before accepting
+approvals. No local roster is uploaded. See docs/google-ssh.md for migration.
+
+## Node-owned Google manager enrollment
+
+Use `sudo bash misc/install_agent_approvals.sh --enroll-google` on the node.
+The installer asks for the manager Google email, saves local grants, creates or
+reuses the node credential, and explicitly publishes manager hashes to central
+persistent state. See `docs/google-ssh.md` for private endpoints, revocation,
+Google/TOTP setup, deployment order and SSH close/open/expiry verification.
+This enrollment step does not close SSH or copy central grants onto the node.
+
+The obsolete `AI_AGENT_MODE` assessment label has been removed. Upgrading the
+approval worker removes its assignment from the installed manager configuration
+after the normal backup. It never controls reboot permission. The separate
+`mode` in `/etc/tarasec/operations-agent.json` is functional: `inspect` does not
+authorize maintenance; `demo` and `production` authorize typed maintenance subject
+to the existing activity, readiness and verification checks.
+

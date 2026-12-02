@@ -1,0 +1,50 @@
+{
+  "mode": "inspect",
+  "max_reboots_per_day": 1,
+  "quiet_seconds": 300,
+  "quiet_probe": "/usr/local/lib/tarasec-operations/activity-probe",
+  "model_url": "",
+  "model_key_file": "/etc/tarasec/operations-model.key",
+  "procedures_file": "/etc/tarasec/operations-procedures.json",
+  "target_commit": "",
+  "task": "Inspect this node against the AI Operations Manual. Report missing or broken capabilities. Use only eligible tested procedures; never claim a successful installer proves end-to-end functionality.",
+  "command_timeout_seconds": 120,
+  "share_command_output": false,
+  "deployment_profile": "demo",
+  "resource_protection": {
+    "disk_used_percent": 85,
+    "memory_available_percent": 10,
+    "load_per_cpu": 2,
+    "disposable_logs": [],
+    "stoppable_services": [],
+    "protected_services": [],
+    "allow_request_assistance": false,
+    "assistance_executable": "",
+    "automatic_actions": []
+  },
+  "model_schedule": {
+    "periodic_review_seconds": 0,
+    "cooldown_seconds": 900,
+    "worsening_cooldown_seconds": 300,
+    "max_calls_per_hour": 8,
+    "max_calls_per_day": 32,
+    "continuation_seconds": 300,
+    "resource_retry_seconds": 900,
+    "disk_growth_bytes_per_hour": 268435456
+  },
+  "escalation": {
+    "model_provider": "openai",
+    "openai_model": "gpt-5-mini",
+    "openai_key_file": "/etc/tarasec/operations-openai.key",
+    "model_schedule": {
+      "max_calls_per_hour": 2,
+      "max_calls_per_day": 6
+    }
+  },
+  "reboot_verification_probe": "/usr/local/lib/tarasec-operations/reboot-verification-probe",
+  "reboot_required_services": [
+    "taralink.service",
+    "netbird.service",
+    "rsyslog.service"
+  ]
+}

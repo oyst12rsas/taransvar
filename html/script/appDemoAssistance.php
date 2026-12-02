@@ -1,4 +1,7 @@
 <?php
+require_once __DIR__ . '/../deploymentMode.php';
+tarasecRequireDemo();
+
 ini_set('display_errors', '0');
 error_reporting(E_ALL);
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
@@ -9,7 +12,6 @@ header('Cache-Control: no-store');
 function reply3(int $status, array $data): never { http_response_code($status); echo json_encode($data, JSON_UNESCAPED_SLASHES); exit; }
 function body3(): array { $raw=file_get_contents('php://input'); $j=json_decode($raw ?: '', true); return is_array($j)?$j:$_POST; }
 function token3(): string { return bin2hex(random_bytes(32)); }
-function category3(int $sid): string { return 'demo3_'.$sid; }
 function codeHash3(string $code): ?string {
     $normal=strtolower(trim($code));
     if($normal==='') return null;
@@ -22,68 +24,7 @@ function groupAccess3(mysqli $c,int $sid,string $code): bool {
     return $r && ($r['visibility']==='public' || ($hash!==null && hash_equals((string)$r['joinCodeHash'],$hash)));
 }
 
-function queueAssistance3(mysqli $c, int $sid, string $targetIp, int $threshold, bool $active): int {
-    $category=category3($sid);
-    $comment=($active?'DEMO3 start ':'DEMO3 release ').$sid;
-    $activeInt=$active?1:0;
-    if(!$active) {
-        // The inactive row is the event distributed to partners. Also disable
-        // the original local start row, otherwise this DB server's aggregate
-        // assistance configuration remains active forever.
-        $s=$c->prepare("UPDATE assistanceRequest SET active=b'0',handled=NULL WHERE category=? AND isDemo=b'1' AND active=b'1'");
-        $s->bind_param('s',$category); $s->execute(); $s->close();
-    }
-    $s=$c->prepare("INSERT INTO assistanceRequest (purpose,ip,port,category,comment,requestQuality,wantSpoofed,active,isDemo) VALUES ('forDistribution',INET_ATON(?),0,?,?,?,b'0',?,b'1')");
-    $s->bind_param('sssii',$targetIp,$category,$comment,$threshold,$activeInt);
-    $s->execute(); $id=(int)$s->insert_id; $s->close(); return $id;
-}
-
-function advance3(mysqli $c, int $sid): void {
-    $s=$c->prepare("SELECT state,targetIp,threshold,containmentSeconds,blockAt,releaseAt,assistanceRequestId,releaseRequestId FROM demoAssistanceSession WHERE sessionId=? FOR UPDATE");
-    $s->bind_param('i',$sid); $s->execute(); $r=$s->get_result()->fetch_assoc(); $s->close();
-    if(!$r) return;
-
-    $now=time();
-    if($r['state']==='active' && $r['blockAt'] && strtotime($r['blockAt'].' UTC') <= $now && empty($r['assistanceRequestId'])) {
-        $rid=queueAssistance3($c,$sid,(string)$r['targetIp'],(int)$r['threshold'],true);
-        $containment=max(15,(int)$r['containmentSeconds']);
-        $s=$c->prepare("UPDATE demoAssistanceSession SET state='contained',assistanceRequestId=?,assistanceIssuedAt=UTC_TIMESTAMP(),releaseAt=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE sessionId=?");
-        $s->bind_param('iii',$rid,$containment,$sid); $s->execute(); $s->close();
-    }
-
-    $s=$c->prepare("SELECT state,targetIp,threshold,releaseAt,releaseRequestId FROM demoAssistanceSession WHERE sessionId=?");
-    $s->bind_param('i',$sid); $s->execute(); $r=$s->get_result()->fetch_assoc(); $s->close();
-    if(!$r) return;
-
-    // Release is automatic. Clients may be unable to reach this endpoint while
-    // contained, so any clean participant/status poll after releaseAt can issue
-    // the real release request for the whole exercise.
-    if($r['state']==='contained' && !empty($r['releaseAt']) && strtotime($r['releaseAt'].' UTC') <= $now && empty($r['releaseRequestId'])) {
-        $rid=queueAssistance3($c,$sid,(string)$r['targetIp'],(int)$r['threshold'],false);
-        $s=$c->prepare("UPDATE demoAssistanceSession SET state='releasing',releaseRequestId=?,releaseAt=UTC_TIMESTAMP() WHERE sessionId=? AND state='contained' AND releaseRequestId IS NULL");
-        $s->bind_param('ii',$rid,$sid); $s->execute(); $s->close();
-        $r['state']='releasing'; $r['releaseRequestId']=$rid; $r['releaseAt']=gmdate('Y-m-d H:i:s');
-    }
-
-    // After release, keep the completed exercise visible for ten minutes so
-    // participants can review containment and restored connectivity. Close
-    // earlier only after every participant explicitly leaves. Failed polling
-    // during containment must never be interpreted as leaving the demo.
-    if($r['state']==='releasing' && !empty($r['releaseRequestId'])) {
-        $s=$c->prepare("SELECT COUNT(*) remaining FROM demoAssistanceParticipant WHERE sessionId=? AND decision<>'left'");
-        $s->bind_param('i',$sid); $s->execute(); $remaining=(int)$s->get_result()->fetch_assoc()['remaining']; $s->close();
-        $observationExpired=!empty($r['releaseAt']) && strtotime($r['releaseAt'].' UTC')+600 <= $now;
-        if($remaining===0 || $observationExpired) {
-            $s=$c->prepare("UPDATE demoAssistanceSession SET state='closed',closedAt=UTC_TIMESTAMP() WHERE sessionId=? AND state='releasing'");
-            $s->bind_param('i',$sid); $s->execute(); $s->close();
-        }
-    }
-
-    // A participant above the threshold is considered observably contained only
-    // after its polling actually stops. This independently verifies enforcement.
-    $s=$c->prepare("UPDATE demoAssistanceParticipant p JOIN demoAssistanceSession d ON d.sessionId=p.sessionId SET p.decision='silent',p.firstSilentAt=COALESCE(p.firstSilentAt,UTC_TIMESTAMP()) WHERE p.sessionId=? AND d.state IN ('contained','releasing') AND p.severity>d.threshold AND p.decision IN ('pending','connected') AND (p.lastSeenAt IS NULL OR p.lastSeenAt<DATE_SUB(UTC_TIMESTAMP(),INTERVAL 6 SECOND))");
-    $s->bind_param('i',$sid); $s->execute(); $s->close();
-}
+require_once __DIR__ . '/demoAssistanceLib.php';
 
 function session3(mysqli $c, int $sid): ?array {
     $c->begin_transaction();
@@ -108,20 +49,43 @@ try {
         $groupLabel=trim((string)($b['group_label']??'')); $joinCode=trim((string)($b['join_code']??'')); $joinCodeHash=codeHash3($joinCode); $visibility=$joinCodeHash===null?'public':'group';
         if($name===''||mb_strlen($name)>120||mb_strlen($groupLabel)>120||($joinCode!==''&&(mb_strlen($joinCode)<4||mb_strlen($joinCode)>64))||$threshold<0||$threshold>10||$delay<15||$delay>300||$containment<15||$containment>600||!filter_var($targetIp,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)) reply3(400,['ok'=>false,'error'=>'invalid_demo_settings']);
         $controller=token3();
+        // Containment is enforced per target, not per group/participant. Serialize
+        // creators for this target without taking ownership of another exercise.
+        $createLock='tarasec:demo3:'.hash('sha256',$targetIp);
+        $createLock=substr($createLock,0,64);
+        $s=$c->prepare('SELECT GET_LOCK(?,5) acquired');
+        $s->bind_param('s',$createLock); $s->execute(); $acquired=(int)$s->get_result()->fetch_assoc()['acquired']; $s->close();
+        if($acquired!==1) reply3(409,['ok'=>false,'error'=>'exercise_creation_busy','message'=>'Another exercise is starting. Refresh the exercise list and retry.']);
         $c->begin_transaction();
         try {
-            // A new exercise owns the Demo 3 lane. Remove only explicitly
-            // demo-owned requests and close older demo sessions; production
-            // assistance requests are never eligible for this cleanup.
-            $c->query("UPDATE demoAssistanceSession SET state='closed',closedAt=UTC_TIMESTAMP() WHERE state<>'closed'");
-            $c->query("DELETE FROM assistanceRequest WHERE isDemo=b'1'");
+            while(true) {
+                $s=$c->prepare("SELECT sessionId FROM demoAssistanceSession WHERE targetIp=? AND state IN ('setup','active','contained','releasing') ORDER BY sessionId DESC LIMIT 1 FOR UPDATE");
+                $s->bind_param('s',$targetIp); $s->execute(); $existing=$s->get_result()->fetch_assoc(); $s->close();
+                if(!$existing) break;
+                $c->rollback();
+                // Advance only this target's exercise: due releases and normal
+                // observation expiry remain authoritative, not a blanket reset.
+                $cur=session3($c,(int)$existing['sessionId']);
+                if($cur && $cur['state']!=='closed') {
+                    $accessible=groupAccess3($c,(int)$existing['sessionId'],$joinCode);
+                    $joinable=$accessible && $cur['state']==='active' && $cur['seconds_remaining']>15;
+                    $s=$c->prepare('SELECT RELEASE_LOCK(?)'); $s->bind_param('s',$createLock); $s->execute(); $s->close();
+                    $conflict=['ok'=>false,'error'=>'target_exercise_already_active','joinable'=>$joinable,
+                        'message'=>$joinable ? 'An exercise already uses this target. Join the existing exercise from the list.' : 'An exercise already uses this target. Wait until it finishes; the existing exercise has been preserved.'];
+                    if($accessible) $conflict['active_session_id']=(int)$existing['sessionId'];
+                    reply3(409,$conflict);
+                }
+                $c->begin_transaction();
+            }
             $s=$c->prepare("INSERT INTO demoAssistanceSession(name,threshold,state,controllerToken,targetIp,visibility,groupLabel,joinCodeHash,containmentSeconds,startsAt,blockAt) VALUES(?,?,'active',?,?,?,?,?, ?,UTC_TIMESTAMP(),DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND))");
             $s->bind_param('sisssssii',$name,$threshold,$controller,$targetIp,$visibility,$groupLabel,$joinCodeHash,$containment,$delay); $s->execute(); $sid=(int)$s->insert_id; $s->close();
             $c->commit();
         } catch(Throwable $e) {
             $c->rollback();
+            $s=$c->prepare('SELECT RELEASE_LOCK(?)'); $s->bind_param('s',$createLock); $s->execute(); $s->close();
             throw $e;
         }
+        $s=$c->prepare('SELECT RELEASE_LOCK(?)'); $s->bind_param('s',$createLock); $s->execute(); $s->close();
         reply3(201,['ok'=>true,'controller_token'=>$controller,'session'=>session3($c,$sid)]);
     }
     if($a==='list'){
@@ -148,13 +112,15 @@ try {
     if($a==='release'){
         $controller=trim((string)($b['controller_token']??''));
         if(!preg_match('/^[a-f0-9]{64}$/',$controller)) reply3(400,['ok'=>false,'error'=>'invalid_controller']);
-        $s=$c->prepare("SELECT state,targetIp,threshold,controllerToken,releaseRequestId FROM demoAssistanceSession WHERE sessionId=?");
+        $c->begin_transaction();
+        $s=$c->prepare("SELECT state,targetIp,threshold,controllerToken,releaseRequestId FROM demoAssistanceSession WHERE sessionId=? FOR UPDATE");
         $s->bind_param('i',$sid); $s->execute(); $row=$s->get_result()->fetch_assoc(); $s->close();
-        if(!$row||!hash_equals((string)$row['controllerToken'],$controller)) reply3(403,['ok'=>false,'error'=>'controller_required']);
-        if($row['state']!=='contained'||!empty($row['releaseRequestId'])) reply3(409,['ok'=>false,'error'=>'release_not_available']);
+        if(!$row||!hash_equals((string)$row['controllerToken'],$controller)) { $c->rollback(); reply3(403,['ok'=>false,'error'=>'controller_required']); }
+        if($row['state']!=='contained'||!empty($row['releaseRequestId'])) { $c->rollback(); reply3(409,['ok'=>false,'error'=>'release_not_available']); }
         $rid=queueAssistance3($c,$sid,(string)$row['targetIp'],(int)$row['threshold'],false);
         $s=$c->prepare("UPDATE demoAssistanceSession SET state='releasing',releaseRequestId=?,releaseAt=UTC_TIMESTAMP() WHERE sessionId=? AND state='contained'");
         $s->bind_param('ii',$rid,$sid); $s->execute(); $s->close();
+        $c->commit();
         reply3(200,['ok'=>true,'session'=>session3($c,$sid)]);
     }
     if($a==='join'){

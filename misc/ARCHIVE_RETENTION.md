@@ -136,6 +136,11 @@ Only remove the specifically identified temporary databases and local pending
 files after diagnosis; verified remote archives can stay. Then re-enable and
 verify another batch. There is deliberately no blind automatic reset command.
 
+One case recovers by itself: a batch whose last `phase=` line in `state.txt` is
+`preparing` had not started deleting. The next run drops its two temporary
+databases and local files and starts again. A partial remote copy may remain.
+A batch marked `deleting`, or one without a phase from an older version, still stops.
+
 ## Relationship to delete-only retention
 
 `misc/install_retention.sh` installs a separate historical telemetry deletion

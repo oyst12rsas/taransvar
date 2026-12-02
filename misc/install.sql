@@ -634,8 +634,92 @@ CREATE TABLE IF NOT EXISTS demo4Session (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 update setup set dbVersion = 98;
 
+#version 99 (261012)
+#Demo 2: gateway-verified unit identity for simultaneous NAT participants.
+ALTER TABLE demoSshSession ADD COLUMN IF NOT EXISTS gatewayVerified BIT(1) NOT NULL DEFAULT b'0';
+CREATE TABLE IF NOT EXISTS demoSshIdentityProof (
+    tokenHash CHAR(64) NOT NULL PRIMARY KEY,
+    unitId INT UNSIGNED NOT NULL,
+    clientIp INT UNSIGNED NOT NULL,
+    expires DATETIME NOT NULL,
+    KEY idx_demoSshIdentityProof_expiry (expires)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 99;
+
+#version 100 (261013)
+CREATE TABLE IF NOT EXISTS issue (
+    issueId BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    nodeIp INT UNSIGNED NOT NULL,
+    issueKey VARCHAR(255) NOT NULL,
+    discoveredAt DOUBLE NOT NULL,
+    lastSeenAt DOUBLE NOT NULL,
+    checkedAt DOUBLE NOT NULL,
+    description TEXT NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    commands TEXT NULL,
+    verification VARCHAR(64) NOT NULL,
+    blocker TEXT NULL,
+    nextActionAt DOUBLE NULL,
+    solvedAt DOUBLE NULL,
+    UNIQUE KEY idx_issue_node_key (nodeIp, issueKey),
+    KEY idx_issue_pending (status, nextActionAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS issueReport (
+    reportId BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    issueId BIGINT UNSIGNED NOT NULL,
+    eventId CHAR(64) NOT NULL,
+    reportedAt DOUBLE NOT NULL,
+    kind VARCHAR(32) NOT NULL,
+    detail TEXT NOT NULL,
+    UNIQUE KEY idx_issue_report_event (issueId, eventId),
+    KEY idx_issue_report_history (issueId, reportedAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 100;
+
+#version 101 (261130)
+# Operations command approvals: command list and asks (docs/OPERATIONS_COMMAND_APPROVALS.md).
+CREATE TABLE IF NOT EXISTS operationsCommand (
+    ruleKey CHAR(64) NOT NULL PRIMARY KEY,
+    argvTemplate TEXT NOT NULL,
+    params TEXT NOT NULL,
+    flag ENUM('always_run','always_ask','never') NOT NULL DEFAULT 'always_ask',
+    source VARCHAR(16) NOT NULL,
+    firstSeen DOUBLE NOT NULL,
+    lastProposed DOUBLE NULL,
+    timesProposed INT UNSIGNED NOT NULL DEFAULT 0,
+    timesRun INT UNSIGNED NOT NULL DEFAULT 0,
+    flagChangedBy VARCHAR(255) NULL,
+    flagChangedVia VARCHAR(32) NULL,
+    flagChangedAt DOUBLE NULL,
+    KEY idx_operations_command_flag (flag)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS operationsCommandAsk (
+    askId CHAR(36) NOT NULL PRIMARY KEY,
+    ruleKey CHAR(64) NOT NULL,
+    argv TEXT NOT NULL,
+    argvSha256 CHAR(64) NOT NULL,
+    issueKey VARCHAR(255) NULL,
+    approverRole ENUM('ai','soc','operator') NOT NULL,
+    allowedChoices TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    expectedResult TEXT NOT NULL,
+    recoveryPlan TEXT NOT NULL,
+    createdAt DOUBLE NOT NULL,
+    deadline DOUBLE NOT NULL,
+    decision ENUM('pending','no','run','always_ask','always_run','never','expired','rejected') NOT NULL DEFAULT 'pending',
+    decidedBy VARCHAR(255) NULL,
+    decidedVia VARCHAR(32) NULL,
+    decidedAt DOUBLE NULL,
+    outcome VARCHAR(64) NULL,
+    exitCode INT NULL,
+    consumedAt DOUBLE NULL,
+    KEY idx_operations_ask_pending (decision, deadline),
+    KEY idx_operations_ask_created (createdAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 101;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 99;
+#update setup set dbVersion = 102;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

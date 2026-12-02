@@ -3,6 +3,7 @@
 
 import json
 import os
+from pathlib import Path
 import re
 import signal
 import subprocess
@@ -13,6 +14,7 @@ import urllib.error
 import urllib.request
 
 import ssh_security_evidence
+import local_manager_policy
 
 CONF = "/etc/tarasecfw.conf"
 MANAGER_CONF = "/etc/tarasec-server-manager.conf"
@@ -60,12 +62,18 @@ def audit(event):
 
 
 def api(action, body, token):
+    from enroll_google_manager import enrollment_url
+    endpoint = manager_setting("AGENT_APPROVAL_URL", URL)
+    enrollment_url(endpoint)  # The same HTTPS-only endpoint validation as enrollment.
+    if action == "poll":
+        body = dict(body, ssh_source_policy=ssh_source_policy_version())
     data = json.dumps(body, separators=(",", ":")).encode("utf-8")
     request = urllib.request.Request(
-        URL + "?action=" + action, data=data,
+        endpoint + "?action=" + action, data=data,
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
         method="POST")
-    with urllib.request.urlopen(request, timeout=12) as response:
+    from enroll_google_manager import NoRedirect
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=12) as response:
         answer = json.load(response)
     if not isinstance(answer, dict) or answer.get("ok") is not True:
         raise RuntimeError("Approval API rejected " + action)
@@ -77,17 +85,104 @@ def run(*argv):
                           stderr=subprocess.PIPE, timeout=15, check=False)
 
 
+def google_ssh_state():
+    """No source addresses, port, token or approval ID in public status."""
+    if not enabled("SSH_GOOGLE_REOPEN_ENABLED"):
+        return {"enabled": False, "state": "disabled"}
+    import ssh_google_window as window
+    state = window.read_state()
+    remaining = max(0, int(state.get("until", 0)) - int(time.time()))
+    # A saved lease is not proof that firewall hooks still exist. Reconciliation
+    # precedes heartbeat; inspect both families before claiming enforcement.
+    port, _ = window.configuration()
+    verified = all(window.command(tool, "-w", "5", "-C", "INPUT", "-p", "tcp",
+        "--dport", str(port), "-m", "conntrack", "--ctstate", "NEW", "-j", window.CHAIN,
+        check=False) for tool in ("iptables", "ip6tables"))
+    verified = verified and not window.migration_blocked(port)
+    return {"enabled": True, "state": ("open" if remaining else "closed") if verified else "unverified",
+            "remaining_seconds": remaining if verified else 0, "expires_at": int(state.get("until", 0)) if verified else 0,
+            "can_disconnect": enabled("AI_MAY_TERMINATE_EXISTING_SSH_SESSIONS"),
+            "console_verified": bool(terminal_state()["verified"])}
+
+
+def execute_approved_job(job):
+    # Read current root-local policy for EVERY operation, including fast polls.
+    operator_hash = job.get("approved_operator_sha256")
+    local_manager_policy.require_manager(operator_hash)
+    if job.get("operation") == "install_ssh_device_key":
+        import ssh_device_enrollment
+        fingerprint = ssh_device_enrollment.execute(job)
+        audit({"action":"install_ssh_device_key", "fingerprint":fingerprint, "success":True})
+        return True
+    if job.get("operation") == "open_ssh_temporarily":
+        if not enabled("SSH_GOOGLE_REOPEN_ENABLED"):
+            raise RuntimeError("Google-controlled SSH is not enabled by the owner")
+        until = job.get("open_until")
+        if isinstance(until, bool) or not isinstance(until, int):
+            raise ValueError("Invalid SSH window deadline")
+        args = ["/usr/bin/python3", "/usr/local/lib/tarasec/ssh_google_window.py",
+                "open", job["id"], str(until), operator_hash]
+        if isinstance(job.get("approved_at"), int) and not isinstance(job["approved_at"], bool):
+            args.append(str(job["approved_at"]))
+        result = run(*args)
+        success = result.returncode == 0
+        audit({"action": "open_ssh_temporarily", "success": success})
+        return success
+    if job.get("operation") == "close_ssh_and_disconnect":
+        if not enabled("SSH_GOOGLE_REOPEN_ENABLED") or not enabled("AI_MAY_TERMINATE_EXISTING_SSH_SESSIONS"):
+            raise RuntimeError("Local SSH closure/session-termination permission is disabled")
+        if not terminal_state()["verified"]:
+            raise RuntimeError("Independent recovery console is not declared available")
+        result = run("/usr/bin/python3", "/usr/local/lib/tarasec/ssh_google_window.py",
+                     "lock", job["id"], operator_hash)
+        if result.returncode != 0:
+            audit({"action": "close_ssh_and_disconnect", "success": False, "stage": "close_gate"})
+            return False
+        action = terminate_existing_ssh_sessions(ssh_security_evidence.collect(), terminal_state(),
+                                                {"ongoing": False}, operator_requested=True)
+        success = bool(action and action.get("result") == "applied")
+        if success:
+            # SIGTERM delivery alone is not proof the SSH sockets went away.
+            try:
+                port = int(ssh_security_evidence.collect()["tarasecfw_selected_fields"].get("SSH_PORT", "22"))
+                for attempt in range(5):
+                    if not established_ssh_session_pids(port):
+                        break
+                    time.sleep(0.2)
+                else:
+                    success = False
+            except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+                success = False
+        audit({"action": "close_ssh_and_disconnect", "success": success})
+        return success
+    if job.get("operation") == "disable_obsolete_gateway_unit":
+        return disable_obsolete_gateway_unit()
+    raise RuntimeError("Unknown operation; refusing to execute")
+
+
+
+def report_approved_result(job, success, token):
+    """Acknowledge execution and attach bounded SSH evidence without a minute wait."""
+    body = {"id": job["id"], "nonce": job["nonce"], "success": success}
+    operation = job.get("operation")
+    if operation == "close_ssh_and_disconnect" or (success and operation == "open_ssh_temporarily"):
+        try:
+            access = google_ssh_state()
+            if success or access.get("state") == "closed":
+                body["ssh_access"] = access
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            # Status collection must not lose the execution receipt or rerun the job.
+            print("SSH status unavailable after execution", file=sys.stderr)
+    return api("result", body, token)
+
 def terminal_state():
+    # The owner declares independent recovery access (for example a VM console).
+    # Availability is persistent; an unattended VM does not need an operator
+    # repeatedly touching a file. Default/missing/no still denies containment.
     declared = enabled("TERMINAL_AVAILABLE")
-    heartbeat = manager_setting("TERMINAL_HEARTBEAT_FILE", "/run/tarasec/operator-terminal.heartbeat")
-    max_age = bounded_int("TERMINAL_HEARTBEAT_MAX_AGE_SECONDS", 120, 30, 3600)
-    age = None
-    try:
-        age = max(0, int(time.time() - os.stat(heartbeat).st_mtime))
-    except OSError:
-        pass
-    return {"declared": declared, "verified": declared and age is not None and age <= max_age,
-            "heartbeat_age_seconds": age, "maximum_age_seconds": max_age}
+    # Keep "verified" for older report/API consumers; its basis is explicitly
+    # owner declaration, not a live console probe or operator-presence claim.
+    return {"declared": declared, "verified": declared, "basis": "owner_declared"}
 
 
 def ssh_attack_evidence():
@@ -120,7 +215,6 @@ def assessment(evidence, concerns, terminal, attack, actions):
         "schema_version": 1,
         "prompt_version": "server-manager-v1",
         "knowledge_revision": "server-manager-core-v1",
-        "agent_mode": manager_setting("AI_AGENT_MODE", "conservative"),
         "priority": priority,
         "summary": ("Ongoing SSH authentication attack detected" if attack["ongoing"] else
                     ("Configuration or service findings need review" if concerns else "No issue found by bounded checks")),
@@ -158,7 +252,6 @@ def status_snapshot(evidence, concerns, terminal, attack, actions, pending, remo
     return {
         "checked_at": int(time.time()),
         "engine": "bounded_checks",
-        "mode": manager_setting("AI_AGENT_MODE", "conservative").lower(),
         "status": ("checking" if remote == "checking" else
                    "attention" if concerns or attack["ongoing"] or actions or pending or
                    remote == "unavailable" else "ok"),
@@ -265,16 +358,16 @@ def established_ssh_session_pids(port):
         columns = line.split()
         if len(columns) < 5 or columns[2].rsplit(":", 1)[-1] != str(port):
             continue
-        for match in re.finditer(r'\("sshd",pid=([0-9]+),', line):
+        for match in re.finditer(r'\("sshd(?:-session)?",pid=([0-9]+),', line):
             pid = int(match.group(1))
             if pid > 1:
                 pids.add(pid)
     return sorted(pids)
 
 
-def terminate_existing_ssh_sessions(evidence, terminal, attack):
+def terminate_existing_ssh_sessions(evidence, terminal, attack, operator_requested=False):
     if (not enabled("AI_MAY_TERMINATE_EXISTING_SSH_SESSIONS")
-            or not terminal["verified"] or not attack["ongoing"]):
+            or not terminal["verified"] or (not operator_requested and not attack["ongoing"])):
         return None
     port = int(evidence["tarasecfw_selected_fields"].get("SSH_PORT", "22"))
     try:
@@ -297,7 +390,7 @@ def terminate_existing_ssh_sessions(evidence, terminal, attack):
             return {"action": "terminate_existing_ssh_sessions", "result": "partially_applied",
                     "sessions_terminated": terminated}
     action = {"action": "terminate_existing_ssh_sessions", "result": "applied",
-              "reason": "ongoing_attack_with_verified_console",
+              "reason": "operator_request_with_declared_console" if operator_requested else "ongoing_attack_with_declared_console",
               "sessions_terminated": terminated,
               "forwarding_after": forwarding_health(ssh_security_evidence.collect())}
     audit({**action, "success": True})
@@ -375,6 +468,38 @@ def disable_obsolete_gateway_unit():
     return run("systemctl", "is-enabled", "tarasec-gateway.service").returncode != 0
 
 
+def reported_boot_id():
+    """A worker restart retains this ID; an OS reboot changes it."""
+    try:
+        value = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        return value if re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', value) else None
+    except OSError:
+        return None
+
+
+def ssh_client_peers():
+    """Bounded public NetBird identities; returned only to authorized managers."""
+    try:
+        value = json.loads(run("netbird", "status", "--json").stdout)
+        peers = value.get("peers", {}).get("details", [])
+        return [{"ip": str(p.get("netbirdIp", "")).split("/")[0],
+                 "public_key": str(p.get("publicKey", "")),
+                 "name": str(p.get("fqdn", ""))[:64]}
+                for p in peers[:32] if isinstance(p, dict)]
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        return []
+
+
+def ssh_source_policy_version():
+    try:
+        import ssh_enrollment_source
+        import ssh_device_enrollment
+        version = ssh_enrollment_source.VERSION
+        return version if getattr(ssh_device_enrollment, "SOURCE_POLICY_VERSION", 0) == version else 0
+    except ImportError:
+        return 0
+
+
 def main():
     if os.geteuid() != 0:
         raise RuntimeError("Run as root")
@@ -386,6 +511,10 @@ def main():
     nickname = setting("AGENT_PUBLIC_NICKNAME")
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9 _-]{2,31}", nickname):
         raise RuntimeError("Set AGENT_PUBLIC_NICKNAME in /etc/tarasecfw.conf")
+    if enabled("SSH_GOOGLE_REOPEN_ENABLED"):
+        result = run("/usr/bin/python3", "/usr/local/lib/tarasec/ssh_google_window.py", "reconcile")
+        if result.returncode != 0:
+            raise RuntimeError("Google SSH reconciliation failed: " + result.stderr[:300])
     evidence = ssh_security_evidence.collect()
     concerns = health(evidence)
     terminal = terminal_state()
@@ -406,7 +535,11 @@ def main():
         api("heartbeat", {"nickname": nickname,
                           "level": "attention" if needs_attention else "ok",
                           "findings": concerns,
-                          "assessment": current_assessment}, token)
+                          "assessment": current_assessment,
+                          "boot_id": reported_boot_id(),
+                          "ssh_access": google_ssh_state(),
+                          "ssh_client_peers": ssh_client_peers(),
+                          "ssh_source_policy": ssh_source_policy_version()}, token)
         remote = "connected"
         print("Agent status: " + ("needs review (" + str(len(concerns)) + " checks)" if concerns else "operating"))
         if obsolete_unit_candidate(evidence):
@@ -419,12 +552,10 @@ def main():
             return
         success = False
         try:
-            if job.get("operation") != "disable_obsolete_gateway_unit":
-                raise RuntimeError("Unknown operation; refusing to execute")
-            success = disable_obsolete_gateway_unit()
+            success = execute_approved_job(job)
         except Exception as exc:
             print("Approved operation failed: " + str(exc), file=sys.stderr)
-        api("result", {"id": job["id"], "nonce": job["nonce"], "success": success}, token)
+        report_approved_result(job, success, token)
         if not success:
             pending.append("Approved operation failed; operator review needed")
         print("Approved operation " + ("completed" if success else "failed"))
@@ -444,3 +575,7 @@ if __name__ == "__main__":
     except (OSError, ValueError, RuntimeError, urllib.error.URLError) as exc:
         print("Agent unavailable: " + str(exc), file=sys.stderr)
         sys.exit(1)
+
+
+
+

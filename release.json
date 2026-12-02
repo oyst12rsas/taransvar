@@ -1,0 +1,47 @@
+{
+  "version": 9,
+  "components": {
+    "node": [
+      "runtime",
+      "taralink",
+      "google",
+      "operations"
+    ],
+    "gateway": [
+      "database",
+      "runtime",
+      "taralink",
+      "gatekeeper",
+      "google",
+      "operations"
+    ],
+    "database": [
+      "database",
+      "runtime",
+      "gatekeeper",
+      "google",
+      "operations"
+    ]
+  },
+  "risks": {
+    "database": "medium",
+    "runtime": "low",
+    "taralink": "medium",
+    "gatekeeper": "low",
+    "operations": "medium",
+    "google": "medium"
+  },
+  "managed_tasks": {
+    "database": "ready",
+    "runtime": "ready",
+    "taralink": "ready",
+    "gatekeeper": "ready",
+    "google": "ready",
+    "honeypot": "ready",
+    "operations": "being_tested",
+    "tarakernel": "requires_local_testing",
+    "ssh-key": "requires_manual_installation",
+    "ssh-auth": "requires_local_testing",
+    "ssh-window": "requires_local_testing"
+  }
+}

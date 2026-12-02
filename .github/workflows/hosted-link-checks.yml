@@ -1,7 +1,7 @@
 name: Hosted gateway linking checks
 on:
   push:
-    branches: [main, wip/hosted-unit-linking, wip/gateway-app-approval]
+    branches: [main, wip/hosted-unit-linking, wip/gateway-app-approval, wip/manager-active-unit-list]
   pull_request:
 jobs:
   gateway-boundaries:
@@ -16,11 +16,33 @@ jobs:
         options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y php-cli php-mysql php-curl
+      - run: sudo apt-get update && sudo apt-get install -y php-cli php-mysql php-curl ipset iptables iproute2
       - run: |
           for f in html/script/unit*.php html/script/gatewayAppLinkCommon.php html/gatekeeper/appLink.php misc/unit_link_poll.php misc/gateway_app_poll.php misc/test_hosted_unit_link.php misc/test_gateway_app_link.php misc/test_gateway_app_hosted.php; do php -l "$f"; done
           php -n misc/test_unit_link.php
           php -n misc/test_service_discovery.php
+          php -n misc/test_node_public_metadata.php
+          php -l html/script/managerOverview.php
+          php -l html/script/managerActiveUnits.php
+          php -n misc/test_manager_active_units.php
+          php misc/test_manager_active_units.php --database
+          php -l html/script/managerSsh.php
+          php -l misc/manager_ssh_worker.php
+          php -n misc/test_manager_ssh.php
+          php misc/test_manager_ssh.php --database
+          bash -n misc/setup_manager_ssh.sh misc/manager_ssh_rollback.sh misc/test_manager_ssh_kernel.sh misc/test_manager_ssh_gate_kernel.sh
+          sudo unshare --net bash misc/test_manager_ssh_kernel.sh
+          sudo unshare --net bash misc/test_manager_ssh_gate_kernel.sh
+          sudo python3 misc/test_enroll_google_manager.py
+          sudo python3 misc/test_enroll_gatekeeper_google.py
+          sudo php misc/test_gatekeeper_local_managers.php
+          python3 misc/test_local_manager_policy.py
+          python3 misc/test_ssh_approval_poll.py
+          python3 -m unittest discover -s misc -p test_ssh_google_window.py
+          python3 -m unittest discover -s misc -p test_ssh_operator_controls.py
+          python3 misc/test_agent_approval_worker.py
+          bash -n misc/install_agent_approvals.sh misc/test_ssh_google_kernel.sh
+          sudo unshare --net bash misc/test_ssh_google_kernel.sh
           php misc/test_hosted_unit_link.php
           php misc/test_gateway_app_link.php
           php misc/test_gateway_app_hosted.php

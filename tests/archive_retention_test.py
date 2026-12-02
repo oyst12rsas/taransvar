@@ -194,17 +194,47 @@ INSERT INTO archive_fixture.partnerRouterStatusLog VALUES
         else:
             self.assertIn('BINARY t.`status` <=> BINARY s.`status`', self.log.read_text())
 
-    def test_failed_upload_stops_deletion_and_next_run(self):
+    def pending(self, phase, source='ts_archive_stage_'+'a'*32, restore='ts_archive_restore_'+'a'*32):
+        p = self.p / 'state-traffic-archive/pending'
+        p.mkdir(parents=True)
+        (p / 'state.txt').write_text(f'source_db={source}\nrestore_db={restore}\n'+phase)
+        return p
+
+    def test_batch_interrupted_before_deletion_recovers(self):
+        self.fixture('traffic')
+        self.pending('phase=preparing\n')
+        result = self.run_archive()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Recovered an interrupted batch', result.stdout)
+        self.assertIn('DROP DATABASE IF EXISTS ts_archive_stage_'+'a'*32, self.log.read_text())
+
+    def test_other_unfinished_batches_still_need_a_person(self):
+        a, b = 'ts_archive_stage_'+'a'*32, 'ts_archive_restore_'+'a'*32
+        for phase, source, restore in (('phase=preparing\nphase=deleting\n', a, b), ('', a, b),
+                ('phase=preparing\n', 'taransvar', b), ('phase=preparing\n', a, 'ts_archive_restore_'+'b'*32)):
+            with self.subTest(phase=phase, source=source, restore=restore):
+                p = self.pending(phase, source, restore)
+                result = self.run_archive()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('No new work or deletion attempted', result.stderr)
+                self.assertEqual(self.log.read_text(), '')
+                shutil.rmtree(p)
+
+    def test_phase_is_recorded_before_deletion(self):
+        text = (ROOT / 'misc/archive_table.sh').read_text()
+        self.assertLess(text.index("echo 'phase=deleting'"), text.index('DELETE t FROM'))
+
+    def test_failed_upload_stops_deletion_and_next_run_recovers(self):
         self.fixture('traffic')
         result = self.run_archive(FAIL_UPLOAD='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('DELETE t', self.log.read_text())
-        self.log.write_text('')
-        result = self.run_archive()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.log.read_text(), '')
         if REAL:
             self.assertEqual(db('SELECT COUNT(*) FROM archive_fixture.traffic'), '7')
+        # Nothing was deleted, so the next run may start again.
+        result = self.run_archive()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Recovered an interrupted batch', result.stdout)
 
     @unittest.skipIf(REAL, 'Metadata faults use the simulated client')
     def test_schema_and_foreign_key_guards(self):

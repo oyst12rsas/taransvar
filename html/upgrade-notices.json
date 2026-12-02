@@ -1,0 +1,64 @@
+{
+  "notices": [
+    {
+      "id": "upgrade-coordination-v1",
+      "minimum_version": 1,
+      "severity": "important",
+      "roles": [
+        "database",
+        "gateway",
+        "node"
+      ],
+      "note": "Install upgrade coordination so this unit reports deployed versions and receives network upgrade warnings.",
+      "network_impact": "Older units cannot participate in automatic upgrade coordination."
+    },
+    {
+      "id": "upgrade-mode-policy-v2",
+      "minimum_version": 2,
+      "severity": "important",
+      "roles": [
+        "database",
+        "gateway",
+        "node"
+      ],
+      "note": "Apply mode-based upgrade approvals: automatic testing through medium risk in demo; confirmation for every production upgrade.",
+      "network_impact": "Production units retain explicit upgrade approval. Demo units exercise eligible updates automatically."
+    },
+    {
+      "id": "existing-google-refresh-v3",
+      "minimum_version": 3,
+      "severity": "important",
+      "roles": [
+        "database",
+        "gateway",
+        "node"
+      ],
+      "note": "Recognize existing Google login and refresh it automatically in demo mode without enrolling new managers.",
+      "network_impact": "Existing Google integration can receive routine updates without blocking demo upgrade coordination."
+    },
+    {
+      "id": "optional-google-worker-v4",
+      "minimum_version": 4,
+      "severity": "important",
+      "roles": [
+        "database",
+        "gateway",
+        "node"
+      ],
+      "note": "Keep Google web login upgrades independent of incomplete optional approval-worker policy.",
+      "network_impact": "Upgrade coordination can continue while optional worker setup is reported separately."
+    },
+    {
+      "id": "ssh-honeypot-refresh-v5",
+      "minimum_version": 5,
+      "severity": "security",
+      "roles": [
+        "database",
+        "gateway",
+        "node"
+      ],
+      "note": "Refresh an existing honeypot without repeating SSH port migration or bypassing Google-window enforcement.",
+      "network_impact": "Preserve administrator access policy and existing recovery snapshots during node upgrades."
+    }
+  ]
+}

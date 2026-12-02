@@ -18,6 +18,7 @@ use func;	#NOTE! See comment above regarding lib..
 use lib_dhcp;
 use lib_cron;
 use lib_net;
+use upgrade_status qw(softwareForReport upgradeReceipt);
 
 use POSIX qw(setsid);
 use Fcntl qw(:flock);
@@ -224,6 +225,16 @@ sub agentStatusForReport {
 	return $value;
 }
 
+sub statusDeploymentMode {
+	my ($szPath) = @_;
+	$szPath //= "/etc/tarasec-deployment-mode";
+	open(my $fh, "<", $szPath) or return "";
+	my $mode = <$fh> // "";
+	close($fh);
+	$mode =~ s/^\s+|\s+$//g;
+	return lc($mode);
+}
+
 sub configuredNodeGatewayRole {
 	my ($szConfig) = @_;
 	$szConfig //= "/etc/tarasecfw.conf";
@@ -241,6 +252,7 @@ sub reportStatus {
 	use JSON;
 
 	my %json;
+	$json{"software"} = softwareForReport();
 
 	my $sthSetup = $dbh->prepare("select adminIP as nAdminIp, LPAD(HEX(adminIP), 8, '0') as adminIP, nettmask as aNettmask, LPAD(HEX(nettmask), 8, '0') as nettmask, secondsSinceBoot, TIMESTAMPDIFF(SECOND, dmesgUpdated, NOW()) AS dmesg, inet_ntoa(globalDb1ip) as Db1, inet_ntoa(globalDb2ip) as Db2, inet_ntoa(globalDb3ip) as Db3, systemError, coalesce(systemErrorSeverity,0) as systemErrorSeverity, TIMESTAMPDIFF(SECOND, systemErrorSet, NOW()) AS systemErrorAge, CAST(isGlobalDbServer AS UNSIGNED) as isGlobalDbServer, CAST(hotspot AS UNSIGNED) as hotspot, coalesce(internalNic,'') as internalNic from setup") or die "prepare statement failed: $dbh->errstr()";
 	$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
@@ -416,25 +428,36 @@ sub reportStatus {
 		rename("/tmp/tarasec-status-counters.json.tmp", $szMetricStateFile);
 	}
 
-	# Count recent local users through sargable time ranges. COALESCE(lastSeen,
-	# created) forced a full traffic-table scan on every status heartbeat.
-	my $szSQL = "SELECT COUNT(*) AS unique_ips FROM (" .
-		"SELECT ipFrom FROM traffic WHERE lastSeen > NOW() - INTERVAL 5 MINUTE " .
-		"AND ipFrom BETWEEN INET_ATON('10.100.0.0') AND INET_ATON('10.100.255.255') " .
-		"AND ipFrom <> INET_ATON('10.100.0.1') " .
-		"UNION " .
-		"SELECT ipFrom FROM traffic WHERE lastSeen IS NULL AND created > NOW() - INTERVAL 5 MINUTE " .
-		"AND ipFrom BETWEEN INET_ATON('10.100.0.0') AND INET_ATON('10.100.255.255') " .
-		"AND ipFrom <> INET_ATON('10.100.0.1')" .
-		") recent_local_users";
-	my $sthCount = $dbh->prepare($szSQL);
-	$sthCount->execute() or die "execution failed: $sthSetup->errstr()";
-	my $cCount = $sthCount->fetchrow_hashref();
-	$json{"usr"} = $cCount->{"unique_ips"};
-	$sthCount->finish();
+	# Read-only routed traffic and authenticated SSH sessions. Unknown is not zero.
+	my $activityPath = __FILE__;
+	$activityPath =~ s{[^/]+$}{unit_activity.py};
+	if (open(my $activityPipe, "-|", "/usr/bin/python3", $activityPath)) {
+		local $/;
+		my $activityText = <$activityPipe>;
+		if (close($activityPipe)) {
+			my $activity = eval { JSON::decode_json($activityText) };
+			if (ref($activity) eq "HASH") {
+				$json{"unitActivity"} = $activity;
+				$json{"usr"} = $activity->{"clients"} if defined $activity->{"clients"};
+			}
+		}
+	}
+
+	# SSH login controls still missing on this node (read-only, cached 5 min).
+	my $sshControlsPath = __FILE__;
+	$sshControlsPath =~ s{[^/]+$}{ssh_controls_status.py};
+	if (-f $sshControlsPath && open(my $sshPipe, "-|", "/usr/bin/python3", $sshControlsPath)) {
+		local $/;
+		my $sshText = <$sshPipe>;
+		if (close($sshPipe)) {
+			my $ssh = eval { JSON::decode_json($sshText) };
+			$json{"sshCtl"} = { missing => $ssh->{"missing_labels"}, checked => $ssh->{"checked_at"} }
+				if ref($ssh) eq "HASH" && ref($ssh->{"missing_labels"}) eq "ARRAY";
+		}
+	}
 
 	#Find seconds since the last dmesg was logged.
-	$szSQL = "select TIMESTAMPDIFF(SECOND, created, NOW()) AS seconds_since from dmesg order by dmesgId desc limit 1";
+	my $szSQL = "select TIMESTAMPDIFF(SECOND, created, NOW()) AS seconds_since from dmesg order by dmesgId desc limit 1";
 	my $sth = $dbh->prepare($szSQL);
 	$sth->execute() or die "execution failed: $sthSetup->errstr()";
 	my $cSeconds = $sth->fetchrow_hashref();
@@ -584,6 +607,10 @@ sub reportStatus {
 	}
 	$sthSessionScans->finish();
 
+	# The local Gatekeeper always sees SSH control gaps. Outside demo mode they
+	# stay on the unit and are not sent to DB servers.
+	my $cLocalJson = encode_json(\%json);
+	delete $json{"sshCtl"} unless statusDeploymentMode() eq "demo";
 	my $cJson = encode_json(\%json);
 	print "Status: $cJson\n";
 	my $szReply;
@@ -635,6 +662,7 @@ sub reportStatus {
 					);
 
 				$szReply = $response->decoded_content;
+				upgradeReceipt($response, $i == 1);
 
 				if (!$response->is_success) {
 					my $msg = "Status report failed for DB server $1 ($ip): "
@@ -677,7 +705,7 @@ sub reportStatus {
 
 	$szSQL = "update setup set networkStatus = ?, networkStatusChecked = now()";
 	$sthSetup = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
-	$sthSetup->execute($cJson) or die "execution failed: $sthSetup->errstr()";
+	$sthSetup->execute($cLocalJson) or die "execution failed: $sthSetup->errstr()";
 	print "Status stored in setup table\n";
 }
 
@@ -1212,7 +1240,14 @@ workshopSetup();	#If workshopId is set in dashboard setup, it will register othe
 start_iptables_monitor();	#Check if iptables_log_monitor.pl is already running. If not, starts it
 start_local_iptables_monitor();
 logDmesg();		#Just ensuring that worker_read_dmesg.pl is running
-startTaraSystemsOk();	
+# A standardized service owns both processes, including intentional stops.
+# Do not revive the legacy launcher from cron while systemd is managing them.
+my $systemdTaralink = -e "/etc/tarasec/taralink-managed-by-systemd" ||
+    -f "/etc/systemd/system/taralink.service" ||
+    -f "/run/systemd/system/taralink.service" ||
+    -f "/usr/lib/systemd/system/taralink.service" ||
+    -f "/lib/systemd/system/taralink.service";
+startTaraSystemsOk() unless $systemdTaralink;
 
 print "Starting start_process_dhcpdump()\n";
 if (defined $pSetup->{"internalNic"})		#NOTE! This is not tested!!!

@@ -4,6 +4,8 @@ error_reporting(E_ALL);
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
 include '../dbfunc.php';
+require_once __DIR__.'/gatewayAiValidation.php';
+require_once __DIR__.'/modelProviderError.php';
 
 header('Cache-Control: no-store');
 header('Content-Type: application/json; charset=utf-8');
@@ -99,6 +101,7 @@ try {
         replyJson(503, ['ok'=>false,'error'=>'ai_provider_not_configured']);
     }
 
+    $question .= gatewayAiIdentityConstraint($question);
     $payload = json_encode(['question'=>$question], JSON_UNESCAPED_SLASHES);
     $ch = curl_init($flowiseUrl);
     curl_setopt_array($ch, [
@@ -118,9 +121,10 @@ try {
     curl_close($ch);
 
     if ($raw === false || $http < 200 || $http >= 300) {
-        error_log("aiGatewayAssess: Flowise failed for $ip HTTP $http $err");
+        $failure = taraSecModelProviderFailure($http, is_string($raw) ? $raw : '');
+        error_log('aiGatewayAssess: '.$failure['error'].'; '.$failure['message']);
         $conn->close();
-        replyJson(502, ['ok'=>false,'error'=>'ai_provider_unavailable']);
+        replyJson(502, ['ok'=>false]+$failure);
     }
 
     $outer = json_decode($raw, true);
@@ -141,6 +145,13 @@ try {
         if (!isset($assessment[$requiredArray]) || !is_array($assessment[$requiredArray])) {
             $assessment[$requiredArray] = [];
         }
+    }
+
+    if (!gatewayAiUnitsSupported($assessment, $question)) {
+        $conn->close();
+        replyJson(502, ['ok'=>false,'error'=>'unsupported_ai_unit_identity',
+            'allowed_unit_pair_count'=>count(gatewayAiAllowedUnits($question)),
+            'returned_unit_count'=>count($assessment['unit_assessments'])]);
     }
 
     $assessmentJson = json_encode($assessment, JSON_UNESCAPED_SLASHES);

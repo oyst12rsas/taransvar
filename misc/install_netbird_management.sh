@@ -20,6 +20,9 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+
+# NetBird bootstrap uses its own HTTPS setup key. Google ownership is enrolled
+# separately by install_agent_approvals.sh and must never gate network joining.
 TARASEC_DIR="${TARASEC_DIR:-/etc/tarasec}"
 DEVICE_ID_FILE="$TARASEC_DIR/device-id"
 ENROLL_URL="${TARASEC_ENROLL_URL:-https://tarasec.org/script/hotspotNetbirdEnroll.php}"
@@ -203,3 +206,4 @@ echo
 echo "NetBird management plane is installed, enrolled, and connected."
 echo "TaraSec device ID: $DEVICE_ID"
 echo "wt0/wt* is reserved for TaraSec management and is not a hotspot WAN/LAN interface."
+

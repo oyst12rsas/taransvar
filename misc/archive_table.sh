@@ -39,11 +39,24 @@ test -r "$ARCHIVE_KEY"
 install -d -m 0700 "$STATE" /var/lib/tarasec-traffic-archive
 exec 9>/var/lib/tarasec-traffic-archive/run.lock
 flock -n 9 || { echo 'Another archive job is active; skipping this run.'; exit 0; }
-if [[ -e $STATE/pending ]]; then
+sql() { mariadb --database="$DB_NAME" --batch --skip-column-names "$@"; }
+# A batch marked "preparing" has not reached its deletion, so every live row is still there.
+# Anything else, including a batch from an older version, needs a person.
+recover_pending() {
+    local state="$STATE/pending/state.txt" source restore
+    [[ -f $state ]] || return 1
+    [[ $(grep '^phase=' "$state" | tail -n 1) == phase=preparing ]] || return 1
+    source=$(sed -n 's/^source_db=//p' "$state"); restore=$(sed -n 's/^restore_db=//p' "$state")
+    [[ $source =~ ^ts_archive_stage_[0-9a-f]{32}$ && $restore =~ ^ts_archive_restore_[0-9a-f]{32}$ ]] || return 1
+    [[ ${source#ts_archive_stage_} == "${restore#ts_archive_restore_}" ]] || return 1
+    sql -e "DROP DATABASE IF EXISTS $restore; DROP DATABASE IF EXISTS $source;" || return 1
+    rm -rf -- "$STATE/pending"
+    echo 'Recovered an interrupted batch before its deletion step; no live rows were removed by it.'
+}
+if [[ -e $STATE/pending ]] && ! recover_pending; then
     echo "Unfinished batch at $STATE/pending. No new work or deletion attempted." >&2; exit 1;
 fi
 trap 'echo "FAILED: inspect the journal and any pending batch in $STATE/pending before retrying." >&2' ERR
-sql() { mariadb --database="$DB_NAME" --batch --skip-column-names "$@"; }
 ACTUAL=$(sql -e "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR ',') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$DB_NAME' AND TABLE_NAME='$TABLE'")
 [[ $ACTUAL == "$EXPECTED" ]] || { echo "$TABLE schema changed; refusing cleanup." >&2; exit 1; }
 ENGINE=$(sql -e "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA='$DB_NAME' AND TABLE_NAME='$TABLE'")
@@ -66,7 +79,7 @@ for ((batch=1; batch<=MAX_BATCHES; batch++)); do
     WORK="$STATE/pending"; REMOTE="$ARCHIVE_ROOT/${SOURCE_LABEL}_${PREFIX}_$STAMP"
     FILE="$PREFIX.sql.gz"
     mkdir "$WORK"
-    printf 'source_db=%s\nrestore_db=%s\nremote=%s\ncutoff_utc=%s\n' "$SOURCE_DB" "$RESTORE_DB" "$REMOTE" "$CUTOFF" > "$WORK/state.txt"
+    printf 'source_db=%s\nrestore_db=%s\nremote=%s\ncutoff_utc=%s\nphase=preparing\n' "$SOURCE_DB" "$RESTORE_DB" "$REMOTE" "$CUTOFF" > "$WORK/state.txt"
     sql <<SQL
 SET time_zone='+00:00';
 SET SESSION innodb_lock_wait_timeout=10;
@@ -115,6 +128,8 @@ SFTP
     DELETE_ELIGIBLE="t.\`$DATE_COLUMN\` < '$CUTOFF'"
     [[ $TABLE != traffic ]] || DELETE_ELIGIBLE="t.\`created\` < '$CUTOFF' AND (t.\`lastSeen\` IS NULL OR t.\`lastSeen\` < '$CUTOFF')"
     echo "Verified $ROWS archived and restored rows; deleting unchanged live copies."
+    # Recorded and flushed before the deletion starts, so recovery can never mistake it for "preparing".
+    echo 'phase=deleting' >> "$WORK/state.txt"; sync "$WORK/state.txt"
     DELETED=$(sql <<SQL
 SET time_zone='+00:00';
 SET SESSION innodb_lock_wait_timeout=10;

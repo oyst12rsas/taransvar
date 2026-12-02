@@ -26,10 +26,13 @@
 # When deploying to production, consider moving SSH from the default port (22).
 #SSH_PORT="22"
 #SSH_ALLOWED_SOURCES="100.68.10.7"
+#SSH_ALLOWED_IPV6_SOURCES="" # explicit IPv6 hosts/CIDRs; empty denies new IPv6 SSH
+#IPV6_TRANSPORT_UDP_PORTS="" # extra userspace VPN UDP ports; kernel WireGuard ports are discovered
 #SSH_HONEYPOT="on"
 #SSH_HONEYPOT_PORTS="22"
-#SSH_HONEYPOT_AUTH_MODE="accept-all" # accept-all, reject-all, password
-#SSH_HONEYPOT_PASSWORD_HASH=""       # SHA-256; only for password mode
+#SSH_HONEYPOT_AUTH_MODE="reject-all" # normal decoys reject logins
+#SSH_HONEYPOT_DEBUG_SHELL="no"      # explicit fake-shell debugging only
+
 #SSH_HONEYPOT_DEMO_PORT="22"         # optional DB-authorized demo service
 #SSH_HONEYPOT_DEMO_DB_URL="https://db.example/script/appDemoSshSession.php"
 #SSH_HONEYPOT_DEMO_NODE_TOKEN=""     # random 32+ character secret; store its SHA-256 in demoSshNodeB

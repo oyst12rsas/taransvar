@@ -34,7 +34,18 @@ function agentStatusDetails($agent)
     if (!is_array($agent)) return '<table>'.agentStatusRows($rows).'</table>';
     $ssh = is_array($agent['ssh_protection'] ?? null) ? $agent['ssh_protection'] : array();
     $forwarding = is_array($agent['forwarding'] ?? null) ? $agent['forwarding'] : array();
-    $rows[] = array('Mode', agentStatusEscape($agent['mode'] ?? 'unknown'));
+    $access = is_array($agent['ssh_access'] ?? null) ? $agent['ssh_access'] : array();
+    $accessLabels = array('closed'=>'Closed to new connections; approval required',
+        'open'=>'Temporarily open to configured sources',
+        'disabled'=>'Timed access control disabled',
+        'unverified'=>'Firewall enforcement could not be verified');
+    $rows[] = array('Administrative SSH access', agentStatusEscape(
+        $accessLabels[$access['state'] ?? ''] ?? 'Not reported by this worker version'));
+    if (isset($access['expires_at']) && is_numeric($access['expires_at']))
+        $rows[] = array('SSH opening expires', agentStatusEscape(gmdate('Y-m-d H:i:s', (int)$access['expires_at']).' UTC'));
+    if (isset($access['ipv4'], $access['ipv6']))
+        $rows[] = array('SSH access enforcement', agentStatusEscape(
+            'IPv4: '.$access['ipv4'].'; IPv6: '.$access['ipv6']));
     $rows[] = array('Overall status', agentStatusEscape($agent['status'] ?? 'unknown'));
     $rows[] = array('SSH protection', agentStatusEscape($ssh['status'] ?? 'unknown'));
     $rows[] = array('SSH authentication', !empty($ssh['password_alone_possible'])
@@ -46,7 +57,7 @@ function agentStatusDetails($agent)
     $rows[] = array('Approval service', agentStatusEscape($agent['approval_service'] ?? 'unknown'));
     $rows[] = array('Assessment age', isset($agent['age_seconds']) ? (int)$agent['age_seconds'].' seconds' : 'unknown');
     $rows[] = array('Ongoing SSH attack', !empty($agent['ssh_attack_ongoing']) ? 'Reported' : 'Not reported');
-    $rows[] = array('Recovery console verified', !empty($agent['recovery_console_verified']) ? 'Yes' : 'No');
+    $rows[] = array('Recovery console available (owner declared)', !empty($agent['recovery_console_verified']) ? 'Yes' : 'No');
     if (array_key_exists('is_gateway', $forwarding))
         $rows[] = array('Agent gateway role', $forwarding['is_gateway'] ? 'Gateway' : 'Node');
     foreach (array('pending_operator_messages' => 'For operator', 'actions' => 'Actions', 'findings' => 'SSH findings') as $field => $label) {
@@ -64,3 +75,4 @@ function agentStatusRows($rows)
         $html .= '<tr><td>'.agentStatusEscape($row[0]).'</td><td>'.$row[1].'</td></tr>';
     return $html;
 }
+

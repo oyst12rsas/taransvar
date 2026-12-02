@@ -3,7 +3,16 @@
 use strict;
 use warnings;
 use FindBin;
+use lib $FindBin::Bin;
+use upgrade_policy qw(requireUpgradeConfirmation);
 use DBI;
+
+die "Usage: upgrade_db.pl [--confirmed]\n" if @ARGV && (@ARGV != 1 || $ARGV[0] ne '--confirmed');
+requireUpgradeConfirmation('/etc/tarasec-deployment-mode', scalar(@ARGV), -t STDIN, sub {
+    print "Apply this production database schema upgrade? [yes/no]: ";
+    my $answer = <STDIN> // '';
+    return $answer =~ /^yes\s*$/i;
+});
 
 my $sql_file = "$FindBin::Bin/install.sql";
 open my $fh, '<', $sql_file or die "Cannot read $sql_file: $!\n";
@@ -24,7 +33,7 @@ my $latest = (sort { $b <=> $a } keys %migration)[0]
 
 # The reviewed range is additive, widens types, or adds demo metadata.
 # Future versions must be reviewed before enabling unattended execution.
-my $reviewed_through = 98;
+my $reviewed_through = 101;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
@@ -41,7 +50,7 @@ my $ok = eval {
     my $current = $rows->[0][0] + 0;
     die "DB version $current is newer than checkout version $latest\n"
         if $current > $latest;
-    die "DB version $current predates the reviewed migration range (89-98)\n"
+    die "DB version $current predates the reviewed migration range (89-101)\n"
         if $current < 89 && $current != $latest;
     die "Checkout version $latest exceeds reviewed version $reviewed_through\n"
         if $latest > $reviewed_through && $current < $latest;

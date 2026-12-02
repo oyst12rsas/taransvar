@@ -1,4 +1,7 @@
 <?php
+require_once __DIR__ . '/../../deploymentMode.php';
+tarasecRequireDemo();
+
 function appDemos()
 {
     global $demoRow, $setupRow;
@@ -28,7 +31,13 @@ function appDemos()
 <div class="http-demo-hub">
 <h1>HTTP demos</h1>
 <p class="http-demo-intro">Choose one demonstration. Each opens on its own page with its explanation, controls, live status, and “Copy debug info for AI” button.</p>
+<p><a href="/demo/live/">Open the desktop live presentation · Demo 1</a></p>
 <div class="http-demo-grid">
+ <div class="http-demo-card">
+  <h2>Poke demo (browser)</h2>
+  <p>See which computers know this device is infected. Open the page here, or run it on your DB-authorized gateway.</p>
+  <a href="/demo/poke/">Open browser Poke demo</a>
+ </div>
  <div class="http-demo-card">
   <h2>Demo 1</h2>
   <p>Browser traffic attribution, suspicious reports, tagging and threat assessment.</p>

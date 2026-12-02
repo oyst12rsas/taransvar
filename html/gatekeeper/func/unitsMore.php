@@ -1,5 +1,8 @@
 <?php
+require_once __DIR__.'/../../script/upgradeNotices.php';
 require_once __DIR__.'/agentStatusView.php';
+require_once __DIR__.'/operationsStatusView.php';
+require_once __DIR__.'/diskStatusView.php';
 //unitsMore.php
 
 
@@ -30,11 +33,30 @@ function addUnitIssue(&$issues, $severity, $label, $message)
 function collectUnitIssues($status, $secondsSince)
 {
     $issues = array();
+    $upgrade = taraSecUpgradeView($status);
+    if ($upgrade['color'] !== 'green') addUnitIssue($issues, $upgrade['color'], 'TaraSec upgrade', $upgrade['message']);
+    if (isset($status['df'])) {
+        $diskIssue = diskStatusIssue($status['df'], diskStatusThreshold($status));
+        if ($diskIssue !== null) $issues[] = $diskIssue;
+    }
 
     if (array_key_exists('aiAgent', $status)) {
         $agentView = agentStatusView($status['aiAgent']);
-        if ($agentView['issue'])
+        if ($agentView['issue'] && !(operationsSecurityFindings($status['operationsAgent'] ?? null) && is_array($status['aiAgent']) && ($status['aiAgent']['status'] ?? '') === 'unavailable'))
             addUnitIssue($issues, $agentView['color'], 'Server manager', $agentView['reason']);
+    }
+
+    if (array_key_exists('operationsAgent', $status)) {
+        foreach (operationsStatusIssues($status['operationsAgent']) as $message)
+            addUnitIssue($issues, 'yellow', 'Operations agent', $message);
+    }
+
+    // Reported by crontasks.pl from ssh_controls_status.py. Non-demo units keep
+    // this on their own Gatekeeper; only demo units send it to DB servers.
+    $sshMissing = $status['sshCtl']['missing'] ?? null;
+    if (is_array($sshMissing)) {
+        $sshMissing = array_values(array_filter(array_map(fn($item) => substr((string)$item, 0, 80), array_slice($sshMissing, 0, 8)), 'strlen'));
+        if ($sshMissing) addUnitIssue($issues, 'yellow', 'SSH security', 'Not yet in place: '.implode(', ', $sshMissing).'.');
     }
 
     if ($secondsSince > 200)
@@ -116,14 +138,13 @@ function printUnitIssues($status, $secondsSince)
     print '<table>';
     foreach ($issues as $issue) {
         $color = $issue["severity"] === "red" ? "red" : "#9a6b00";
-        print '<tr><td><span style="color:'.$color.'">&#9679;</span> '.htmlspecialchars($issue["label"]).'</td><td>'.htmlspecialchars($issue["message"]).'</td></tr>';
+        print '<tr><td><span style="color:'.$color.'">&#9679;</span> '.htmlspecialchars($issue["label"]).'</td><td>'.($issue['label'] === 'Operations agent' ? operationsIssueHtml($issue['message'], $status['operationsAgent'] ?? null) : htmlspecialchars($issue['message'])).'</td></tr>';
     }
     print '</table>';
 }
 
 function unitsMore()
 {
-	print "More info about node in network.";
 	/*if (!isAdmin())
 	{
 		print "You have to login as admin to view this info.";
@@ -150,12 +171,58 @@ function unitsMore()
 			$row = 0;
 	}
 
-	if ($row) 
+	if ($row)
 	{
+        $serverName = trim((string)($row['name'] ?? ''));
+        if ($serverName === '') $serverName = 'Unnamed server';
+        print '<h1>'.htmlspecialchars($serverName, ENT_QUOTES, 'UTF-8').'</h1>';
+        if (!empty($row['ip']))
+            print '<p>'.htmlspecialchars((string)$row['ip'], ENT_QUOTES, 'UTF-8').'</p>';
 		$status = $row["status"];
 		//$status = '{"ld":"0.00 0.00 0.00","knl":"1","df":"19G 9.8G 8.6G","updates":"3;0","boot":1000000,"cron":1,"mem":"552Mi/1.9Gi","sqlThrds":"3","nett":0,"dmesg":1,"msg":null,"lnk":1,"usr":0,"rsyslog":"log:1,byte:360,log:10,burst:20,prefix:TARASEC_tomato,rsyslog:active,setup:@100.68.181.35","trfc":58,"bootReq":0,"ip":0,"lstUp":885}';
 
 		$status = json_decode($status, true);
+        $showAllIssues = isAdmin() && (($_GET['issues'] ?? '') === 'all');
+        $issuePage = max(0, min(1000000, (int)($_GET['issuePage'] ?? 0)));
+        $hasMoreIssues = false;
+        if (isAdmin() && is_array($status) && !empty($row['ip'])) {
+            $storedIssues = operationsStoredIssues($conn, (string)$row['ip'], $showAllIssues, $issuePage * 64);
+            $hasMoreIssues = count($storedIssues) > 64;
+            $storedIssues = array_slice($storedIssues, 0, 64);
+            if ($storedIssues) {
+                $liveIssues = [];
+                foreach (($status['operationsAgent']['issues'] ?? []) as $item)
+                    if (is_array($item) && isset($item['key'])) $liveIssues[$item['key']] = $item;
+                foreach ($storedIssues as &$item)
+                    foreach (['status_explanation','verification_needed','last_attempt','maintenance_blockers','maintenance_status'] as $field)
+                        if (isset($liveIssues[$item['key']][$field]) && (float)($liveIssues[$item['key']]['checked_at'] ?? 0) >= (float)$item['checked_at'])
+                            $item[$field] = $liveIssues[$item['key']][$field];
+                unset($item);
+                $status['operationsAgent']['issues'] = $storedIssues;
+            } else {
+                $status['operationsAgent']['issues'] = [];
+            }
+        }
+        if (!isAdmin()) unset($status['operationsAgent']['issues']);
+        $nickname = $status['aiAgent']['nickname'] ?? '';
+        if (is_string($nickname) && preg_match('/^[A-Za-z][A-Za-z0-9 _-]{2,31}$/D', $nickname)) {
+            $sshUrl = 'https://tarasec.org/ops/agent/?'.http_build_query(['node'=>$nickname]);
+            print '<p><a href="'.htmlspecialchars($sshUrl, ENT_QUOTES, 'UTF-8').'">Open SSH temporarily for this node</a> — Google sign-in and authenticator approval required.</p>';
+        }
+
+        if (isAdmin() && isset($status['operationsAgent'])) {
+            $issueParams = ['f'=>'unitsMore', 'view'=>($_GET['view'] ?? 'all')];
+            if (!empty($row['routerId'])) $issueParams['id'] = (int)$row['routerId'];
+            $otherParams = $issueParams + ['issues'=>$showAllIssues ? 'open' : 'all'];
+            print '<h2>'.($showAllIssues ? 'All maintenance issues' : 'Open maintenance issues').'</h2>';
+            print '<p><a href="index.php?'.htmlspecialchars(http_build_query($otherParams), ENT_QUOTES, 'UTF-8').'">'.($showAllIssues ? 'Show open issues only' : 'Full list of issues, including solved').'</a></p>';
+            $issueAgent = $status['operationsAgent'];
+            if (!$showAllIssues) $issueAgent['issues'] = array_values(array_filter($issueAgent['issues'] ?? [], fn($item)=>($item['status'] ?? '') !== 'solved'));
+            print operationsMaintenanceDetails($issueAgent);
+            $issueParams['issues'] = $showAllIssues ? 'all' : 'open';
+            if ($issuePage > 0) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage-1]),ENT_QUOTES,'UTF-8').'">Previous issues</a></p>';
+            if ($hasMoreIssues) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage+1]),ENT_QUOTES,'UTF-8').'">Next issues</a></p>';
+        }
 
 		// Show the issue summary only when there is something to act on.
 		// Healthy units open directly to the complete status list.
@@ -173,10 +240,18 @@ function unitsMore()
 		print "<h2>All status details</h2>";
 		print "<table>";
 
-		print '<tr><td>Name</td><td>'.$row["name"].'</td></tr>';
+		print '<tr><td>Name</td><td>'.htmlspecialchars($serverName, ENT_QUOTES, 'UTF-8').'</td></tr>';
+		$upgrade = taraSecUpgradeView($status);
+		print '<tr><td>TaraSec upgrade</td><td>'.htmlspecialchars($upgrade['message'], ENT_QUOTES, 'UTF-8').'</td></tr>';
+		unset($status['software'], $status['upgradeNotice']);
 		if (array_key_exists('aiAgent', $status)) {
 			print '<tr><td>Server manager</td><td>'.agentStatusDetails($status['aiAgent']).'</td></tr>';
 			unset($status['aiAgent']);
+		}
+
+		if (array_key_exists('operationsAgent', $status)) {
+			print '<tr><td>Operations agent</td><td>'.operationsStatusDetails($status['operationsAgent'], false).'</td></tr>';
+			unset($status['operationsAgent']);
 		}
 
 		$nSecondsSince = $row["seconds_since"]+0;
@@ -305,3 +380,4 @@ function unitsMore()
 	}
 }
 ?>
+

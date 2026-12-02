@@ -4,6 +4,7 @@ error_reporting(E_ALL);
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
 include '../dbfunc.php';
+require_once __DIR__.'/managerGoogleSession.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
@@ -36,7 +37,7 @@ function decodeStatus(?string $raw): array
 }
 
 startOverviewManagerSession();
-if (empty($_SESSION['tarasec_manager_authenticated'])) {
+if (!managerGoogleSessionActive()) {
     overviewReply(401, ['ok' => false, 'error' => 'manager_session_required']);
 }
 
@@ -74,35 +75,15 @@ try {
         ];
     }
     $result->free();
+    require_once __DIR__.'/managerOverviewIssues.php';
+    // null means the issue list could not be computed, never "no issues".
+    $local['issues'] = $local['status'] ? managerOverviewIssues($local['status'], $local['secondsSince']) : null;
 
     $sites = [];
-    $sql = "SELECT R.routerId, P.name, INET_NTOA(R.ip) AS ip, R.status, TIMESTAMPDIFF(SECOND, R.partnerStatusReceived, NOW()) AS secondsSince FROM partnerRouter R JOIN partner P ON P.partnerId=R.partnerId WHERE R.showToAdminsOnly=b'0' ORDER BY P.name";
-    $result = $conn->query($sql);
-    while ($row = $result->fetch_assoc()) {
-        $sites[] = [
-            'routerId' => (int)$row['routerId'],
-            'name' => (string)$row['name'],
-            'ip' => (string)$row['ip'],
-            'secondsSince' => isset($row['secondsSince']) ? (int)$row['secondsSince'] : null,
-            'status' => decodeStatus($row['status'] ?? null)
-        ];
-    }
-    $result->free();
+    // This is the selected installation's pane, not a partner-server directory.
 
-    $units = [];
-    // dhcpClientState is present on current schemas and gives the useful active-unit
-    // columns without requiring the App to scrape the Gatekeeper HTML table.
-    $result = $conn->query("SELECT clientMac, INET_NTOA(currentIp) AS currentIp, COALESCE(hostname,'') AS hostname, COALESCE(vendorClass,'') AS vendorClass, lastSeen FROM dhcpClientState WHERE lastSeen >= DATE_SUB(NOW(), INTERVAL 15 MINUTE) ORDER BY lastSeen DESC LIMIT 100");
-    while ($row = $result->fetch_assoc()) {
-        $units[] = [
-            'hostname' => (string)$row['hostname'],
-            'vendor' => (string)$row['vendorClass'],
-            'mac' => (string)$row['clientMac'],
-            'lastSeen' => (string)$row['lastSeen'],
-            'lastIp' => (string)($row['currentIp'] ?? '')
-        ];
-    }
-    $result->free();
+    require_once __DIR__.'/managerActiveUnits.php';
+    $units = managerActiveUnits($conn);
 
     require_once __DIR__ . '/sshLoginReportLib.php';
     $sshLogins = managerSshLoginReport();
@@ -112,6 +93,8 @@ try {
         'local' => $local,
         'sites' => $sites,
         'activeUnits' => $units,
+        // Observed TCP peer, never a caller-supplied forwarded/client address.
+        'requestSourceIp' => (string)($_SERVER['REMOTE_ADDR'] ?? ''),
         'sshLogins' => $sshLogins,
         'server_time' => gmdate('c')
     ]);

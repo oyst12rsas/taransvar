@@ -1,6 +1,8 @@
 <?php
 session_start();
 $nRequiredDbVersion=83;	//NOTE! Make sure this line is always number 3 in the file because that's claimed below.
+require_once __DIR__ . '/../deploymentMode.php';
+if (preg_match('/demo/i', (string)($_GET['f'] ?? ''))) tarasecRequireDemo();
 
 ini_set('display_errors', 1);
 ini_set('display_startup_errors', 1);
@@ -302,6 +304,10 @@ var bGatekeeperAdmin = <?php print isAdmin() ? "true" : "false"; ?>;
 ?></title>
 </head>
 <body onload="pageLoader()">
+<div id="maintenance-notice" role="status" hidden
+     style="background:#fff2c6;color:#382800;border:1px solid #956600;padding:12px;margin-bottom:12px;font-weight:bold"></div>
+<script src="maintenance-notice.js" defer></script>
+<p><strong>TaraSec mode: <?php echo htmlspecialchars(tarasecDeploymentMode(), ENT_QUOTES, 'UTF-8'); ?></strong></p>
 <div id="targetTime" style="display:none;"><?php print $szTargetTime; ?></div>
 <table class="center"><tr><td bgcolor="#AAB396" style="position: relative;">
 <?php
@@ -338,8 +344,10 @@ global $setupRow;
 <td bgcolor="white"><?php printMenuChoice("listLog", "Log"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("traffic", "Traffic"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("units", "Units"); ?></td>
+<?php if (isAdmin()) { ?><td bgcolor="white"><?php printMenuChoice("issues", "Issues"); ?></td><?php } ?>
+<?php if (isAdmin()) { ?><td bgcolor="white"><?php printMenuChoice("commands", "Commands"); ?></td><?php } ?>
 <td bgcolor="white"><?php printMenuChoice("attack", "Attack"); ?></td>
-<td bgcolor="white"><?php printMenuChoice("demo", "Demo"); ?></td>
+<td bgcolor="white"><?php if (tarasecDeploymentMode() !== "production") printMenuChoice("demo", "Demo"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("about", "About"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("setupMenu", "Setup menu"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("help", "Help"); ?></td>
@@ -360,7 +368,7 @@ function setupMenu()
 <td bgcolor="white"><a href="index.php?f=assistance">Assistance</a></td>
 <td bgcolor="white"><a href="index.php?f=honey">Honey</a></td>
 <!----------------- <td bgcolor="white"><a href="index.php?f=workshops">Workshop</a></td> ------------->
-<td bgcolor="white"><a href="index.php?f=setup">Setup</a></td>
+<td bgcolor="white"><a href="index.php?f=setup">Setup</a> · <a href="index.php?f=upgradeRollout">Upgrade rollout</a></td>
 <?php if (isAdmin()) { ?><td bgcolor="white"><a href="index.php?f=aiStatus">AI status</a></td><td bgcolor="white"><a href="https://tarasec.org/ops/agent/">Agent approvals</a></td><?php } ?>
 </tr>
 </table>

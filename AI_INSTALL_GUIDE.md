@@ -60,6 +60,45 @@ The remaining clean-install acceptance sequence is:
 
 Until that sequence passes from a fresh reset, say **implemented on main, pending clean reinstall acceptance test**.
 
+## NetBird bootstrap and Google ownership enrollment
+
+The core and hotspot installers use `misc/install_netbird_management.sh` to
+join the restricted NetBird bootstrap group. The helper requests a single-use
+setup key over HTTPS from tarasec.org and discards it after joining. Fresh
+installs require no Google ownership code for this step.
+
+To enable Google-controlled management after installation, sign into
+https://tarasec.org/ops/agent/install.php using the account that will manage this
+node. Generate a single-use installation secret, then run this on the node from
+the repository checkout:
+
+```sh
+sudo bash misc/install_agent_approvals.sh --install-secret
+```
+
+Paste the secret at the hidden console prompt. Keep it out of command-line
+arguments, environment variables and support logs. Secrets expire after 15
+minutes and register one new server.
+
+The enrollment service derives the initial manager from the verified Google
+account and returns its hash for the local access policy. The installer creates
+or retains a unique root-only bearer credential, not an asymmetric identity key
+pair. After the normal management/Gatekeeper installation, the same Google
+account has management permission in the app without a separate manager grant.
+TOTP is still required to approve SSH operations. Secret issuance itself does not
+provide access to any existing server.
+
+Deploy the matching tarasec.org enrollment service before these installers.
+Existing registered nodes keep their credentials and can use --sync or add local
+managers as before. An unregistered node cannot substitute --email for a secret
+on the public service. Lost replies can be retried with the same secret and
+credential for up to 24 hours; do not generate a replacement node credential.
+
+Ownership enrollment authenticates the start of the management process. It does
+not certify that the OS, downloaded installer or every inter-server protocol is
+secure. Verify source provenance, HTTPS certificates, encrypted management
+connectivity, service authorization and the deployment checklist separately.
+
 ## Main hotspot install
 
 From a fresh repository checkout:
@@ -172,7 +211,8 @@ Restricted bootstrap enrollment does not automatically grant full operational ac
 
 ## NetBird enrollment details
 
-`misc/install_netbird_management.sh` performs zero-touch management enrollment through:
+`misc/install_netbird_management.sh` first establishes owner registration when
+needed, then requests restricted NetBird management enrollment through:
 
 `https://tarasec.org/script/hotspotNetbirdEnroll.php`
 
@@ -226,4 +266,14 @@ that is the configured path. See [misc/ARCHIVE_RETENTION.md](misc/ARCHIVE_RETENT
 for policy, migration, verification and failure recovery. The separate
 `misc/install_retention.sh` deletes without remote archival; select one workflow
 before enabling cleanup on a database.
+
+## Operations pilot and shared deployment evidence
+
+Use `docs/AI_OPERATIONS_MANUAL.md` as the capability inventory for development, deployment and maintenance. Record exact commit/platform test evidence and verified recovery procedures; source presence alone does not authorize automatic deployment. The new operations pilot starts disabled and inspection-only, separate from the bounded-check approval worker. Model connectivity, tested procedures and a trustworthy demo/traffic activity adapter must be verified before enrolling a demo node for changes or reboots.
+
+## Optional Google/TOTP-controlled SSH windows
+
+See [docs/google-ssh.md](docs/google-ssh.md) for node-specific enrollment,
+repository-based installation, explicit enablement, acceptance and console recovery.
+Ordinary agent installation preserves the current SSH policy.
 
