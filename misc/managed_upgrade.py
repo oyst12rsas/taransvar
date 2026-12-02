@@ -78,8 +78,42 @@ def note_failure(result):
     result['last_failure'] = {'at': time.time(), 'failed': result['failed'][:5]}
 
 
-def scheduler_notice(status, reason):
-    record({'scheduler':{'status':status,'reason':reason,'checked_at':time.time()}},scheduler_only=True)
+def scheduler_notice(status, reason, **extra):
+    record({'scheduler':{'status':status,'reason':reason,'checked_at':time.time(),**extra}},scheduler_only=True)
+
+
+BUSY_RETRY_SECONDS = 3600
+LOCK_WAIT_SECONDS = 120
+
+
+class Busy(Exception): pass
+
+
+def busy_notice(reason):
+    # Busy is never a failure: it does not hold other machines, and is retried in an hour.
+    scheduler_notice('waiting', reason, retry_at=time.time()+BUSY_RETRY_SECONDS)
+    print('Daily upgrade busy, retrying in one hour: '+reason)
+
+
+def wait_for_lock(lock):
+    deadline = time.monotonic()+LOCK_WAIT_SECONDS
+    while True:
+        try: return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= deadline: raise Busy('Another upgrade task is running') from None
+            time.sleep(1)
+
+
+def retry_when_due():
+    """Called by the minute health check: start the daily service once when a busy retry is due."""
+    try: scheduler = json.loads(STATE.read_text()).get('managed_upgrade', {}).get('scheduler', {})
+    except (OSError, ValueError): return False
+    due = scheduler.get('retry_at')
+    if scheduler.get('status') != 'waiting' or type(due) not in (int, float) or time.time() < due: return False
+    # Claim it first, so a run which ends without a new notice is not started every minute.
+    scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300])
+    subprocess.run(['systemctl', 'start', '--no-block', 'tarasec-managed-upgrade.service'], check=False)
+    return True
 
 
 def git(policy, *args, **kwargs):
@@ -311,7 +345,7 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
     # Existing upgrade and daily workers share the same mutation lock.
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'upgrade.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        wait_for_lock(lock)
         state = u.load_state()
         state['managed_upgrade'] = result
         record(result)
@@ -477,8 +511,7 @@ def daily(policy):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         return 0
     if not daily_step('Local activity evidence',quiet,policy):
-        scheduler_notice('waiting','Waiting for quiet activity and inactive sessions')
-        print('Daily upgrade waiting for quiet activity and inactive sessions.')
+        busy_notice('Waiting for quiet activity and inactive sessions')
         return 0
     if collab_frozen(policy):
         scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
@@ -489,9 +522,12 @@ def daily(policy):
         daily_step('Release archive',export_release,policy, target, repo)
         # Recheck pause/generation and activity after download/export, immediately before dispatch.
         latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
-        if (latest.get('allowed') is not True or latest.get('target_revision')!=target or latest.get('generation')!=generation or latest.get('cohort')!=decision.get('cohort') or not daily_step('Local activity recheck',quiet,policy)
+        if (latest.get('allowed') is not True or latest.get('target_revision')!=target or latest.get('generation')!=generation or latest.get('cohort')!=decision.get('cohort')
                 or collab_frozen(policy)):
-            scheduler_notice('waiting','Rollout, activity or freeze changed before dispatch')
+            scheduler_notice('waiting','Rollout or freeze changed before dispatch')
+            return 0
+        if not daily_step('Local activity recheck',quiet,policy):
+            busy_notice('Activity started before dispatch')
             return 0
         # Execute only a controller from a revision which has passed this unit's central gate.
         try:
@@ -624,10 +660,17 @@ def main(argv=None):
     if os.geteuid()!=0: raise ValueError('Run as root')
     policy=private_json(POLICY)
     if policy.get('enabled') is not True: return 0
-    if args.command=='check': return check_health(policy)
+    if args.command=='check':
+        answer=check_health(policy)
+        retry_when_due()
+        return answer
     if args.command=='apply':
         if not args.revision or not SHA.fullmatch(args.revision): raise ValueError('Invalid pinned revision')
-        answer=converge(policy,args.revision,args.generation,Path(__file__).resolve().parent.parent,args.cohort)
+        try: answer=converge(policy,args.revision,args.generation,Path(__file__).resolve().parent.parent,args.cohort)
+        except Busy as error:
+            # Exit 0: an older controller records any other exit as a failed release.
+            busy_notice(str(error))
+            return 0
         print(json.dumps(answer)); return 1 if answer['status']=='failed' else 0
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'daily.lock').open('w') as lock:

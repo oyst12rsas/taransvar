@@ -146,6 +146,45 @@ class ManagedTests(unittest.TestCase):
         with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'healthy',return_value=True),patch.object(m,'record') as record:
             self.assertEqual(m.check_health(self.policy),0);record.assert_not_called()
 
+    def test_busy_activity_schedules_hourly_retry_without_a_failure(self):
+        import contextlib
+        for answers in ([False],[True,False]):
+            with self.subTest(answers),contextlib.ExitStack() as stack:
+                for p in self.daily_ready(): stack.enter_context(p)
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+                stack.enter_context(patch.object(m,'quiet',side_effect=answers))
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run'))
+                record=stack.enter_context(patch.object(m,'record'))
+                self.assertEqual(m.daily(self.policy),0)
+                execute.assert_not_called();record.assert_called_once()
+                notice=record.call_args[0][0]['scheduler']
+                self.assertEqual(notice['status'],'waiting')
+                self.assertAlmostEqual(notice['retry_at'],m.time.time()+3600,delta=5)
+
+    def test_taken_lock_is_busy_not_a_failed_release(self):
+        import fcntl
+        with (self.root/'l').open('w') as held,(self.root/'l').open('w') as lock:
+            fcntl.flock(held,fcntl.LOCK_EX)
+            with patch.object(m,'LOCK_WAIT_SECONDS',0),self.assertRaises(m.Busy): m.wait_for_lock(lock)
+            def release(_): fcntl.flock(held,fcntl.LOCK_UN)
+            with patch.object(m.time,'sleep',side_effect=release) as slept: m.wait_for_lock(lock)
+            slept.assert_called_once()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'private_json',return_value={'enabled':True}),patch.object(m,'converge',side_effect=m.Busy('x')),patch.object(m,'record') as record:
+            self.assertEqual(m.main(['apply','--revision','a'*40]),0)
+            self.assertTrue(record.call_args[1]['scheduler_only']);self.assertIn('retry_at',record.call_args[0][0]['scheduler'])
+
+    def test_busy_retry_starts_once_when_due(self):
+        state=self.root/'state.json'
+        def write(due): state.write_text(json.dumps({'managed_upgrade':{'status':'verified','scheduler':{'status':'waiting','reason':'busy','retry_at':due}}}))
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start:
+            write(m.time.time()+60);self.assertFalse(m.retry_when_due());start.assert_not_called()
+            write(m.time.time()-1);self.assertTrue(m.retry_when_due())
+            self.assertFalse(m.retry_when_due());start.assert_called_once()
+            self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'verified')
+            write('soon');self.assertFalse(m.retry_when_due())
+
     def test_failed_candidate_is_retried_by_test_units_only(self):
         import contextlib
         for cohort,expected in (('canary',1),('fleet',0)):
