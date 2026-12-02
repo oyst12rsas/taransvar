@@ -3,6 +3,15 @@ import time
 from operations_issues import report as issue_report
 
 LABELS = {
+    'firewall_service_failed': 'Gateway firewall service failed; boot restores older saved rules. Run sudo tarasec upgrade for guided repair.',
+    'firewall_service_not_installed': 'Gateway firewall service is not installed; rules are not reapplied at boot.',
+    'firewall_service_state_unknown': 'Gateway firewall service state could not be read.',
+    'firewall_service_runs_unmanaged_script': 'Gateway firewall service runs a hand-copied script instead of the repository firewall.sh; upgrades never update it.',
+    'firewall_ssh_guard_conflicts_with_config': 'Hand-written SSH source guard asserts values that no longer match /etc/tarasecfw.conf; it makes the firewall start fail.',
+    'firewall_ssh_rule_ignores_allowed_sources': 'Live firewall accepts administrator SSH from any source although SSH_ALLOWED_SOURCES is set.',
+    'firewall_ipv6_input_policy_accept': 'IPv6 input policy is ACCEPT on this gateway.',
+    'firewall_saved_rules_older_than_config': 'Saved firewall rules predate /etc/tarasecfw.conf; boot restores rules that do not reflect the current configuration.',
+    'firewall_saved_rules_missing': 'No saved firewall rules; a reboot starts without the TaraSec firewall.',
     'minute_reporter_missing_security_status_field': 'Minute reporter lacks security-agent status.',
     'minute_reporter_missing_operations_status_field': 'Minute reporter lacks operations-agent status.',
     'security_worker_missing': 'Security/approval worker is not installed.',

@@ -104,3 +104,87 @@ class DeploymentTests(unittest.TestCase):
             (root/'etc/crontab').write_text('*/1 * * * * root '+command)
             result=self.inspect(root,'* * * * * '+command)
             self.assertEqual(len(result['reporters']),1)
+
+
+class FirewallDriftTests(unittest.TestCase):
+    """Gateway firewalls are never updated by upgrade; drift must be reported."""
+    BROKEN_V4 = '-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 4563 -j ACCEPT\n-A INPUT -j DROP\n'
+    GOOD_V4 = ('-P INPUT DROP\n-A INPUT -s 100.68.10.7/32 -p tcp -m tcp --dport 4563 -j ACCEPT\n'
+               '-A INPUT -p tcp -m tcp --dport 4563 -j REJECT --reject-with tcp-reset\n')
+
+    def check(self, root, unit, v4, v6):
+        from operations_deployment import firewall_findings
+        def run(argv, timeout):
+            output = {'systemctl': unit, 'iptables': v4, 'ip6tables': v6}[Path(argv[0]).name]
+            return {'exit_code': 0, 'output': output}
+        return firewall_findings(run, Path(root))
+
+    def gateway(self, root, config, rules_age=-10):
+        etc = Path(root) / 'etc'
+        (etc / 'iptables').mkdir(parents=True)
+        (etc / 'tarasecfw.conf').write_text(config)
+        rules = etc / 'iptables/rules.v4'
+        rules.write_text('*filter\n')
+        stamp = (etc / 'tarasecfw.conf').stat().st_mtime + rules_age
+        import os
+        os.utime(rules, (stamp, stamp))
+
+    def test_drifted_hand_made_gateway_reports_every_problem(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.gateway(directory, 'IS_GATEWAY=1\nSSH_PORT="4563"\nSSH_ALLOWED_SOURCES="100.68.10.7,10.100.0.150/32"\n')
+            guard = Path(directory) / 'usr/local/sbin/tarasec-ssh-source-guard.sh'
+            guard.parent.mkdir(parents=True)
+            guard.write_text('test "${SSH_PORT:-}" = 5822\ntest "${SSH_ALLOWED_SOURCES:-}" = 100.68.10.7\n')
+            unit = ('LoadState=loaded\nActiveState=failed\nExecStart={ path=/usr/local/sbin/tarasec-firewall.sh ; '
+                    'argv[]=/usr/local/sbin/tarasec-firewall.sh ; ignore_errors=no }\n')
+            findings = self.check(directory, unit, self.BROKEN_V4, '-P INPUT ACCEPT\n')
+            self.assertEqual(findings, ['firewall_service_failed', 'firewall_service_runs_unmanaged_script',
+                'firewall_ssh_guard_conflicts_with_config', 'firewall_ssh_rule_ignores_allowed_sources',
+                'firewall_ipv6_input_policy_accept', 'firewall_saved_rules_older_than_config'])
+            self.assertNotIn('100.68', json.dumps(findings))
+
+    def test_repository_managed_gateway_is_clean(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.gateway(directory, 'IS_GATEWAY=1\nSSH_PORT=4563\nSSH_ALLOWED_SOURCES="100.68.10.7"\n', rules_age=10)
+            unit = ('LoadState=loaded\nActiveState=active\nExecStart={ path=/bin/bash ; '
+                    'argv[]=/bin/bash /opt/tarasec/src/misc/firewall.sh ; ignore_errors=no }\n')
+            self.assertEqual(self.check(directory, unit, self.GOOD_V4, '-P INPUT DROP\n'), [])
+
+    def test_missing_service_and_saved_rules_are_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            etc = Path(directory) / 'etc'
+            etc.mkdir()
+            (etc / 'tarasecfw.conf').write_text('IS_GATEWAY=1\n')
+            findings = self.check(directory, 'LoadState=not-found\n', self.GOOD_V4, '-P INPUT DROP\n')
+            self.assertEqual(findings, ['firewall_service_not_installed', 'firewall_saved_rules_missing'])
+
+    def test_non_gateways_and_nodes_without_config_are_not_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(self.check(directory, '', self.BROKEN_V4, '-P INPUT ACCEPT\n'), [])
+            (Path(directory) / 'etc').mkdir()
+            (Path(directory) / 'etc/tarasecfw.conf').write_text('IS_GATEWAY=0\n')
+            self.assertEqual(self.check(directory, '', self.BROKEN_V4, '-P INPUT ACCEPT\n'), [])
+
+    def test_config_is_parsed_not_executed(self):
+        from operations_deployment import read_firewall_config
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'c.conf'
+            marker = Path(directory) / 'executed'
+            path.write_text('# comment\nIS_GATEWAY=1 # trailing\nSSH_PORT="4563"\nNAME=\'x y\'\n$(touch ' + str(marker) + ')\n')
+            self.assertEqual(read_firewall_config(path), {'IS_GATEWAY': '1', 'SSH_PORT': '4563', 'NAME': 'x y'})
+            self.assertFalse(marker.exists())
+
+    def test_inventory_includes_firewall_findings_with_labels(self):
+        from operations_reporting import LABELS
+        import operations_deployment
+        for finding in ('firewall_service_failed', 'firewall_service_not_installed', 'firewall_service_state_unknown',
+                        'firewall_service_runs_unmanaged_script', 'firewall_ssh_guard_conflicts_with_config',
+                        'firewall_ssh_rule_ignores_allowed_sources', 'firewall_ipv6_input_policy_accept',
+                        'firewall_saved_rules_older_than_config', 'firewall_saved_rules_missing'):
+            self.assertIn(finding, LABELS)
+            self.assertIn(finding, Path(operations_deployment.__file__).read_text())
+        self.assertIn('findings += firewall_findings(run, root)', Path(operations_deployment.__file__).read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()
