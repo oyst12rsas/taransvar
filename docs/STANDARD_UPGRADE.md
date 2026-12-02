@@ -441,7 +441,9 @@ mode. Other nodes use the same one-time enrollment command. Unassigned units reu
 changes require `--enable-daily --assign-roles --roles ...`.
 
 The daily window is **03:00–03:10 Europe/Oslo**, including daylight-saving changes.
-Units which were off catch up through the persistent timer. Busy units defer,
+Units which were off catch up through the persistent timer. A busy unit (demo,
+traffic, active session, or another upgrade task running) tries again after one
+hour until it is no longer busy. Busy is not a failure and does not hold other units. Busy units defer,
 rather than disrupting demos, forwarded traffic or recently active sessions.
 A small root health checker runs every minute, independent of the model, and
 checks eligible services, schema and local Gatekeeper HTTP response. These bounded
