@@ -77,7 +77,10 @@ bool getTrafficReport(char *lpSendBuf, int bufSize)
         //ØT 260305 - Here's where sending...
         char cThisNode[150];
 
-        snprintf(cThisNode, sizeof(cThisNode), "%08X-%X-%08X-%X-%X-%X^", swappedEndian(pRec->sIp), pRec->sPort, swappedEndian(pRec->dIp), pRec->dPort, pRec->nCount, pRec->nTag);
+        snprintf(cThisNode, sizeof(cThisNode), "%08X-%X-%08X-%X-%X-%X-%llX^",
+                 swappedEndian(pRec->sIp), pRec->sPort, swappedEndian(pRec->dIp),
+                 pRec->dPort, pRec->nCount, pRec->nTag,
+                 (unsigned long long)pRec->nObservedBytes);
 
         int nMaxWrite = N_SENDBUF_SIZE - strlen(lpSendBuf);
 
