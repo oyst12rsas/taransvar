@@ -22,7 +22,8 @@ if [[ "${1:-}" == install ]]; then
     self=${BASH_SOURCE[0]}
     [[ ! -e $units/tarasec-gateway.service ]] || later 'a gateway firewall service already exists.'
     [[ -t 0 || -n ${TARASEC_TEST_TTY:-} ]] || later 'this needs someone to test a new SSH login.'
-    if [[ ! -e $conf ]]; then
+    # Early owner enrollment may have written only the public nickname.
+    if [[ ! -e $conf ]] || ! grep -Evq '^[[:space:]]*(#|$|AGENT_PUBLIC_NICKNAME[[:space:]]*=)' "$conf"; then
         read -r -p 'Is this computer a TaraSec gateway (router for other devices)? [y/N]: ' answer || answer=
         [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || exit 0
         ports=$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}')
@@ -34,9 +35,9 @@ if [[ "${1:-}" == install ]]; then
             [[ $name =~ ^[a-zA-Z0-9_.-]+$ ]] && ip link show "$name" >/dev/null 2>&1 || later "network interface '$name' not found; no conf file written."
         done
         [[ $lan != "$wan" ]] || later 'LAN and TaraSec interfaces must differ; no conf file written.'
-        printf 'IS_GATEWAY=1\nSSH_PORT="%s"\nLAN_INTERFACE="%s"\nWAN_INTERFACE="%s"\n' "$ports" "$lan" "$wan" > "$conf"
+        printf '\nIS_GATEWAY=1\nSSH_PORT="%s"\nLAN_INTERFACE="%s"\nWAN_INTERFACE="%s"\n' "$ports" "$lan" "$wan" >> "$conf"
         chmod 0644 "$conf"
-        echo "Created $conf"
+        echo "Wrote gateway settings to $conf"
     fi
     # shellcheck disable=SC1090
     [[ $(source "$conf"; echo "${IS_GATEWAY:-}") == 1 ]] || exit 0

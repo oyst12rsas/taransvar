@@ -139,7 +139,14 @@ class GatewayFirewallTests(unittest.TestCase):
         result = self.install('y\nlan0\nwt0\nyes\n')
         self.assertTrue(self.unit().exists(), result.stderr)
         self.assertEqual((self.root / 'conf').read_text(),
-                         'IS_GATEWAY=1\nSSH_PORT="4563"\nLAN_INTERFACE="lan0"\nWAN_INTERFACE="wt0"\n')
+                         '\nIS_GATEWAY=1\nSSH_PORT="4563"\nLAN_INTERFACE="lan0"\nWAN_INTERFACE="wt0"\n')
+
+    def test_install_keeps_early_nickname(self):
+        (self.root / 'conf').write_text('AGENT_PUBLIC_NICKNAME="Silver Meadow"')
+        result = self.install('y\nlan0\nwt0\nyes\n')
+        self.assertTrue(self.unit().exists(), result.stderr)
+        text = (self.root / 'conf').read_text()
+        self.assertIn('"Silver Meadow"\nIS_GATEWAY=1\n', text)
 
     def test_install_rejects_bad_interface_without_writing_conf(self):
         (self.root / 'conf').unlink()
