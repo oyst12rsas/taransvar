@@ -9,7 +9,7 @@ class EnrollmentBaseline(unittest.TestCase):
     def run_baseline(self, initial):
         source = (Path(__file__).resolve().parents[1] / 'hotspot/distro/install.sh').read_text()
         block = source.split('# The firewall and app demo-discovery endpoint', 1)[1].split('\n', 1)[1]
-        block = block.split('bash "$REPO_ROOT/misc/install_agent_approvals.sh" --sync', 1)[0]
+        block = block.split('if [[ -f /etc/tarasec/agent-enrollment.json ]]', 1)[0]
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'policy.conf'
             if initial is not None:
