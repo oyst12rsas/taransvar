@@ -163,6 +163,21 @@ class ManagedTests(unittest.TestCase):
                 self.assertEqual(notice['status'],'waiting')
                 self.assertAlmostEqual(notice['retry_at'],m.time.time()+3600,delta=5)
 
+    def test_manual_upgrade_dispatches_without_activity_checks(self):
+        import contextlib
+        with contextlib.ExitStack() as stack:
+            for context in self.daily_ready():
+                stack.enter_context(context)
+            stack.enter_context(patch.object(m, 'refresh_rollout_local_addresses'))
+            quiet = stack.enter_context(patch.object(m, 'quiet', return_value=False))
+            stack.enter_context(patch.object(m, 'collab_freeze', return_value=False))
+            stack.enter_context(patch.object(m, 'export_release'))
+            execute = stack.enter_context(patch.object(m, 'run', return_value=Mock(stdout='', stderr='')))
+            self.assertEqual(m.daily(self.policy, manual=True), 0)
+            quiet.assert_not_called()
+            execute.assert_called_once()
+            self.assertEqual(m.gate.call_count, 2)
+
     def test_taken_lock_is_busy_not_a_failed_release(self):
         import fcntl
         with (self.root/'l').open('w') as held,(self.root/'l').open('w') as lock:
@@ -204,7 +219,7 @@ class ManagedTests(unittest.TestCase):
         state=dict(roles=['node'],features={},history=[])
         with patch.object(u.os,'geteuid',return_value=0),patch.object(m,'POLICY',policy),patch.object(u,'load_state',return_value=state),patch.object(u,'read_mode',return_value='demo'),patch.object(u,'existing_google_setup',return_value=True),patch.object(u,'detect_roles',side_effect=AssertionError('Assigned roles are immutable')),patch('builtins.input',side_effect=AssertionError('No recurring questions')),patch.object(u.subprocess,'run',return_value=Mock(returncode=0)) as execute:
             self.assertEqual(u.main(['upgrade']),0)
-            execute.assert_called_once_with(['python3','/usr/local/lib/tarasec-upgrade/managed_upgrade.py','daily'])
+            execute.assert_called_once_with(['python3', str(u.REPO / 'misc/managed_upgrade.py'), 'manual'])
             with self.assertRaises(SystemExit):u.main(['upgrade','--roles','gateway'])
     def test_daily_enrollment_reuses_the_existing_role_assignment(self):
         import standard_upgrade as u
@@ -224,7 +239,10 @@ class ManagedTests(unittest.TestCase):
             with patch.object(m,'POLICY',self.root/'not-enrolled'),patch.object(m,'enroll') as enroll,patch.object(u,'load_state',return_value=state),patch.object(u,'read_mode',return_value='production'),patch.object(u.os,'geteuid',return_value=0),patch.object(u,'existing_google_setup',return_value=True),patch.object(u,'detect_roles',return_value=['database','node']),patch.object(u.sys.stdin,'isatty',return_value=False),patch('builtins.input',side_effect=AssertionError('No upgrade prompts')),patch.object(u.subprocess,'run',return_value=Mock(returncode=0)) as execute:
                 self.assertEqual(u.main(['upgrade',*flags]),0)
                 self.assertEqual(enroll.call_args.args[1],['database','node'])
-                execute.assert_called_once_with(['python3','/usr/local/lib/tarasec-upgrade/managed_upgrade.py','daily'])
+                if flags:
+                    execute.assert_called_once_with(['python3', '/usr/local/lib/tarasec-upgrade/managed_upgrade.py', 'daily'])
+                else:
+                    execute.assert_called_once_with(['python3', str(u.REPO / 'misc/managed_upgrade.py'), 'manual'])
 
     def test_default_first_run_without_sudo_does_not_enroll_or_execute(self):
         import standard_upgrade as u

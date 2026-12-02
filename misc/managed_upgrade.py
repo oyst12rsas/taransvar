@@ -484,7 +484,7 @@ def daily_step(stage, action, *args, **kwargs):
         raise DailyBlocked(stage, error) from None
 
 
-def daily(policy):
+def daily(policy, *, manual=False):
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
         daily_step('Central local identity refresh',refresh_rollout_local_addresses)
     before = json.loads(STATE.read_text()).get('managed_upgrade', {}) if STATE.exists() else {}
@@ -510,7 +510,7 @@ def daily(policy):
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         return 0
-    if not daily_step('Local activity evidence',quiet,policy):
+    if not manual and not daily_step('Local activity evidence',quiet,policy):
         busy_notice('Waiting for quiet activity and inactive sessions')
         return 0
     if collab_frozen(policy):
@@ -526,7 +526,7 @@ def daily(policy):
                 or collab_frozen(policy)):
             scheduler_notice('waiting','Rollout or freeze changed before dispatch')
             return 0
-        if not daily_step('Local activity recheck',quiet,policy):
+        if not manual and not daily_step('Local activity recheck',quiet,policy):
             busy_notice('Activity started before dispatch')
             return 0
         # Execute only a controller from a revision which has passed this unit's central gate.
@@ -653,7 +653,7 @@ def enroll_locked(source, roles, admin_user, reassign=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('daily','apply','check'))
+    parser.add_argument('command', choices=('daily','manual','apply','check'))
     parser.add_argument('--revision'); parser.add_argument('--generation', type=int, default=0)
     parser.add_argument('--cohort',choices=('canary','fleet'),default='fleet')
     args=parser.parse_args(argv)
@@ -675,7 +675,7 @@ def main(argv=None):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'daily.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try: return daily(policy)
+        try: return daily(policy, manual=args.command == 'manual')
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'
