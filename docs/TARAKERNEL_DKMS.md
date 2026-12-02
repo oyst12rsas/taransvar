@@ -44,6 +44,10 @@ sudo bash misc/install_db_migrations.sh
 systemctl status tarasec-db-migrate.service --no-pager
 ```
 
+The service runs a root-owned copy in `/usr/local/lib/tarasec-db-migrate`, not
+the checkout, so switching branches cannot change the live database. Standard
+upgrades refresh that copy. After a manual `git pull`, rerun the installer.
+
 The existing read-only version check still runs when `taralink.service`
 starts. Run `sudo perl misc/check_db_version.pl` manually to inspect a
 mismatch. Inspect migration failures with

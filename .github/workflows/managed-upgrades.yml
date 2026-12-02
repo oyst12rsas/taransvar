@@ -12,6 +12,9 @@ on:
       - 'html/script/upgradeNotices.php'
       - 'html/script/operationsActivity.php'
       - 'html/gatekeeper/func/upgradeRollout.php'
+      - 'misc/install_db_migrations.sh'
+      - 'misc/tarasec-demo4-hotspot.service'
+      - 'tests/installed_units_test.py'
       - 'tests/managed_upgrade_test.py'
       - 'tests/upgrade_rollout_test.php'
       - '.github/workflows/managed-upgrades.yml'
@@ -22,6 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 tests/managed_upgrade_test.py
       - run: python3 tests/standard_upgrade_test.py
+      - run: sudo python3 tests/installed_units_test.py
       - run: python3 -m unittest discover -s tests -p 'operations*_test.py'
       - run: php -n tests/upgrade_rollout_test.php
       - run: php -n tests/upgrade_notices_test.php
