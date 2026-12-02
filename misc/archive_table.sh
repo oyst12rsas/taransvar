@@ -18,7 +18,7 @@ case ${1:-} in
     *) echo 'Usage: archive_table.sh traffic|statuslog' >&2; exit 2 ;;
 esac
 DB_NAME=${DB_NAME:-taransvar}
-RETENTION_DAYS=${RETENTION_DAYS:-30}
+[[ $TABLE == traffic ]] && RETENTION_DAYS=${RETENTION_DAYS:-30} || RETENTION_DAYS=${RETENTION_DAYS:-7}
 BATCH_ROWS=${BATCH_ROWS:-5000}
 ARCHIVE_USER=${ARCHIVE_USER:-archive-upload}
 ARCHIVE_PORT=${ARCHIVE_PORT:-22}

@@ -28,6 +28,9 @@ class InstallPolicy(unittest.TestCase):
             subprocess.run(['python3', str(script), 'traffic', 'install'], check=True)
             self.assertIn('ENABLED=0', config.read_text())
             self.assertIn('ARCHIVE_HOST=\n', config.read_text())
+            self.assertIn('RETENTION_DAYS=30', config.read_text())
+            subprocess.run(['python3', str(script), 'statuslog', 'install'], check=True)
+            self.assertIn('RETENTION_DAYS=7', (p / 'config-statuslog-archive.conf').read_text())
             # Preserve the already-verified deployment without resetting policy.
             config.write_text('RETENTION_DAYS=45\nBATCH_ROWS=100\nMAX_BATCHES=2\n')
             old.write_text('sftp archive-upload@192.168.122.133')
