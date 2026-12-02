@@ -64,7 +64,7 @@ run_retention($dbh,$cfg,$state,1,sub{}) for 1..12;
 is_deeply($dbh->selectcol_arrayref('SELECT trafficId FROM traffic ORDER BY trafficId'),[2,3,4], 'wraparound preserves active and referenced flows');
 is_deeply($dbh->selectcol_arrayref('SELECT syslogThreatId FROM syslogThreat ORDER BY syslogThreatId'),[2..8], 'pending, active and demo evidence preserved');
 is_deeply($dbh->selectcol_arrayref('SELECT syslogId FROM syslog ORDER BY syslogId'),[1..8], 'raw pending and observation evidence preserved');
-is_deeply($dbh->selectcol_arrayref('SELECT dhcpEventId FROM dhcpEvent'),[2], 'unhandled DHCP preserved');
+is_deeply($dbh->selectcol_arrayref('SELECT dhcpEventId FROM dhcpEvent ORDER BY dhcpEventId'),[1,2], 'DHCP assignments never deleted');
 is($dbh->selectrow_array('SELECT COUNT(*) FROM partnerRouterStatusLog'),1,'composite key scanning deletes old status history');
 is($dbh->selectrow_array('SELECT COUNT(*) FROM managerRequest'),1,'identity tables untouched');
 is($dbh->selectrow_array('SELECT COUNT(*) FROM customEvidence'),1,'foreign-key cascade not triggered');

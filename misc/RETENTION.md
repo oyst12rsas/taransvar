@@ -25,7 +25,7 @@ Default policy:
 | traffic | 7 days (`TRAFFIC_DAYS`) | Both created and lastSeen must be old |
 | syslogThreat | 90 days | Handled; no SSH demo or evidence references |
 | syslog | 30 days | No remaining threat or local observation evidence reference |
-| dhcpEvent | 30 days | Handled |
+| dhcpEvent | Not deleted | An ISP may have to keep address assignments |
 | partnerRouterStatusLog | 7 days (`STATUS_LOG_DAYS`) | Timestamp must be old |
 | dmesg, aiResponse, loginAttempt | 30 days | Timestamp must be old |
 

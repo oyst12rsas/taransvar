@@ -47,6 +47,7 @@ sub qi {
     return "`$name`";
 }
 
+# DHCP assignments are never deleted here: an ISP may have a legal duty to keep them.
 # Only append-only telemetry is eligible. No identity, permissions, accounting,
 # infection, incident, assistance or delivery-queue tables are removed.
 sub retention_plan {
@@ -55,7 +56,6 @@ sub retention_plan {
         [traffic => 'trafficId', 'created'],
         [syslogThreat => 'syslogThreatId', 'created', 'handled'],
         [syslog => 'syslogId', 'created'],
-        [dhcpEvent => 'dhcpEventId', 'seenAt', 'handled'],
         [dmesg => 'dmesgId', 'created'],
         [partnerRouterStatusLog => 'ip', 'created'],
         [aiResponse => 'aiResponseId', 'created'],

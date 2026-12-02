@@ -20,8 +20,10 @@ therefore removes old records every 15 minutes.
 | Status reports from other routers | 7 days | |
 | System log (`syslog`) | 30 days | linked to a threat or other evidence |
 | Threat records | 90 days | not handled yet, or used in a demo or as evidence |
-| DHCP events | 30 days | not handled yet |
 | Kernel messages, AI answers, login attempts | 30 days | |
+
+**DHCP assignments are never deleted by this cleanup.** They show which device was
+given which address. See "If you run an internet service" below.
 
 Records that other database tables formally depend on are also kept. Accounts,
 permissions, infections, hack reports, help requests and payment records are not
@@ -75,6 +77,21 @@ sudo systemctl disable --now tarasec-retention.timer
 ```
 
 Upgrades leave it off. Watch your disk space, because the database will grow.
+
+### If you run an internet service
+
+The default limits are not legal advice and may not suit an internet provider.
+Some countries require providers to keep certain records for a set time, and
+privacy law can also require you to delete records when that time is over.
+Before you use TaraSec as a provider:
+
+- Ask your telecom regulator or a lawyer what you must keep, and for how long.
+- If you must keep any records on this machine, set `ENABLED=0` until you have a
+  solution for them.
+- Do not count on DHCP records alone. They usually show private addresses. When
+  customers share a public address, you may also need port and time records.
+
+TaraSec does not yet send DHCP assignments to a log server by itself.
 
 ### The disk is still full after cleanup
 
