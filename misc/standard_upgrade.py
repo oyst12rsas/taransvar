@@ -1355,7 +1355,7 @@ def main(argv=None):
     parser.add_argument('--enable-daily', action='store_true', help='Configure daily maintenance without running an immediate upgrade')
     parser.add_argument('--interactive', action='store_true', help='Explicit legacy setup workflow for an unenrolled installation')
     parser.add_argument('--assign-roles', action='store_true', help='Explicitly reassign the roles of an enrolled unit')
-    parser.add_argument('--automatic', action='store_true', help='Run staged unattended maintenance (also the default for current releases)')
+    parser.add_argument('--automatic', action='store_true', help='Run staged maintenance with scheduled activity checks')
     parser.add_argument('--no-pull', action='store_true', help='Use the current checkout without fetching updates')
     parser.add_argument('--mode', choices=('demo', 'production'))
     parser.add_argument('--roles', help='Comma-separated local roles: database,gateway,node')
@@ -1418,6 +1418,10 @@ def main(argv=None):
         enroll(REPO, roles, admin_user, reassign=args.assign_roles)
         return 0
     staged_default = isinstance(release_info(REPO).get('managed_tasks'), dict)
+    if args.automatic:
+        managed_command = ['python3', '/usr/local/lib/tarasec-upgrade/managed_upgrade.py', 'daily']
+    else:
+        managed_command = ['python3', str(REPO / 'misc/managed_upgrade.py'), 'manual']
     if not args.configure_activity and not args.interactive and staged_default and not managed_policy.exists():
         if os.geteuid() != 0: parser.error('Run automatic maintenance with sudo')
         if args.mode or args.review_declined:
@@ -1426,7 +1430,7 @@ def main(argv=None):
         admin_user = os.environ.get('SUDO_USER') or getpass.getuser()
         print('Automatic maintenance scope: ' + ', '.join(roles))
         enroll(REPO, roles, admin_user)
-        return subprocess.run(['python3','/usr/local/lib/tarasec-upgrade/managed_upgrade.py','daily']).returncode
+        return subprocess.run(managed_command).returncode
     if managed_policy.exists() and not args.configure_activity:
         if args.interactive:
             parser.error('This unit uses staged maintenance; configure prerequisites through their explicit setup commands')
@@ -1435,7 +1439,7 @@ def main(argv=None):
             parser.error('Roles are fixed; use --enable-daily --assign-roles for an intentional reassignment')
         if args.mode or args.review_declined:
             parser.error('Daily policy is assigned separately; use --enable-daily to update it')
-        return subprocess.run(['python3','/usr/local/lib/tarasec-upgrade/managed_upgrade.py','daily']).returncode
+        return subprocess.run(managed_command).returncode
     if args.configure_activity:
         if args.automatic: parser.error('--configure-activity requires interactive owner configuration')
         if os.geteuid() != 0 or not sys.stdin.isatty(): parser.error('Run with sudo in an interactive terminal')

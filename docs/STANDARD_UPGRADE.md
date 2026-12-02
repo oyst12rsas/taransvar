@@ -14,8 +14,10 @@ without role, mode or per-component prompts. Merely having tarasecfw.conf does
 not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
-Paused rollouts, test cohorts, the 24-hour promotion gate, active traffic/sessions,
-failed candidates and missing local credentials remain respected. A held check
+A manual invocation skips the quiet-activity and idle-session checks. Scheduled
+runs and invocations with `--automatic` require quiet activity and inactive
+sessions. Both paths respect paused rollouts, test cohorts, the 24-hour
+promotion gate, failed candidates and missing local credentials. A held check
 reports its reason instead of asking for a terminal decision. Initial secrets,
 manager/key enrollment and experimental kernel testing remain explicit setup.
 
