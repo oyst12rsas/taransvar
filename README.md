@@ -34,6 +34,11 @@ See **[AI_INSTALL_GUIDE.md](AI_INSTALL_GUIDE.md#netbird-and-tarasec-service-conn
 
 You can also learn more at **https://tarasec.org**.
 
+## User manual
+
+See the **[user manual](docs/USER_MANUAL.md)** for what TaraSec does by itself on
+your machine, including which old records it deletes and how to change that.
+
 ## Standard owner-confirmed upgrades
 
 Run `sudo ./tarasec upgrade` from a reviewed checkout on the intended server.

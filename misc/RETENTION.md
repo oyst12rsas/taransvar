@@ -1,5 +1,9 @@
 # Database and diagnostic-log retention
 
+Owners should start with the [user manual](../docs/USER_MANUAL.md). Install and
+upgrade run `install_retention.sh --automatic`, which skips machines without a
+local database, machines that archive, and machines where the timer was disabled.
+
 Install on each TaraSec gateway/node and the DB server, where its local
 `taransvar` database resides. Do not install on a VM host merely because it
 hosts those guests. This is independent of the packet-processing cron loop.
@@ -18,11 +22,12 @@ Default policy:
 
 | Data | Keep | Conditions |
 | --- | --- | --- |
-| traffic | 30 days | Both created and lastSeen must be old |
+| traffic | 7 days (`TRAFFIC_DAYS`) | Both created and lastSeen must be old |
 | syslogThreat | 90 days | Handled; no SSH demo or evidence references |
 | syslog | 30 days | No remaining threat or local observation evidence reference |
 | dhcpEvent | 30 days | Handled |
-| dmesg, partnerRouterStatusLog, aiResponse, loginAttempt | 30 days | Timestamp must be old |
+| partnerRouterStatusLog | 7 days (`STATUS_LOG_DAYS`) | Timestamp must be old |
+| dmesg, aiResponse, loginAttempt | 30 days | Timestamp must be old |
 
 `syslog.handled` is not a processing queue in the current code; pending processing
 is represented by `syslogThreat.handled`, and raw rows referenced by those threats
@@ -48,7 +53,8 @@ sudo journalctl -u tarasec-retention.service --no-pager -n 50
 sudo systemctl list-timers tarasec-retention.timer
 ```
 
-Edit the policy to change retention; `ENABLED=0` disables DB deletions. Disable
+A policy file that sets TELEMETRY_DAYS but not the two newer settings keeps its
+older value for traffic and status logs. Edit the policy to change retention; `ENABLED=0` disables DB deletions. Disable
 the timer to stop both database cleanup and log rotation:
 
 ```sh
