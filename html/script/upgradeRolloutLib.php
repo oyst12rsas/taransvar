@@ -97,6 +97,7 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     $candidate=$state['candidate_revision']??'';
     $detail='No candidate yet: a test unit nominates the newest revision at its next daily run (03:00–03:10 Europe/Oslo)';
     $state['units']=[];
+    $stuck=false; // A test unit installed the candidate but cannot finish its setup.
     if ($candidate!=='') {
         $required=upgradeRolloutRequiredUnits($policy,count($tests));
         foreach ($tests as $test) {
@@ -108,6 +109,7 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
             $healthAge=is_numeric($checked) ? $now-(int)$checked : -1;
             $recovered=($m['status']??'')==='verified'&&($m['health']['ok']??false)===true
                 &&$age>=0&&$age<=180&&$healthAge>=0&&$healthAge<=180;
+            if ($matches && ($m['status']??'')==='pending' && $age>=0 && $age<=180) $stuck=true;
             if ($matches) upgradeRolloutTrackFailure($state,$test,$m,$recovered,$candidate,$generation,$now);
             $state['units'][$test]=$problems;
         }
@@ -116,6 +118,8 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
         // Enough healthy units promote; a failing test unit still holds (see below).
         $ready=count($tests)-count(array_filter($state['units']));
         $healthy=$ready>=$required;
+        // Enough healthy units means the candidate is being observed: never replace it then.
+        if ($healthy) $stuck=false;
         if (!$healthy || $state['failing'] || $now-($state['last_observed_at']??0)>180) unset($state['healthy_since']);
         if ($healthy&&!$state['failing']) $state['healthy_since']??=$now;
         $state['last_observed_at']=$now;
@@ -132,7 +136,7 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     $isTest=in_array($ip,$tests,true);
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
         && ($candidate===''||($state['stable_revision']??'')===$candidate
-            || (!empty($state['failing'])&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
+            || ((!empty($state['failing'])||$stuck)&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
         // A promoted release that has since failed must not go back out to the fleet.
         if (!empty($state['failing'])&&($state['stable_revision']??'')===$candidate) unset($state['stable_revision'],$state['stable_version']);
         $state['candidate_revision']=$offered;$state['candidate_version']=$version;$state['candidate_at']=$now;
