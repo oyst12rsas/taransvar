@@ -1,0 +1,10 @@
+# DHCP log server. See docs/DHCP_LOG_SERVER.md. Existing files are kept.
+ENABLED=0
+SERVER=
+PORT=22
+USER=tarasec-dhcp
+KEY=/root/.ssh/tarasec_dhcp_ed25519
+REMOTE_DIR=/uploads
+# 1 = delete local records after a checked copy and LOCAL_DAYS days.
+DELETE_LOCAL=0
+LOCAL_DAYS=30
