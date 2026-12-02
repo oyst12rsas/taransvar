@@ -50,7 +50,8 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
-install -o root -g root -m 0644 "$source_dir/../docs/AI_OPERATIONS_MANUAL.md" /usr/local/lib/tarasec-operations/
+# Reference knowledge lives in Flowise, never on the node or in model requests.
+rm -f /usr/local/lib/tarasec-operations/AI_OPERATIONS_MANUAL.md
 if [[ ! -e /etc/tarasec/operations-agent.json ]]; then
     install -o root -g root -m 0600 "$source_dir/operations-agent.json.example" /etc/tarasec/operations-agent.json
 fi
