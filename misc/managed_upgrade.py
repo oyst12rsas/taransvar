@@ -25,6 +25,7 @@ INSTALL = Path('/usr/local/lib/tarasec-upgrade')
 CORE = ('tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
         'ssh-key', 'ssh-auth', 'ssh-window', 'honeypot')
 SHA = re.compile(r'[a-f0-9]{40}')
+HEALTH_FAILED = 'Post-deployment health failed'
 PATHS = {'database': ('misc/install.sql',), 'runtime': ('misc/',),
          'taralink': ('taralink/',), 'gatekeeper': ('html/',),
          'google': ('misc/install_agent_approvals.sh', 'misc/ssh_port_setup.py', 'misc/ssh_honeypot_route.py', 'misc/agent_approval_worker.py', 'misc/ssh_device_enrollment.py', 'misc/ssh_enrollment_source.py',
@@ -70,6 +71,11 @@ def record(result, scheduler_only=False):
         data = json.loads(software.read_text()) if software.exists() else {}
         data['managed_upgrade'] = result
         atomic(software, data, 0o644)
+
+
+def note_failure(result):
+    # Survives recovery, so central sees a failure that cleared between two reports.
+    result['last_failure'] = {'at': time.time(), 'failed': result['failed'][:5]}
 
 
 def scheduler_notice(status, reason):
@@ -299,6 +305,8 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
     selected, excluded = feature_plan(policy, release, cohort)
     result = dict(status='running', revision=revision, generation=generation, checked_at=time.time(),
                   withheld_tasks=[], pending=[], failed=[], cohort=cohort)
+    if (previous_result.get('revision'), previous_result.get('generation')) == (revision, generation) and previous_result.get('last_failure'):
+        result['last_failure'] = previous_result['last_failure']
     backup = STATE.parent/'backups'/('daily-'+str(int(time.time())))
     # Existing upgrade and daily workers share the same mutation lock.
     STATE.parent.mkdir(parents=True, exist_ok=True)
@@ -352,6 +360,7 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
             result['health']={'ok':True,'checked_at':time.time()}
             prior = previous_result
             result['verified_at'] = prior.get('verified_at', time.time()) if prior.get('revision') == revision else time.time()
+        if result['failed']: note_failure(result)
         record(result)
         if result['status']=='verified' and 'runtime' in selected and INSTALL.exists():
             for source in (repo/'misc').glob('*.py'):
@@ -372,7 +381,11 @@ def check_health(policy):
         except BlockingIOError: return 0
         state=json.loads(STATE.read_text()) if STATE.exists() else {}
         result=state.get('managed_upgrade',{})
-        if result.get('status')!='verified': return 0
+        # A health failure keeps being rechecked and may recover. A failed installation may not:
+        # only a new upgrade run can show that the release was installed.
+        failures=result.get('failed') or []
+        rechecking=result.get('status')=='failed' and bool(failures) and all(f.get('reason')==HEALTH_FAILED for f in failures)
+        if result.get('status')!='verified' and not rechecking: return 0
         try:
             target=private_json(INSTALL/'health-target.json')
             if (target.get('revision'),target.get('generation'))!=(result.get('revision'),result.get('generation')):
@@ -383,7 +396,13 @@ def check_health(policy):
         result['health']={'ok':not failed,'checked_at':time.time()}
         if failed:
             result['status']='failed'
-            result['failed']=[{'component':name,'reason':'Post-deployment health failed'} for name in failed]
+            result['failed']=[{'component':name,'reason':HEALTH_FAILED} for name in failed]
+            if not rechecking: note_failure(result)
+        elif rechecking:
+            result.update(status='verified',failed=[],verified_at=time.time())
+            # An older controller latched the failure without last_failure.
+            result.setdefault('last_failure',{'at':result.get('checked_at',time.time()),'failed':failures[:5]})
+            result['last_failure']['recovered_at']=time.time()
         record(result)
         return 1 if failed else 0
 
@@ -452,7 +471,9 @@ def daily(policy):
         scheduler_notice('waiting',reason)
         print('Daily upgrade waiting: '+reason)
         return 0
-    if before.get('revision') == target and before.get('generation') == generation and before.get('status') == 'failed':
+    # Test units retry a failed candidate every night; fleet units wait for a new decision.
+    if (decision.get('cohort') != 'canary' and before.get('revision') == target
+            and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         return 0
     if not daily_step('Local activity evidence',quiet,policy):
@@ -485,7 +506,9 @@ def daily(policy):
                 stdout=diagnostic(getattr(error,'stdout','')),stderr=diagnostic(getattr(error,'stderr',''))))
             current=json.loads(STATE.read_text()).get('managed_upgrade',{}) if STATE.exists() else {}
             if current.get('revision')!=target or current.get('generation')!=generation or current.get('status')!='failed':
-                record(dict(status='failed', revision=target, generation=generation, checked_at=time.time(), failed=[{'component':'release','reason':'Execution failed or timed out'}]))
+                failure=dict(status='failed', revision=target, generation=generation, checked_at=time.time(), failed=[{'component':'release','reason':'Execution failed or timed out'}])
+                note_failure(failure)
+                record(failure)
             raise DailyBlocked('Pinned release execution',error) from None
         print(result.stdout)
         if result.stderr: print('See component service journals for additional diagnostics.')

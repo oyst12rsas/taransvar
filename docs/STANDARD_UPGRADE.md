@@ -474,11 +474,17 @@ one nightly window can promote in time for the next one) in which enough test un
 *Test units that must be healthy*, default **2**, never more than are assigned)
 send fresh, healthy reports and fresh post-deployment health evidence. Other test
 units may be offline or behind without blocking promotion, but a failed upgrade on
-any test unit still holds the rollout. The next daily fleet window deploys it.
+any test unit holds the fleet. The next daily fleet window deploys it.
 Pending setup, missing/stale reports, stale health samples or wrong-generation
-receipts cannot promote a candidate. A test failure latches a hold; automatic
-retry cannot clear it. **Discard failed candidate and test latest** explicitly
-resets the generation and starts testing again. **Pause all upgrades** prevents
+receipts cannot promote a candidate. A test failure holds the
+fleet only. Test units keep running: they retry the candidate at each daily run,
+report every failure (unit, version, part and reason, listed on the Upgrade rollout
+page), and may nominate a newer revision that fixes it. The fleet continues only
+after each failing unit reports fresh healthy evidence and a new full observation
+period passes. A failure that recovers between two reports also restarts that period.
+Health failures are rechecked every minute; a failed installation clears only through
+another upgrade run. **Discard failed candidate and test latest** still resets the
+generation and starts testing again. **Pause all upgrades** prevents
 subsequent dispatch, but cannot undo an installer already running.
 
 Scheduled fetching does not execute newly fetched `main`. The fixed installed
