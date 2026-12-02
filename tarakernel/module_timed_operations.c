@@ -55,8 +55,8 @@ char *bufferToHex(char *lpBuffer, int len, char* lpTarget, int nBufSize)
 void doPointerTest(void);
 
 #define N_SENDBUF_SIZE 2000
-/* 49 records of up to 51 characters plus the prefix and terminator. */
-#define TRAFFIC_SENDBUF_SIZE 2600
+/* 49 records of up to 55 characters plus the prefix and terminator. */
+#define TRAFFIC_SENDBUF_SIZE 2800
 //#define N_SENDBUF_SIZE 200
 
 bool getTrafficReport(char *lpSendBuf, int bufSize);
