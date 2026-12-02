@@ -43,6 +43,15 @@ class InstalledUnitsTests(unittest.TestCase):
         saved = self.root / 'backup' / str(self.units / 'tarasec-demo4-hotspot.service').lstrip('/')
         self.assertEqual(saved.read_text(), 'old')
 
+    def test_only_shared_gateway_firewall_unit_is_refreshed(self):
+        unit = self.units / 'tarasec-gateway.service'
+        unit.write_text('ExecStart=/usr/local/sbin/tarasec-firewall.sh\n')
+        self.assertEqual(self.refresh(), [])
+        self.assertIn('/usr/local/sbin', unit.read_text())
+        unit.write_text('ExecStart=/bin/bash /root/taransvar/perl/firewall.sh\n# old\n')
+        self.assertEqual(self.refresh(), [['systemctl', 'daemon-reload']])
+        self.assertEqual(unit.read_text(), (ROOT / 'misc/tarasec-gateway.service').read_text())
+
     def test_demo4_limits_are_in_unit_section(self):
         head, service = (ROOT / 'misc/tarasec-demo4-hotspot.service').read_text().split('[Service]')
         self.assertIn('StartLimitBurst=', head)

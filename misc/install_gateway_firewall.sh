@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Replace a hand-made gateway firewall with the shared firewall.sh.
+# Every setting, including the SSH port, comes from /etc/tarasecfw.conf.
+# Manual only: try the rules, then confirm from a NEW login. Unconfirmed rules
+# are rolled back, and a reboot during the trial starts the previous firewall.
+set -euo pipefail
+umask 077
+conf=${TARASEC_FW_CONF:-/etc/tarasecfw.conf}
+runtime=${TARASEC_RUNTIME:-/root/taransvar/perl}
+state=${TARASEC_FW_STATE:-/var/lib/tarasec/gateway-firewall}
+saved=${TARASEC_SAVED_RULES:-/etc/iptables}
+units=${TARASEC_UNIT_DIR:-/etc/systemd/system}
+sbin=${TARASEC_SBIN:-/usr/local/sbin}
+timer=tarasec-gateway-firewall-rollback
+trial=$state/trial
+die() { echo "$*" >&2; exit 1; }
+(( EUID == 0 )) || die 'Run with sudo.'
+install -d -m 0700 "$state"
+exec 8>"$state/lock"
+flock -n 8 || die 'Another firewall trial step is running.'
+
+restore_saved() {
+    local f
+    for f in rules.v4 rules.v6; do
+        if [[ -f $trial/saved/$f ]]; then cp -p "$trial/saved/$f" "$saved/$f"; else rm -f "$saved/$f"; fi
+    done
+}
+rollback() {
+    [[ -d $trial ]] || die 'No firewall trial to roll back.'
+    local failed=0
+    iptables-restore < "$trial/live.v4" || failed=1
+    ip6tables-restore < "$trial/live.v6" || failed=1
+    restore_saved || failed=1
+    (( failed == 0 )) || die "Rollback incomplete; previous rules are in $trial"
+    mv "$trial" "$state/rolled-back-$(date +%s)"
+    echo 'Previous firewall rules restored.'
+}
+
+case "${1:-}" in
+check|try)
+    [[ ! -d $trial ]] || die 'A trial already exists: confirm it or roll it back first.'
+    [[ -r $conf ]] || die "Missing $conf"
+    for f in firewall.sh firewall_ipv6.sh; do
+        [[ -f $runtime/$f && ! -L $runtime/$f && $(stat -c %u "$runtime/$f") == 0 ]] ||
+            die "Missing root-owned $runtime/$f; run the standard upgrade first."
+    done
+    # shellcheck disable=SC1090
+    port=$(source "$conf"; echo "${SSH_PORT:-}")
+    role=$(source "$conf"; echo "${IS_GATEWAY:-}")
+    [[ $role == 1 ]] || die "Set IS_GATEWAY=1 in $conf; this is for gateways only."
+    [[ $port =~ ^[0-9]+$ ]] || die "Set SSH_PORT in $conf"
+    ss -H -ltn | awk '{print $4}' | grep -Eq ":$port\$" || die "Nothing listens on SSH_PORT=$port; applying this could lock you out."
+    echo "Check passed: shared firewall.sh, SSH port $port from $conf."
+    [[ $1 == check ]] && exit 0
+    work=$(mktemp -d "$state/.new.XXXXXX")
+    install -d "$work/saved"
+    iptables-save > "$work/live.v4"
+    ip6tables-save > "$work/live.v6"
+    for f in rules.v4 rules.v6; do [[ ! -f $saved/$f ]] || cp -p "$saved/$f" "$work/saved/$f"; done
+    cp "${BASH_SOURCE[0]}" "$work/rollback.sh"
+    mv "$work" "$trial"
+    # Arm the rollback before changing any rule.
+    if ! systemd-run --quiet --collect --unit="$timer" --on-active=10min /bin/bash "$trial/rollback.sh" rollback; then
+        mv "$trial" "$state/not-started-$(date +%s)"
+        die 'Could not arm the automatic rollback; nothing was changed.'
+    fi
+    if ! bash "$runtime/firewall.sh" "$conf" 8>&-; then
+        echo 'firewall.sh failed; restoring the previous rules.' >&2
+        rollback
+        systemctl stop "$timer.timer" || true
+        exit 1
+    fi
+    restore_saved   # A reboot during the trial must start the previous rules.
+    echo 'New rules are on trial for 10 minutes. Keep this session open, test a NEW login, then run: confirm'
+    ;;
+confirm)
+    [[ -d $trial ]] || die 'No firewall trial to confirm.'
+    systemctl is-active --quiet "$timer.timer" || die 'The trial has expired.'
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    [[ -f $here/tarasec-gateway.service ]] || die 'Missing tarasec-gateway.service beside this script.'
+    systemctl stop "$timer.timer"
+    keep=$state/replaced-$(date +%s)
+    install -d -m 0700 "$keep"
+    [[ ! -f $units/tarasec-gateway.service ]] || cp -p "$units/tarasec-gateway.service" "$keep/"
+    install -m 0644 "$here/tarasec-gateway.service" "$units/tarasec-gateway.service"
+    netfilter-persistent save
+    systemctl daemon-reload
+    systemctl enable tarasec-gateway.service
+    for f in tarasec-firewall.sh tarasec-ssh-source-guard.sh; do
+        [[ ! -e $sbin/$f ]] || mv "$sbin/$f" "$keep/"
+    done
+    mv "$trial" "$keep/trial"
+    systemctl reset-failed tarasec-gateway.service 2>/dev/null || true
+    echo "Confirmed. Replaced files are kept in $keep"
+    ;;
+rollback)
+    rollback
+    systemctl stop "$timer.timer" 2>/dev/null || true
+    ;;
+*) die "Usage: sudo bash $0 {check|try|confirm|rollback}" ;;
+esac

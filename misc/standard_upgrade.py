@@ -1237,6 +1237,13 @@ def refresh_installed_units(directory, units=Path('/etc/systemd/system')):
         backup(demo4, directory)
         atomic(demo4, (REPO / 'misc/tarasec-demo4-hotspot.service').read_text(), 0o644)
         run(['systemctl', 'daemon-reload'])
+    # Gateways already on the shared firewall stay current. A hand-made one changes
+    # only through install_gateway_firewall.sh, which has a timed rollback.
+    gateway = units / 'tarasec-gateway.service'
+    if gateway.is_file() and not gateway.is_symlink() and '/root/taransvar/perl/firewall.sh' in gateway.read_text():
+        backup(gateway, directory)
+        atomic(gateway, (REPO / 'misc/tarasec-gateway.service').read_text(), 0o644)
+        run(['systemctl', 'daemon-reload'])
 
 
 def disable_production_migration_timer():
