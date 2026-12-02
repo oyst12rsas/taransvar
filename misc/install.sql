@@ -718,8 +718,9 @@ CREATE TABLE IF NOT EXISTS operationsCommandAsk (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 101;
 
-#******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 102;
+#version 102 (261202)
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS observedBytes BIGINT UNSIGNED NULL;
+UPDATE setup SET dbVersion = 102;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
