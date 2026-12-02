@@ -36,6 +36,37 @@ checkOperationsView(strpos(implode(' ', operationsStatusIssues($agent)), 'Decisi
     'Exhausted correction must give an actionable reason');
 checkOperationsView(strpos(operationsStatusDetails($agent), 'inspect &lt;logs&gt;') !== false,
     'Decision feedback must be escaped');
+// Observed on a demo node: worker back at "monitoring" between calls, model
+// returning HTTP 500 for 30 days. The outage must be a current issue.
+$down = array('status'=>'monitoring', 'last_assessment_status'=>'blocked', 'assessment_checked_at'=>1793289474,
+    'last_failure'=>array('checked_at'=>1795888109, 'stage'=>'model_request', 'detail'=>'Model endpoint returned HTTP 500 <x>.'),
+    'issues'=>array(array('status'=>'blocked'), array('status'=>'open'), array('status'=>'solved')));
+$issues = operationsStatusIssues($down);
+checkOperationsView(strpos($issues[0] ?? '', 'AI assessments are failing') === 0, 'Model outage must be the first current issue');
+checkOperationsView(strpos($issues[0], '2026-10-29') !== false && strpos($issues[0], 'HTTP 500') !== false
+    && strpos($issues[0], '2 open issues are waiting') !== false, 'Model outage must give since, reason and impact');
+$html = operationsStatusDetails($down);
+checkOperationsView(strpos($html, 'Historical failure') === false && strpos($html, 'Unresolved') !== false,
+    'Unresolved model outage must not be labelled historical');
+checkOperationsView(strpos($html, '&lt;x&gt;') !== false && strpos($html, '<x>') === false, 'Model error must be escaped');
+$deferred = $down + array();
+$deferred['status'] = 'model_budget_deferred';
+checkOperationsView(!in_array('AI assessment deferred: model-call budget reached. Local monitoring continues.', operationsStatusIssues($deferred), true),
+    'Budget deferral must not mask the connection outage');
+$recovered = $down;
+$recovered['assessment_checked_at'] = 1795888200;
+checkOperationsView(operationsModelConnectionIssue($recovered) === null, 'A later successful assessment clears the outage');
+$other = $down;
+$other['last_failure']['stage'] = 'decision_validation';
+checkOperationsView(operationsModelConnectionIssue($other) === null, 'Non-model failures are not connection outages');
+checkOperationsView(operationsModelConnectionIssue(array('status'=>'monitoring')) === null, 'Reports without failures stay quiet');
+$rejected = $down;
+$rejected['last_failure'] = array('checked_at'=>1795891723, 'stage'=>'model_response',
+    'detail'=>'Model replied but the reply was rejected: Decision must contain a supported action');
+$message = operationsModelConnectionIssue($rejected);
+checkOperationsView(strpos($message ?? '', 'replies are not usable decisions') !== false
+    && strpos($message, 'supported action') !== false && strpos($message, 'HTTP 500') === false,
+    'A rejected reply must replace the older transport error');
 echo "Operations status view checks passed.\n";
 
 require __DIR__.'/../html/gatekeeper/func/unitsMore.php';
@@ -49,6 +80,9 @@ foreach (array(70 => null, 77 => null, 84 => null, 85 => 'yellow', 89 => 'yellow
     }
 }
 checkOperationsView(diskStatusPercent('11G 8.5G 2.5G') === 77, 'Decimal disk sizes mismatch');
+$modelDot = array_values(array_filter(collectUnitIssues(array('operationsAgent' => $down), 0),
+    fn($issue) => strpos($issue['message'], 'AI assessments are failing') === 0));
+checkOperationsView(count($modelDot) === 1 && $modelDot[0]['severity'] === 'red', 'Model outage must be a red unit issue');
 
 $ssh = array_values(array_filter(collectUnitIssues(array('sshCtl' => array('missing' => array('manager SSH worker healthy', '<b>x</b>'))), 0), fn($issue) => $issue['label'] === 'SSH security'));
 checkOperationsView(count($ssh) === 1 && $ssh[0]['severity'] === 'yellow' && strpos($ssh[0]['message'], 'manager SSH worker healthy') !== false, 'SSH control gap warning missing');

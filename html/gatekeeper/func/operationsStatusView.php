@@ -46,10 +46,46 @@ function operationsActivityBlockerLabel($blocker)
     return $labels[$blocker] ?? str_replace('_', ' ', (string)$blocker);
 }
 
+// The worker returns to "monitoring" between model calls, so failing AI
+// assessments never show in `status`. assessment_checked_at only advances after
+// a usable model decision. A model failure newer than it means no call has
+// produced a usable decision since, and all model-driven repair is halted.
+// model_request: the endpoint failed or was unreachable.
+// model_response: the endpoint answered but the reply was rejected.
+function operationsModelConnectionDown($agent): bool
+{
+    if (!is_array($agent)) return false;
+    $failure = $agent['last_failure'] ?? null;
+    if (!is_array($failure) || !in_array($failure['stage'] ?? null, array('model_request', 'model_response'), true)) return false;
+    $failedAt = $failure['checked_at'] ?? null;
+    $assessedAt = $agent['assessment_checked_at'] ?? 0;
+    return is_numeric($failedAt) && (float)$failedAt > (is_numeric($assessedAt) ? (float)$assessedAt : 0);
+}
+
+function operationsModelConnectionIssue($agent): ?string
+{
+    if (!operationsModelConnectionDown($agent)) return null;
+    $failure = $agent['last_failure'];
+    $assessedAt = $agent['assessment_checked_at'] ?? 0;
+    $since = is_numeric($assessedAt) && $assessedAt > 0
+        ? 'no successful AI assessment since '.gmdate('Y-m-d H:i', (int)$assessedAt).' UTC'
+        : 'no successful AI assessment recorded';
+    $open = count(array_filter(is_array($agent['issues'] ?? null) ? $agent['issues'] : array(),
+        fn($item) => is_array($item) && ($item['status'] ?? '') !== 'solved'));
+    $detail = is_string($failure['detail'] ?? null) && $failure['detail'] !== '' ? $failure['detail'] : 'reason not reported';
+    $headline = $failure['stage'] === 'model_response'
+        ? 'AI assessments are failing (the model answers, but its replies are not usable decisions)'
+        : 'AI assessments are failing (the model endpoint is failing or unreachable)';
+    return $headline.': '.$since.'. Last error at '.gmdate('Y-m-d H:i', (int)$failure['checked_at']).' UTC: '
+        .$detail.' Automated repair is halted'.($open ? '; '.$open.' open issue'.($open === 1 ? ' is' : 's are').' waiting' : '').'.';
+}
+
 function operationsStatusIssues($agent)
 {
     if (!is_array($agent)) return array('Operations report is unavailable or invalid.');
     $issues = array();
+    $modelDown = operationsModelConnectionIssue($agent);
+    if ($modelDown !== null) $issues[] = $modelDown;
     if (!empty($agent['manual_issue_sync_error'])) $issues[] = 'Local issue history synchronization unavailable; inspect the local database and operations worker installation.';
     $observer = $agent['activity_observer'] ?? null;
     if (is_array($observer) && ($observer['status'] ?? '') !== 'ready') {
@@ -69,7 +105,10 @@ function operationsStatusIssues($agent)
         'command_failed' => 'Current maintenance command failed.',
         'model_stalled' => 'Last AI assessment did not advance the task.'
     );
-    if (isset($messages[$status])) $issues[] = $messages[$status];
+    // With the connection down, failed calls are what consume the budget; the
+    // connection message above is the actionable cause.
+    if (isset($messages[$status]) && !($modelDown !== null && $status === 'model_budget_deferred'))
+        $issues[] = $messages[$status];
     if ($status === 'model_stalled' && is_string($agent['decision_feedback'] ?? null))
         $issues[] = 'Decision needs correction: '.$agent['decision_feedback'];
     if ($status === 'blocked') {
@@ -123,7 +162,9 @@ function operationsStatusDetails($agent, bool $includeIssues = true)
             ? gmdate('Y-m-d H:i:s', (int)$stamp).' UTC' : 'Not reported';
         $rows['Recorded failure stage'] = $failure['stage'] ?? 'Not reported';
         $rows['Recorded failure reason'] = $failure['detail'] ?? 'Not reported';
-        if (($agent['status'] ?? '') !== 'blocked')
+        if (operationsModelConnectionDown($agent))
+            $rows['Failure context'] = 'Unresolved: no AI assessment has succeeded since this failure.';
+        elseif (($agent['status'] ?? '') !== 'blocked')
             $rows['Failure context'] = 'Historical failure; the current worker status is shown above.';
     }
     if (is_array($agent['reboot'] ?? null)) {
