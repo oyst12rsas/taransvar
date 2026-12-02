@@ -2,6 +2,8 @@
 import json
 import urllib.request
 
+OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+
 
 def decision_schema(diagnostics=None, procedures=None, tools=None):
     def obj(properties):
@@ -61,7 +63,7 @@ def direct_model(policy,prompt,trusted,schema=None,schema_name='tarasec_operatio
     payload=direct_payload(policy,prompt,schema,schema_name)
     key=trusted(policy['openai_key_file']).read_text().strip()
     if not key:raise ValueError('Direct OpenAI key is empty')
-    request=urllib.request.Request('https://api.openai.com/v1/chat/completions',
+    request=urllib.request.Request(OPENAI_CHAT_URL,
         data=json.dumps(payload).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+key})
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):return None

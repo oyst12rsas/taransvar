@@ -17,6 +17,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+from operations_model import OPENAI_CHAT_URL
 from upgrade_release import release_info, deployment_status, automatic_features, AUTOMATIC_FEATURES, upgrade_risk, demo_automatic
 
 REPO = Path(__file__).resolve().parent.parent
@@ -969,6 +970,26 @@ def ensure_operations_activity(root=Path('/'), interactive=False):
     return 'active'
 
 
+def operations_model_origin(policy):
+    endpoint = OPENAI_CHAT_URL if policy.get('model_provider') == 'openai' else policy.get('model_url')
+    if not isinstance(endpoint, str):
+        return None
+    try:
+        url = urllib.parse.urlsplit(endpoint)
+        host, port = url.hostname, url.port
+    except ValueError:
+        return None
+    if url.scheme not in ('http', 'https') or not host:
+        return None
+    if ':' in host:
+        if not re.fullmatch(r'[0-9a-f:.]+', host):
+            return None
+        host = f'[{host}]'
+    elif not re.fullmatch(r'[a-z0-9._-]{1,253}', host):
+        return None
+    return f'{url.scheme}://{host}' + (f':{port}' if port is not None else '')
+
+
 def activate_operations(directory, root=Path('/'), interactive=False):
     policy_path = root / 'etc/tarasec/operations-agent.json'
     policy = json.loads(policy_path.read_text())
@@ -981,6 +1002,9 @@ def activate_operations(directory, root=Path('/'), interactive=False):
     if not configure_operations_model(policy, policy_path, directory, root):
         print('AI agent installed; activation pending model configuration. Run sudo ./tarasec upgrade --configure-operations to resume setup.')
         return {'pending_configuration': True, 'activation': 'pending_model_configuration'}
+    origin = operations_model_origin(policy)
+    if origin:
+        print(f'Model check destination: {origin}', flush=True)
     # Probe before policy/timer changes. The probe never dispatches returned actions.
     probe = subprocess.run(['python3', REPO / 'misc/operations_model_probe.py', '--connection-check', '--deployed-runtime', '--json'],
                            capture_output=True, text=True, timeout=240)
