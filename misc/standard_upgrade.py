@@ -1120,6 +1120,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # The manager SSH timer runs a separate installed copy; refresh it when present.
         if Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php').exists():
             run(['bash', REPO / 'misc/setup_manager_ssh.sh', '--refresh-only'])
+        refresh_installed_units(directory)
         # Move the launcher off a user-writable checkout so automatic upgrades can run.
         # Only for a git checkout: managed upgrades run from a temporary release
         # export, which has no origin to clone and must never become the launcher.
@@ -1222,6 +1223,20 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         if not armed:
             return {'administrator_ssh': 'unchanged', 'honeypot': 'updated'}
         raise PendingVerification('SSH staged with rollback armed. Verify a NEW login and complete the printed recovery checks; upgrade does not cancel rollback')
+
+
+def refresh_installed_units(directory, units=Path('/etc/systemd/system')):
+    # Update only services this node already has; never install, enable or start one.
+    migrate = units / 'tarasec-db-migrate.service'
+    if migrate.exists():
+        backup(migrate, directory)
+        backup(units / 'tarasec-db-migrate.timer', directory)
+        run(['bash', REPO / 'misc/install_db_migrations.sh', '--refresh-only'])
+    demo4 = units / 'tarasec-demo4-hotspot.service'
+    if demo4.is_file() and not demo4.is_symlink():
+        backup(demo4, directory)
+        atomic(demo4, (REPO / 'misc/tarasec-demo4-hotspot.service').read_text(), 0o644)
+        run(['systemctl', 'daemon-reload'])
 
 
 def disable_production_migration_timer():

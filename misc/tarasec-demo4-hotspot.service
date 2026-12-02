@@ -4,7 +4,11 @@ Documentation=https://github.com/oyst12rsas/taransvar/blob/main/docs/DEMO_CONFIG
 Wants=network-online.target
 After=network-online.target netbird.service
 ConditionPathExists=/etc/tarasec/demo4-wireguard-hotspot.conf
-ConditionPathIsExecutable=/usr/local/sbin/tarasec-demo4-hotspot
+ConditionFileIsExecutable=/usr/local/sbin/tarasec-demo4-hotspot
+
+# NetBird creates its interface and routes some time after its service starts.
+StartLimitIntervalSec=10min
+StartLimitBurst=20
 
 [Service]
 Type=oneshot
@@ -12,6 +16,8 @@ RemainAfterExit=yes
 ExecStart=/usr/local/sbin/tarasec-demo4-hotspot setup
 ExecStop=/usr/local/sbin/tarasec-demo4-hotspot remove
 TimeoutStartSec=45
+Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
