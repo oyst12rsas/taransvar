@@ -1,11 +1,11 @@
 name: Gateway firewall installer
 on:
   pull_request:
-    paths: ['misc/install_gateway_firewall.sh', 'misc/tarasec-gateway.service', 'misc/firewall*.sh', 'tests/gateway_firewall_test.py', '.github/workflows/gateway-firewall.yml']
+    paths: ['install.sh', 'misc/install_gateway_firewall.sh', 'misc/tarasec-gateway.service', 'misc/firewall*.sh', 'tests/gateway_firewall_test.py', '.github/workflows/gateway-firewall.yml']
 jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash -n misc/install_gateway_firewall.sh
+      - run: bash -n install.sh && bash -n misc/install_gateway_firewall.sh
       - run: sudo python3 tests/gateway_firewall_test.py

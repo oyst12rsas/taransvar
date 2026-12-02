@@ -15,6 +15,8 @@ case "$n" in
   iptables-save|ip6tables-save) echo "old-$n";;
   iptables-restore|ip6tables-restore) cat >> "$LOG";;
   netfilter-persistent) echo new > "$TARASEC_SAVED_RULES/rules.v4";;
+  sshd) echo "port $LISTEN";;
+  systemctl) [ "$*" = 'is-active --quiet opennds.service' ] && exit ${PORTAL_RC:-3}; exit 0;;
   systemd-run) exit ${ARM_RC:-0};;
 esac
 '''
@@ -29,7 +31,7 @@ class GatewayFirewallTests(unittest.TestCase):
         for name in ('bin', 'runtime', 'saved', 'units', 'sbin'):
             (self.root / name).mkdir()
         for name in ('ss', 'iptables-save', 'ip6tables-save', 'iptables-restore', 'ip6tables-restore',
-                     'netfilter-persistent', 'systemd-run', 'systemctl'):
+                     'netfilter-persistent', 'systemd-run', 'systemctl', 'sshd', 'ip'):
             path = self.root / 'bin' / name
             path.write_text(STUB)
             path.chmod(0o755)
@@ -48,14 +50,17 @@ class GatewayFirewallTests(unittest.TestCase):
     def conf(self, port, role='1'):
         (self.root / 'conf').write_text(f'IS_GATEWAY={role}\nSSH_PORT="{port}"\n')
 
-    def call(self, command, **extra):
+    def call(self, command, answers='', **extra):
         r = self.root
         env = dict(os.environ, PATH=f"{r}/bin:{os.environ['PATH']}", LOG=str(r / 'log'), LISTEN='4563',
                    TARASEC_FW_CONF=str(r / 'conf'), TARASEC_RUNTIME=str(r / 'runtime'), TARASEC_FW_STATE=str(r / 'state'),
                    TARASEC_SAVED_RULES=str(r / 'saved'), TARASEC_UNIT_DIR=str(r / 'units'), TARASEC_SBIN=str(r / 'sbin'))
         env.update(extra)
         return subprocess.run(['bash', str(MISC / 'install_gateway_firewall.sh'), command], env=env,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, input=answers)
+
+    def install(self, answers='yes\n', **extra):
+        return self.call('install', answers, TARASEC_TEST_TTY='1', **extra)
 
     def test_check_uses_conf_port_and_changes_no_rules(self):
         self.assertEqual(self.call('check').returncode, 0)
@@ -102,6 +107,44 @@ class GatewayFirewallTests(unittest.TestCase):
 
     def test_confirm_without_trial_fails(self):
         self.assertNotEqual(self.call('confirm').returncode, 0)
+
+    def unit(self):
+        return self.root / 'units/tarasec-gateway.service'
+
+    def test_install_keeps_rules_only_after_confirmation(self):
+        result = self.install('no\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('old-iptables-save', self.log.read_text())
+        self.assertFalse(self.unit().exists())
+        result = self.install('yes\n')
+        self.assertTrue(self.unit().exists(), result.stderr)
+
+    def test_install_without_answer_rolls_back(self):
+        self.install('')
+        self.assertIn('old-iptables-save', self.log.read_text())
+        self.assertFalse((self.root / 'state/trial').exists())
+
+    def test_install_leaves_unsuitable_machines_alone(self):
+        self.call('install', 'yes\n')              # no terminal
+        self.install(PORTAL_RC='0')                # hotspot portal running
+        self.conf('4563', '0'); self.install()     # not a gateway
+        self.conf('4563'); self.unit().write_text('owner'); self.install()
+        self.assertEqual(self.unit().read_text(), 'owner')
+        self.assertNotIn('applied', self.log.read_text())
+
+    def test_install_writes_missing_conf_from_answers(self):
+        (self.root / 'conf').unlink()
+        self.install('n\n')
+        self.assertFalse((self.root / 'conf').exists())
+        result = self.install('y\nlan0\nwt0\nyes\n')
+        self.assertTrue(self.unit().exists(), result.stderr)
+        self.assertEqual((self.root / 'conf').read_text(),
+                         'IS_GATEWAY=1\nSSH_PORT="4563"\nLAN_INTERFACE="lan0"\nWAN_INTERFACE="wt0"\n')
+
+    def test_install_rejects_bad_interface_without_writing_conf(self):
+        (self.root / 'conf').unlink()
+        self.install('y\nbad;name\nwt0\nyes\n')
+        self.assertFalse((self.root / 'conf').exists())
 
 
 if __name__ == '__main__':

@@ -15,6 +15,41 @@ timer=tarasec-gateway-firewall-rollback
 trial=$state/trial
 die() { echo "$*" >&2; exit 1; }
 (( EUID == 0 )) || die 'Run with sudo.'
+
+later() { echo "Gateway firewall not changed: $*"; echo "Later: sudo bash $runtime/install_gateway_firewall.sh try"; exit 0; }
+# Called by install.sh. Sets up new gateways only and never replaces a service.
+if [[ "${1:-}" == install ]]; then
+    self=${BASH_SOURCE[0]}
+    [[ ! -e $units/tarasec-gateway.service ]] || later 'a gateway firewall service already exists.'
+    [[ -t 0 || -n ${TARASEC_TEST_TTY:-} ]] || later 'this needs someone to test a new SSH login.'
+    if [[ ! -e $conf ]]; then
+        read -r -p 'Is this computer a TaraSec gateway (router for other devices)? [y/N]: ' answer || answer=
+        [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || exit 0
+        ports=$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}')
+        [[ $ports =~ ^[0-9]+$ ]] || later "cannot find a single SSH port; create $conf first."
+        read -r -p 'Network interface toward your devices (LAN): ' lan || lan=
+        read -r -p 'Network interface toward the TaraSec network [wt0]: ' wan || wan=
+        wan=${wan:-wt0}
+        for name in "$lan" "$wan"; do
+            [[ $name =~ ^[a-zA-Z0-9_.-]+$ ]] && ip link show "$name" >/dev/null 2>&1 || later "network interface '$name' not found; no conf file written."
+        done
+        [[ $lan != "$wan" ]] || later 'LAN and TaraSec interfaces must differ; no conf file written.'
+        printf 'IS_GATEWAY=1\nSSH_PORT="%s"\nLAN_INTERFACE="%s"\nWAN_INTERFACE="%s"\n' "$ports" "$lan" "$wan" > "$conf"
+        chmod 0644 "$conf"
+        echo "Created $conf"
+    fi
+    # shellcheck disable=SC1090
+    [[ $(source "$conf"; echo "${IS_GATEWAY:-}") == 1 ]] || exit 0
+    # firewall.sh clears filter rules, including a running captive portal's.
+    ! systemctl is-active --quiet opennds.service || later 'the hotspot portal is running.'
+    bash "$self" check || later 'the check above failed.'
+    bash "$self" try || later 'the trial did not start.'
+    read -r -t 540 -p 'Open a NEW SSH login (or use the console). Did it work? Type yes to keep the firewall: ' answer || answer=
+    if [[ $answer == yes ]] && bash "$self" confirm; then exit 0; fi
+    bash "$self" rollback
+    later 'the new rules were not confirmed.'
+fi
+
 install -d -m 0700 "$state"
 exec 8>"$state/lock"
 flock -n 8 || die 'Another firewall trial step is running.'
@@ -97,5 +132,5 @@ rollback)
     rollback
     systemctl stop "$timer.timer" 2>/dev/null || true
     ;;
-*) die "Usage: sudo bash $0 {check|try|confirm|rollback}" ;;
+*) die "Usage: sudo bash $0 {check|try|confirm|rollback|install}" ;;
 esac
