@@ -985,6 +985,39 @@ class OperationsRecoveryTests(unittest.TestCase):
         u.save(state)
         return state
 
+    def test_initial_operations_setup_records_pending_activation(self):
+        pending = {'pending_configuration': True, 'activation': 'pending_model_configuration'}
+        with (
+            patch.object(u, 'OPERATIONS_LOCK', self.root / 'operations/worker.lock'),
+            patch.object(u.sys.stdin, 'isatty', return_value=True),
+            patch.object(u, 'operations_installed', return_value=False),
+            patch.object(u, 'choice', return_value='yes'),
+            patch.object(u, 'source_revision', return_value='a' * 40),
+            patch.object(u, 'detect_roles', return_value=['node']),
+            patch.object(u, 'apply_feature', return_value=pending) as apply,
+            patch('sys.stdout', new=io.StringIO()),
+        ):
+            self.assertEqual(u.main(['upgrade', '--install-operations']), 1)
+        self.assertEqual(u.read_mode(), 'demo')
+        state = u.load_state()
+        self.assertEqual(set(state['features']), {'operations'})
+        record = state['features']['operations']
+        self.assertEqual(record['status'], 'partial')
+        self.assertEqual(record['installed_revision'], 'a' * 40)
+        self.assertEqual(record['details'], pending)
+        apply.assert_called_once_with('operations', Path(record['backup']), configure_activity=True)
+
+    def test_initial_operations_setup_preserves_permanent_decline(self):
+        u.save({'features': {'operations': {'choice': 'never'}}, 'history': []})
+        with (
+            patch.object(u, 'OPERATIONS_LOCK', self.root / 'worker.lock'),
+            patch.object(u, 'apply_feature') as apply,
+            self.assertRaisesRegex(ValueError, 'declined permanently'),
+        ):
+            u.install_operations()
+        apply.assert_not_called()
+        self.assertFalse(u.MODE.exists())
+
     def test_activation_recovery_only_touches_operations_and_uses_deployed_revision(self):
         before=self.prepare_recovery()
         with patch.object(u,'OPERATIONS_LOCK',self.root/'worker.lock'),patch.object(u.sys.stdin,'isatty',return_value=True),patch.object(u,'activate_operations',return_value={'activation':'active'}) as activate,patch.object(u,'run',return_value=Mock(stdout='{"version":5}')) as run,patch.object(u,'apply_feature') as install,patch('sys.stdout',new=io.StringIO()):
