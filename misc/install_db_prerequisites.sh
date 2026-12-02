@@ -16,7 +16,16 @@ else
     DB_SERVER=mariadb-server
     DB_SERVICE=mariadb
 fi
-apt-get install -y "$DB_SERVER" || exit 1
+if [ "$DB_SERVER" = mysql-server ]; then
+    DB_DEV=libmysqlclient-dev
+else
+    DB_DEV=libmariadb-dev
+fi
+apt-get install -y "$DB_SERVER" "$DB_DEV" || exit 1
+if ! command -v mariadb_config >/dev/null && ! command -v mysql_config >/dev/null; then
+    echo "ERROR: Database development build helper missing." >&2
+    exit 1
+fi
 systemctl enable --now "$DB_SERVICE" || exit 1
 mysql --protocol=socket -NBe 'SELECT 1' >/dev/null || {
     echo "ERROR: Local database is not accepting SQL connections." >&2
