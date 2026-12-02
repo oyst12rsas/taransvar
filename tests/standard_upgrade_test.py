@@ -343,11 +343,14 @@ class UpgradeTests(unittest.TestCase):
             run.assert_any_call(['systemctl','enable','--now','tarasec-operations-agent.timer'])
 
     def test_failed_model_probe_shows_only_allowlisted_diagnostics(self):
-        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
+        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect","model_url":"https://user:password-secret@flowise.example:8443/chatflow-secret?token=query-secret#fragment-secret"}')
         u.MODE.write_text('demo\n')
         report={'code':'authentication_failed','stage':'model_request','http_status':401,'message':'private-secret'}
         with patch.object(u,'configure_operations_model',return_value=True),patch.object(u,'ensure_operations_activity',return_value='active'),patch.object(u.subprocess,'run',return_value=Mock(returncode=1,stdout=u.json.dumps(report))) as probe,patch.object(u,'run') as run,patch('sys.stdout',new=io.StringIO()) as output:
             result=u.activate_operations(self.root/'backup',root=self.root)
+        self.assertIn('Model check destination: https://flowise.example:8443\n', output.getvalue())
+        for private in ('user:', 'password-secret', 'chatflow-secret', 'query-secret', 'fragment-secret'):
+            self.assertNotIn(private, output.getvalue())
         self.assertIn('authentication_failed',output.getvalue());self.assertIn('401',output.getvalue())
         self.assertNotIn('private-secret',output.getvalue());self.assertEqual(result['connection_check'],'authentication_failed')
         self.assertIn('--deployed-runtime',probe.call_args.args[0]);run.assert_not_called()
