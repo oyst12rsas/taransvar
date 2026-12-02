@@ -19,29 +19,7 @@ printf "Installing required linux packages...\n"
 apt-get update -y || exit 1
 apt-get install -y debconf-utils || exit 1
 
-# Preserve the existing engine even if its service package was removed.
-db_package_present() {
-    dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -qx 'install ok installed'
-}
-if db_package_present mysql-server || db_package_present mysql-server-core || [ -f /var/lib/mysql/mysql.ibd ]; then
-    DB_SERVER=mysql-server
-    DB_SERVICE=mysql
-elif db_package_present mariadb-server || db_package_present mariadb-server-core || [ -f /var/lib/mysql/aria_log_control ]; then
-    DB_SERVER=mariadb-server
-    DB_SERVICE=mariadb
-elif [ -d /var/lib/mysql ] && [ -n "$(ls -A /var/lib/mysql 2>/dev/null)" ]; then
-    echo "ERROR: Existing database engine cannot be identified safely." >&2
-    exit 1
-else
-    DB_SERVER=mariadb-server
-    DB_SERVICE=mariadb
-fi
-apt-get install -y "$DB_SERVER" || exit 1
-systemctl enable --now "$DB_SERVICE" || exit 1
-mysql --protocol=socket -NBe 'SELECT 1' >/dev/null || {
-    echo "ERROR: Local database is not accepting SQL connections." >&2
-    exit 1
-}
+bash "$SCRIPT_DIR/misc/install_db_prerequisites.sh" || exit 1
 
 apt-get install -y apache2 perl libdbd-mysql-perl libmnl-dev || exit 1
 apt-get install -y php libapache2-mod-php php-mysql php-curl php-mbstring || exit 1
@@ -69,8 +47,8 @@ printf "Installing the database\n"
 mysql -e 'CREATE DATABASE IF NOT EXISTS taransvar' || exit 1
 table_count=$(mysql -NBe "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'taransvar'") || exit 1
 if [[ $table_count == 0 ]]; then
-    mariadb taransvar < db/taransvar.sql || exit 1
-    mariadb taransvar < db/postcreate.sql || exit 1
+    mysql taransvar < db/taransvar.sql || exit 1
+    mysql taransvar < db/postcreate.sql || exit 1
 fi
 expected_version=$(awk '/^#version[[:space:]]+[0-9]+/ { if ($2 > max) max = $2 } END { print max }' misc/install.sql) || exit 1
 installed_version=$(mysql -NB taransvar -e 'SELECT dbVersion FROM setup') || exit 1
@@ -96,7 +74,7 @@ fi
 printf "Now checking if user successfully created.. This sould not generate error..\n"
 (
     cd misc
-    perl connect.pl
+    perl connect.pl >/dev/null 2>&1
 )
 
 if [ $? -eq 0 ]; then
