@@ -63,7 +63,7 @@ if (-d $szSysRoot) {
 else {
        system("mkdir ".$szSysRoot);
 }
-if (-d $szSysRoot."log") {
+if (-d $szSysRoot."/log") {
     # directory called cgi-bin exists
     #print "Setup log directory already exists...\n";
 }
@@ -147,19 +147,14 @@ if (
     	""
 	)
 	|| !checkLibInstalled(
-    	"dpkg-query -W -f='\${Status}' libmariadb-dev 2>/dev/null",
-    	"install ok installed",
-    	"libmariadb-dev",
+    	"command -v mariadb_config || command -v mysql_config",
+        "",
+        "libmysqlclient-dev or libmariadb-dev (matching the installed server)",
     	""
 	)
 )
 {
-    print "Do you want to quit to install? (y/n): ";
-
-    my $answer = <STDIN>;
-    chomp $answer;
-
-    exit if $answer =~ /^y/i;
+    exit 1;
 }
 
 print "Systemd-managed installations restart taralink.service after compilation.\n";
@@ -329,7 +324,7 @@ my $szDbConfig = `command -v mariadb_config 2>/dev/null || command -v mysql_conf
 chomp($szDbConfig);
 if (!$szDbConfig) {
 	print "\n****** ERROR ***** Neither mariadb_config nor mysql_config was found.\n";
-	print "Install the MariaDB development files with: sudo apt install libmariadb-dev\n\n";
+	print "Install the development package matching the database engine (libmysqlclient-dev or libmariadb-dev)\n\n";
 	exit 1;
 }
 print "Using database build helper: $szDbConfig\n";
