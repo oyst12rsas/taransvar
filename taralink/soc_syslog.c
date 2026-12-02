@@ -545,6 +545,44 @@ static void printSocSyslogMsg(const SOC_SYSLOG_MSG *pMsg)
 /* Main handler                                              */
 /* --------------------------------------------------------- */
 
+/* Broadcast, multicast and unspecified addresses are normal LAN chatter
+ * (DHCP, mDNS, ...), never an attacker or a victim. Unparseable addresses
+ * are dropped too: inet_addr() would turn them into 255.255.255.255. */
+static int is_noise_event(const struct _AttackEvent *pEv)
+{
+    struct in_addr src, dst;
+    if (inet_pton(AF_INET, pEv->src_ip, &src) != 1 || inet_pton(AF_INET, pEv->dst_ip, &dst) != 1)
+        return 1;
+    uint32_t s = ntohl(src.s_addr), d = ntohl(dst.s_addr);
+    if (s == 0 || s == 0xFFFFFFFFu || d == 0xFFFFFFFFu)
+        return 1;
+    if ((d & 0xF0000000u) == 0xE0000000u || (s & 0xF0000000u) == 0xE0000000u)
+        return 1;
+    return 0;
+}
+
+typedef int (*SocParser)(const char *, struct _AttackEvent *);
+
+/* Each parser starts from a clean event, so a parser that fails halfway
+ * cannot leave fields behind for the next one. */
+static const char *identify_event(const char *msg, struct _AttackEvent *pEv)
+{
+    static const struct { SocParser fn; const char *name; } parsers[] = {
+        { parse_cisco, "cisco" },
+        { parse_fortinet, "fortinet" },
+        { parse_iptables, "iptables" },
+        { parse_cowrie_JSON, "cowrie" },
+    };
+    for (size_t i = 0; i < sizeof(parsers) / sizeof(parsers[0]); i++)
+    {
+        memset(pEv, 0, sizeof(*pEv));
+        if (parsers[i].fn(msg, pEv))
+            return parsers[i].name;
+    }
+    memset(pEv, 0, sizeof(*pEv));
+    return NULL;
+}
+
 void handle_soc_syslogmsg(int soc_fd)
 {
     char szBuf[MAX_SOC_MSG];
@@ -583,22 +621,16 @@ void handle_soc_syslogmsg(int soc_fd)
 
 
     struct _AttackEvent ev;
-    memset(&ev, 0, sizeof(ev));
-	char *lpIdentifiedAs = NULL;
-
-    if (parse_cisco(szBuf, &ev))
-		lpIdentifiedAs = "cisco";
-    else 
-        if (parse_fortinet(szBuf, &ev))
-			lpIdentifiedAs = "fortinet";
-		else
-			if (parse_iptables(szBuf, &ev))
-				lpIdentifiedAs = "iptables";
-            else
-                if (parse_cowrie_JSON(szBuf, &ev))
-    				lpIdentifiedAs = "cowrie";
-                else
-    				lpIdentifiedAs = "other";
+    /* Only a recognised attack format becomes a syslogThreat row. Status
+     * lines and other unparsed messages are kept in syslog only; they were
+     * stored as "other" threats with every field -1 (255.255.255.255:65535). */
+    const char *lpIdentifiedAs = identify_event(szBuf, &ev);
+    if (lpIdentifiedAs && is_noise_event(&ev))
+    {
+        printf("[SOC SYSLOG] Ignoring %s broadcast/multicast/invalid event %s -> %s\n",
+               lpIdentifiedAs, ev.src_ip, ev.dst_ip);
+        lpIdentifiedAs = NULL;
+    }
 
 //select syslogThreatId, L.syslogId, L.created, owner_id, unit_id, inet_ntoa(src_ip) as source, inet_ntoa(dst_ip) as dest, protocol, service, description, CAST(handled AS UNSIGNED) as handled, dst_ip, rawmessage from syslogThreat T join syslog L on L.syslogId = T.syslogId where rawmessage like '%cowrie%' order by syslogThreatId desc limit 3;
 //select syslogId, rawmessage from syslog order by syslogId desc limit 20;
@@ -622,8 +654,9 @@ void handle_soc_syslogmsg(int soc_fd)
        	return;
    	}
 
-   	unsigned int ip = inet_addr(ev.src_ip);//szSenderIp);   // or your actual value
-	unsigned short port = ev.src_port;//nSenderPort;
+   	/* The node that sent the datagram, in host order like INET_ATON(). */
+   	unsigned int ip = ntohl(srcAddr.sin_addr.s_addr);
+	unsigned short port = msg.nSenderPort;
    	//unsigned short port = sPort;
    	unsigned int sentByIp = ip;
    	unsigned long cMsgLen = strlen(szBuf);//ev.szRaw);
@@ -762,7 +795,7 @@ void handle_soc_syslogmsg(int soc_fd)
 
    	mysql_close(conn);
 
-    printf("[SOC SYSLOG] From      : %s:%u\n", ev.src_ip, ev.src_port);//pMsg->szSenderIp, pMsg->nSenderPort);
+    printf("[SOC SYSLOG] From      : %s:%u\n", msg.szSenderIp, msg.nSenderPort);
     printf("[SOC SYSLOG] IsSyslog  : %s\n", msg.bIsSyslog ? "yes" : "no");
     printf("[SOC SYSLOG] PRI       : %d\n", msg.nPri);
     printf("[SOC SYSLOG] Facility  : %d\n", msg.nFacility);
