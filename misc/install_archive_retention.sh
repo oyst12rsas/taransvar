@@ -41,7 +41,7 @@ host=''
 if old.exists():
     match=re.search(r'archive-upload@([A-Za-z0-9.-]+)',old.read_text())
     if match:host=match.group(1)
-defaults={'ENABLED':'1' if existing else '0','DB_NAME':'taransvar','RETENTION_DAYS':'30',
+defaults={'ENABLED':'1' if existing else '0','DB_NAME':'taransvar','RETENTION_DAYS':'7' if table=='statuslog' else '30',
           'BATCH_ROWS':'5000','MAX_BATCHES':'12' if table=='traffic' else '4',
           'ARCHIVE_HOST':host,'ARCHIVE_USER':'archive-upload','ARCHIVE_PORT':'22',
           'ARCHIVE_KEY':'/root/.ssh/tarasec_archive_ed25519','ARCHIVE_ROOT':'/uploads'}

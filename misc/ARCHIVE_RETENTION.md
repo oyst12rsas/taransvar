@@ -28,7 +28,7 @@ ARCHIVE_KEY=/root/.ssh/tarasec_archive_ed25519
 ARCHIVE_ROOT=/uploads
 ```
 
-Use `MAX_BATCHES=4` for status logs. The configuration is trusted root-owned
+Use `RETENTION_DAYS=7` and `MAX_BATCHES=4` for status logs. The configuration is trusted root-owned
 shell assignment syntax, read by the installed wrapper; use literal values,
 not expressions or references to other environment variables. Existing
 settings survive reinstalls. The previously deployed traffic/status-log
@@ -72,7 +72,7 @@ mistaking a skipped run for verification.
 | Table | Retention | Eligibility | Default run limit |
 | --- | --- | --- | --- |
 | traffic | 30 days by default; configurable from 7 days | created older than cutoff; lastSeen older than cutoff or NULL | 12 x 5,000 rows |
-| partnerRouterStatusLog | 30 days | created older than cutoff | 4 x 5,000 rows |
+| partnerRouterStatusLog | 7 days by default; configurable from 7 days | created older than cutoff | 4 x 5,000 rows |
 
 For a one-week traffic policy, set `RETENTION_DAYS=7` in
 `/etc/tarasec-traffic-archive.conf`. Keep status-log policy separate. Records
