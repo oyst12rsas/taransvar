@@ -45,10 +45,51 @@ function upgradeRolloutRequiredUnits(array $policy, int $assigned): int {
     $n=is_numeric($policy['min_healthy_units']??null) ? (int)$policy['min_healthy_units'] : 2;
     return max(1,min($assigned,$n));
 }
-/** A rollout decision is data only; it never contains executable commands. */
+/** The failure a unit reports for this candidate, or null. Text from the unit is truncated. */
+function upgradeRolloutUnitFailure(array $m): ?array {
+    $failed=($m['status']??'')==='failed';
+    $last=is_array($m['last_failure']??null) ? $m['last_failure'] : [];
+    if (!$failed&&!$last) return null;
+    $parts=[];
+    $items=$failed ? ($m['failed']??[]) : ($last['failed']??[]);
+    foreach (array_slice(is_array($items)?$items:[],0,5) as $item) {
+        if (!is_array($item)) continue;
+        $text=static fn($v)=>is_scalar($v) ? substr((string)$v,0,120) : '';
+        $parts[]=['component'=>$text($item['component']??''),'reason'=>$text($item['reason']??'')];
+    }
+    // The unit's own failure time only identifies the event; it is never compared with central time.
+    $at=$last['at']??($m['checked_at']??0);
+    return ['current'=>$failed,'key'=>is_numeric($at)?(string)$at:'','parts'=>$parts];
+}
+/**
+ * Keep every failure of the candidate. A unit stays in 'failing' until it reports a fresh, healthy,
+ * verified result, so a retry in progress or a silent unit does not count as recovered.
+ * A failure that recovered between two reports still restarts the observation period.
+ */
+function upgradeRolloutTrackFailure(array &$state, string $ip, array $m, bool $recovered, string $candidate, int $generation, int $now): void {
+    $failure=upgradeRolloutUnitFailure($m);
+    if ($failure && ($state['failure_seen'][$ip]??null)!==$failure['key']) {
+        $state['failure_seen'][$ip]=$failure['key'];
+        $state['failure_log'][]=['ip'=>$ip,'revision'=>$candidate,'generation'=>$generation,'at'=>$now,'parts'=>$failure['parts']];
+        $state['failure_log']=array_slice($state['failure_log'],-50);
+        unset($state['healthy_since']);
+    }
+    if ($failure && $failure['current']) $state['failing'][$ip]=$now;
+    elseif ($recovered) {
+        unset($state['failing'][$ip]);
+        foreach ($state['failure_log']??[] as $i=>$entry)
+            if ($entry['ip']===$ip&&$entry['revision']===$candidate&&!isset($entry['recovered_at'])) $state['failure_log'][$i]['recovered_at']=$now;
+    }
+}
+/**
+ * A rollout decision is data only; it never contains executable commands.
+ * A test-unit failure holds the fleet. Test units keep running so they can retry, report, and
+ * take a newer revision that fixes the failure.
+ */
 function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, string $ip, string $offered, int $version, int $now): array {
     $generation=(int)($policy['generation']??0);
-    if (($state['generation']??-1)!==$generation) $state=['generation'=>$generation];
+    if (($state['generation']??-1)!==$generation) $state=['generation'=>$generation,'failure_log'=>$state['failure_log']??[]];
+    unset($state['failed']); // Derived below; older versions latched it until reset.
     $tests=$policy['canaries']??[];
     $base=['allowed'=>false,'generation'=>$generation,'reason'=>'Rollout paused'];
     if (($policy['paused']??true)!==false) {unset($state['healthy_since']);$state['last_observed_at']=$now;return $base;}
@@ -61,18 +102,25 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
         foreach ($tests as $test) {
             $r=$reports[$test]??[];$m=$r['software']['managed_upgrade']??[];
             $matches=($m['revision']??'')===$candidate&&($m['generation']??-1)===$generation;
-            if ($matches&&($m['status']??'')==='failed') $state['failed']=true;
             $problems=upgradeRolloutUnitProblems($r,$candidate,$generation,$now);
+            $age=is_int($r['received_at']??null) ? $now-$r['received_at'] : -1;
+            $checked=$m['health']['checked_at']??null;
+            $healthAge=is_numeric($checked) ? $now-(int)$checked : -1;
+            $recovered=($m['status']??'')==='verified'&&($m['health']['ok']??false)===true
+                &&$age>=0&&$age<=180&&$healthAge>=0&&$healthAge<=180;
+            if ($matches) upgradeRolloutTrackFailure($state,$test,$m,$recovered,$candidate,$generation,$now);
             $state['units'][$test]=$problems;
         }
-        // Enough healthy units promote; a failed upgrade on any unit still holds (see below).
+        // A unit removed from the test list no longer holds the fleet.
+        $state['failing']=array_intersect_key($state['failing']??[],array_flip($tests));
+        // Enough healthy units promote; a failing test unit still holds (see below).
         $ready=count($tests)-count(array_filter($state['units']));
         $healthy=$ready>=$required;
-        if (!$healthy || $now-($state['last_observed_at']??0)>180) unset($state['healthy_since']);
-        if ($healthy) $state['healthy_since']??=$now;
+        if (!$healthy || $state['failing'] || $now-($state['last_observed_at']??0)>180) unset($state['healthy_since']);
+        if ($healthy&&!$state['failing']) $state['healthy_since']??=$now;
         $state['last_observed_at']=$now;
         $soak=upgradeRolloutSoakSeconds($policy);
-        if (empty($state['failed'])&&$healthy&&$now-($state['healthy_since']??$now)>=$soak) {
+        if (!$state['failing']&&$healthy&&$now-($state['healthy_since']??$now)>=$soak) {
             $state['stable_revision']=$candidate;
             $state['stable_version']=$state['candidate_version'];
         }
@@ -83,14 +131,19 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     $state['units_checked_at']=$now;
     $isTest=in_array($ip,$tests,true);
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
-        && ($candidate===''||($state['stable_revision']??'')===$candidate) && $offered!==$candidate) {
+        && ($candidate===''||($state['stable_revision']??'')===$candidate
+            || (!empty($state['failing'])&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
+        // A promoted release that has since failed must not go back out to the fleet.
+        if (!empty($state['failing'])&&($state['stable_revision']??'')===$candidate) unset($state['stable_revision'],$state['stable_version']);
         $state['candidate_revision']=$offered;$state['candidate_version']=$version;$state['candidate_at']=$now;
         $detail='Candidate '.substr($offered,0,9).' nominated; the other test units install it at their next daily run';
-        unset($state['healthy_since'],$state['failed']);$state['last_observed_at']=$now;
+        unset($state['healthy_since'],$state['failing'],$state['failure_seen']);$state['last_observed_at']=$now;
     }
-    // A failed candidate stops the fleet as well as test retries until the operator resets it.
-    if (!empty($state['failed'])) return array_replace($base,['reason'=>'Test-machine failure; rollout held until reset',
-        'detail'=>'A test unit reported a failed upgrade of candidate '.substr((string)($state['candidate_revision']??''),0,9).'; see Upgrade rollout on the central server, then use Discard failed candidate and test latest']);
+    if (!empty($state['failing'])) {
+        $state['failed']=true;
+        $detail=count($state['failing']).' of '.count($tests).' test units failing candidate '.substr((string)($state['candidate_revision']??''),0,9).'; fleet held, test units keep running; see Upgrade rollout on the central server';
+        if (!$isTest) return array_replace($base,['reason'=>'Test-machine failure; fleet held until test machines recover','detail'=>$detail]);
+    }
     $target=$isTest?($state['candidate_revision']??''):($state['stable_revision']??'');
     return array_replace($base,['allowed'=>$target!=='','target_revision'=>$target,
         'cohort'=>$isTest?'canary':'fleet','reason'=>$target!==''?'Eligible pinned release':'Waiting for healthy test machines and observation period',

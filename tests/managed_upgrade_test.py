@@ -116,7 +116,7 @@ class ManagedTests(unittest.TestCase):
             result=json.loads(m.STATE.read_text())['managed_upgrade']
             self.assertEqual(result['status'],'failed');self.assertEqual(result['revision'],'a'*40)
             self.assertEqual(result['scheduler']['status'],'waiting')
-    def test_post_deployment_health_failure_is_latched(self):
+    def test_post_deployment_health_failure_is_rechecked_and_recovers(self):
         result=dict(status='verified',revision='a'*40,generation=1)
         state=self.root/'state.json';state.write_text(json.dumps({'managed_upgrade':result}))
         target=dict(revision='a'*40,generation=1,features=['runtime'])
@@ -124,8 +124,40 @@ class ManagedTests(unittest.TestCase):
         with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',return_value=False),patch.object(m,'record',side_effect=save):
             self.assertEqual(m.check_health(self.policy),1)
             self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'failed')
+            first=json.loads(state.read_text())['managed_upgrade']['last_failure']
+            self.assertEqual(first['failed'][0]['component'],'runtime')
+            self.assertEqual(m.check_health(self.policy),1)
+            again=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(again['status'],'failed');self.assertEqual(again['last_failure'],first)
+            m.healthy.return_value=True
             self.assertEqual(m.check_health(self.policy),0)
-            self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'failed')
+            result=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(result['status'],'verified');self.assertEqual(result['failed'],[])
+            self.assertTrue(result['health']['ok']);self.assertEqual(result['last_failure']['at'],first['at'])
+            # Receipts latched by older controllers recover too, and keep their failure.
+            save(dict(status='failed',revision='a'*40,generation=1,checked_at=5,failed=[{'component':'google','reason':m.HEALTH_FAILED}]))
+            self.assertEqual(m.check_health(self.policy),0)
+            result=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(result['status'],'verified');self.assertEqual(result['last_failure']['at'],5)
+
+    def test_health_check_cannot_clear_a_failed_installation(self):
+        state=self.root/'state.json'
+        state.write_text(json.dumps({'managed_upgrade':dict(status='failed',revision='a'*40,generation=1,failed=[{'component':'runtime','reason':'ValueError'}])}))
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'healthy',return_value=True),patch.object(m,'record') as record:
+            self.assertEqual(m.check_health(self.policy),0);record.assert_not_called()
+
+    def test_failed_candidate_is_retried_by_test_units_only(self):
+        import contextlib
+        for cohort,expected in (('canary',1),('fleet',0)):
+            with self.subTest(cohort),contextlib.ExitStack() as stack:
+                for p in self.daily_ready(): stack.enter_context(p)
+                (self.root/'missing.json').write_text(json.dumps({'managed_upgrade':dict(status='failed',revision='a'*40,generation=1)}))
+                m.gate.return_value['cohort']=cohort
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='')))
+                self.assertEqual(m.daily(self.policy),0)
+                self.assertEqual(execute.call_count,expected)
 
     def test_enrolled_upgrade_has_no_role_or_component_prompts(self):
         import standard_upgrade as u

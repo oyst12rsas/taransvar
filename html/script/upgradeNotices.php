@@ -57,7 +57,7 @@ function taraSecUpgradeView(array $status): array
     }
     $managed=$status['software']['managed_upgrade']??[];
     if (is_array($managed)&&($managed['status']??'')==='failed') {
-        $color='red';$messages[]='Daily upgrade failed verification; rollout is held for this candidate. See Upgrade rollout on the central server.';
+        $color='red';$messages[]='Daily upgrade failed verification; the fleet is held for this candidate until it recovers. See Upgrade rollout on the central server.';
     } elseif (is_array($managed)&&($managed['status']??'')==='pending') {
         if ($color==='green')$color='yellow';
         foreach($managed['pending']??[] as $entry) if(is_array($entry))
