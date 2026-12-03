@@ -48,11 +48,19 @@ On the receiving node, set `SSH_PYTHON_SIMULATOR_PORT="2222"` in
 `/etc/tarasecfw.conf`. Choose an unused TCP port in the existing honeypot range.
 
 In `/etc/tarasec/soc-isp-routing-pilot.conf`, set
-`SSH_PYTHON_SIMULATOR_SOURCE` to the sending router's IP as observed by the
-receiver on the test path. Apply the honeypot setup from the updated checkout.
-The simulated shell accepts dummy passwords only from the configured source.
-An absent pilot source leaves simulator logins disabled. Pilot login and command
-events are observations.
+`SSH_PYTHON_SIMULATOR_SOURCES` to the approved exit-point IP addresses observed
+by the receiver on the test path. Separate addresses with spaces or commas.
+Participants can run their own TaraSec routing exit point and register its
+observed egress address with the receiver before running the demo.
+
+```sh
+SSH_PYTHON_SIMULATOR_SOURCES="81.88.19.252 192.0.2.20"
+```
+
+Replace the example second address with the participant's actual egress IP.
+Apply the honeypot setup from the updated checkout. The simulated shell accepts
+dummy passwords from configured sources. An empty list leaves simulator logins
+disabled. Pilot login and command events are observations.
 
 ## With independent console recovery
 
