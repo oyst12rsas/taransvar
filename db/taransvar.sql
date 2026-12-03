@@ -1136,4 +1136,42 @@ CREATE TABLE issueReport (
     UNIQUE KEY idx_issue_report_event (issueId, eventId),
     KEY idx_issue_report_history (issueId, reportedAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE operationsCommand (
+    ruleKey CHAR(64) NOT NULL PRIMARY KEY,
+    argvTemplate TEXT NOT NULL,
+    params TEXT NOT NULL,
+    flag ENUM('always_run','always_ask','never') NOT NULL DEFAULT 'always_ask',
+    source VARCHAR(16) NOT NULL,
+    firstSeen DOUBLE NOT NULL,
+    lastProposed DOUBLE NULL,
+    timesProposed INT UNSIGNED NOT NULL DEFAULT 0,
+    timesRun INT UNSIGNED NOT NULL DEFAULT 0,
+    flagChangedBy VARCHAR(255) NULL,
+    flagChangedVia VARCHAR(32) NULL,
+    flagChangedAt DOUBLE NULL,
+    KEY idx_operations_command_flag (flag)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE operationsCommandAsk (
+    askId CHAR(36) NOT NULL PRIMARY KEY,
+    ruleKey CHAR(64) NOT NULL,
+    argv TEXT NOT NULL,
+    argvSha256 CHAR(64) NOT NULL,
+    issueKey VARCHAR(255) NULL,
+    approverRole ENUM('ai','soc','operator') NOT NULL,
+    allowedChoices TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    expectedResult TEXT NOT NULL,
+    recoveryPlan TEXT NOT NULL,
+    createdAt DOUBLE NOT NULL,
+    deadline DOUBLE NOT NULL,
+    decision ENUM('pending','no','run','always_ask','always_run','never','expired','rejected') NOT NULL DEFAULT 'pending',
+    decidedBy VARCHAR(255) NULL,
+    decidedVia VARCHAR(32) NULL,
+    decidedAt DOUBLE NULL,
+    outcome VARCHAR(64) NULL,
+    exitCode INT NULL,
+    consumedAt DOUBLE NULL,
+    KEY idx_operations_ask_pending (decision, deadline),
+    KEY idx_operations_ask_created (createdAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TRIGGER pendingWget_assistance_retry BEFORE UPDATE ON pendingWget FOR EACH ROW SET NEW.handled = IF(NEW.category = 'AssistanceRequest' AND NEW.reply IS NOT NULL AND TRIM(REPLACE(REPLACE(REPLACE(NEW.reply, CHAR(13), ''), CHAR(10), ''), CHAR(9), '')) <> 'ok', NULL, NEW.handled);

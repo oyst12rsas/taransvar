@@ -3,6 +3,7 @@ import sys
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parents[1] / 'misc'))
 import importlib.util
 import io
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -342,11 +343,14 @@ class UpgradeTests(unittest.TestCase):
             run.assert_any_call(['systemctl','enable','--now','tarasec-operations-agent.timer'])
 
     def test_failed_model_probe_shows_only_allowlisted_diagnostics(self):
-        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
+        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect","model_url":"https://user:password-secret@flowise.example:8443/chatflow-secret?token=query-secret#fragment-secret"}')
         u.MODE.write_text('demo\n')
         report={'code':'authentication_failed','stage':'model_request','http_status':401,'message':'private-secret'}
         with patch.object(u,'configure_operations_model',return_value=True),patch.object(u,'ensure_operations_activity',return_value='active'),patch.object(u.subprocess,'run',return_value=Mock(returncode=1,stdout=u.json.dumps(report))) as probe,patch.object(u,'run') as run,patch('sys.stdout',new=io.StringIO()) as output:
             result=u.activate_operations(self.root/'backup',root=self.root)
+        self.assertIn('Model check destination: https://flowise.example:8443\n', output.getvalue())
+        for private in ('user:', 'password-secret', 'chatflow-secret', 'query-secret', 'fragment-secret'):
+            self.assertNotIn(private, output.getvalue())
         self.assertIn('authentication_failed',output.getvalue());self.assertIn('401',output.getvalue())
         self.assertNotIn('private-secret',output.getvalue());self.assertEqual(result['connection_check'],'authentication_failed')
         self.assertIn('--deployed-runtime',probe.call_args.args[0]);run.assert_not_called()
@@ -610,7 +614,9 @@ class UpgradeTests(unittest.TestCase):
         self.assertFalse((self.root/'backup/taransvar.sql').exists())
 
     def test_current_schema_needs_no_dump_or_space(self):
-        with patch.object(u.shutil,'which',side_effect=lambda name:name),patch.object(u,'run',return_value=Mock(stdout='100')) as run,patch.object(u.shutil,'disk_usage') as disk:
+        # Use the checkout's latest migration so a new schema version cannot stale this test.
+        latest=max(map(int,re.findall(r'^#version\s+(\d+)\b',(u.REPO/'misc/install.sql').read_text(),re.M)))
+        with patch.object(u.shutil,'which',side_effect=lambda name:name),patch.object(u,'run',return_value=Mock(stdout=str(latest))) as run,patch.object(u.shutil,'disk_usage') as disk:
             result=u.apply_feature('database',self.root/'backup')
         self.assertEqual(result['migration'],'not_needed')
         self.assertEqual(run.call_count,1)
@@ -622,6 +628,48 @@ class UpgradeTests(unittest.TestCase):
                 u.apply_feature('database',self.root/'backup')
         self.assertEqual(run.call_count,2)
         self.assertFalse((self.root/'backup/taransvar.sql.partial').exists())
+
+    def _dump_with_row_skipping(self, supported):
+        calls = []
+        def execute(argv, **kwargs):
+            calls.append(list(map(str, argv)))
+            if 'stdout' in kwargs:
+                kwargs['stdout'].write(b'-- Dump completed\n'); return Mock()
+            if 'SELECT dbVersion FROM setup' in argv: return Mock(stdout='1')
+            if any('information_schema' in str(a) for a in argv): return Mock(stdout='1024')
+            return Mock(stdout='')
+        output = io.StringIO()
+        with patch.object(u.shutil, 'which', side_effect=lambda name: name), \
+             patch.object(u, 'dump_can_skip_table_data', return_value=supported), \
+             patch.object(u.shutil, 'disk_usage', return_value=Mock(free=1024**3)), \
+             patch.object(u, 'run', side_effect=execute), patch('sys.stdout', new=output):
+            u.apply_feature('database', self.root / 'backup')
+        size_query = next(a for c in calls for a in c if 'information_schema' in a)
+        dump_argv = next(c for c in calls if c[0] == 'mariadb-dump')
+        return size_query, dump_argv, output.getvalue()
+
+    def test_premigration_dump_skips_bulk_telemetry_rows_when_supported(self):
+        size_query, dump_argv, text = self._dump_with_row_skipping(True)
+        for table in u.BULK_TELEMETRY_TABLES:
+            self.assertIn(f"table_name<>'{table}'", size_query)
+            self.assertIn(f'--ignore-table-data=taransvar.{table}', dump_argv)
+        self.assertEqual(dump_argv[-1], 'taransvar')
+        self.assertIn('keeps the table definitions but not the rows', text)
+        self.assertTrue((self.root / 'backup/taransvar.sql').exists())
+
+    def test_premigration_dump_stays_full_without_row_skipping_support(self):
+        size_query, dump_argv, text = self._dump_with_row_skipping(False)
+        self.assertNotIn('table_name<>', size_query)
+        self.assertFalse(any(a.startswith('--ignore-table-data') for a in dump_argv))
+        self.assertNotIn('not the rows', text)
+
+    def test_dump_row_skipping_probe_fails_closed(self):
+        with patch.object(u.subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertFalse(u.dump_can_skip_table_data('mysqldump'))
+        with patch.object(u.subprocess, 'run', return_value=Mock(returncode=0, stdout='--ignore-table=name')):
+            self.assertFalse(u.dump_can_skip_table_data('mysqldump'))
+        with patch.object(u.subprocess, 'run', return_value=Mock(returncode=0, stdout='--ignore-table-data=name')):
+            self.assertTrue(u.dump_can_skip_table_data('mariadb-dump'))
 
     def test_production_refuses_active_services(self):
         with patch.object(u, 'settings', return_value={}), patch.object(u.subprocess, 'run', return_value=Mock(returncode=0)):
@@ -888,6 +936,17 @@ class UpgradeTests(unittest.TestCase):
                 u.apply_feature('runtime',self.root/'backup')
             refresh=['bash',u.REPO/'misc/setup_manager_ssh.sh','--refresh-only']
             self.assertEqual(refresh in [c.args[0] for c in run.call_args_list], present)
+
+    def test_runtime_repoints_launcher_only_from_a_git_checkout(self):
+        # Managed upgrades run from a temporary release export without .git.
+        for checkout in (True, False):
+            repo = self.root / ('checkout' if checkout else 'export'); (repo / 'misc').mkdir(parents=True)
+            if checkout: (repo / '.git').mkdir()
+            with patch.object(u,'REPO',repo),patch.object(u,'backup'),patch.object(u,'copy_tree'),patch.object(u,'atomic'),patch.object(u,'run') as run,\
+                 patch('install_operations_reporter_bridge.patched_source',return_value=''),patch.object(Path,'read_text',return_value=''):
+                u.apply_feature('runtime',self.root/'backup')
+            launcher=['bash',repo/'misc/setup_upgrade_source.sh',repo]
+            self.assertEqual(launcher in [c.args[0] for c in run.call_args_list], checkout)
 
     def test_existing_honeypot_uses_refresh_only_without_confirmation_or_policy_write(self):
         with patch.object(u,'settings',return_value={'SSH_PORT':'5822'}),patch.object(u,'existing_honeypot_setup',return_value=True),patch('builtins.input',side_effect=AssertionError('Refresh must not prompt for migration')),patch.object(u,'run') as run,patch.object(u,'set_setting') as write,patch('sys.stdout',new=io.StringIO()):

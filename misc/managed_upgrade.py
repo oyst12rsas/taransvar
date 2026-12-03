@@ -25,6 +25,7 @@ INSTALL = Path('/usr/local/lib/tarasec-upgrade')
 CORE = ('tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
         'ssh-key', 'ssh-auth', 'ssh-window', 'honeypot')
 SHA = re.compile(r'[a-f0-9]{40}')
+HEALTH_FAILED = 'Post-deployment health failed'
 PATHS = {'database': ('misc/install.sql',), 'runtime': ('misc/',),
          'taralink': ('taralink/',), 'gatekeeper': ('html/',),
          'google': ('misc/install_agent_approvals.sh', 'misc/ssh_port_setup.py', 'misc/ssh_honeypot_route.py', 'misc/agent_approval_worker.py', 'misc/ssh_device_enrollment.py', 'misc/ssh_enrollment_source.py',
@@ -72,8 +73,47 @@ def record(result, scheduler_only=False):
         atomic(software, data, 0o644)
 
 
-def scheduler_notice(status, reason):
-    record({'scheduler':{'status':status,'reason':reason,'checked_at':time.time()}},scheduler_only=True)
+def note_failure(result):
+    # Survives recovery, so central sees a failure that cleared between two reports.
+    result['last_failure'] = {'at': time.time(), 'failed': result['failed'][:5]}
+
+
+def scheduler_notice(status, reason, **extra):
+    record({'scheduler':{'status':status,'reason':reason,'checked_at':time.time(),**extra}},scheduler_only=True)
+
+
+BUSY_RETRY_SECONDS = 3600
+LOCK_WAIT_SECONDS = 120
+
+
+class Busy(Exception): pass
+
+
+def busy_notice(reason):
+    # Busy is never a failure: it does not hold other machines, and is retried in an hour.
+    scheduler_notice('waiting', reason, retry_at=time.time()+BUSY_RETRY_SECONDS)
+    print('Daily upgrade busy, retrying in one hour: '+reason)
+
+
+def wait_for_lock(lock):
+    deadline = time.monotonic()+LOCK_WAIT_SECONDS
+    while True:
+        try: return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= deadline: raise Busy('Another upgrade task is running') from None
+            time.sleep(1)
+
+
+def retry_when_due():
+    """Called by the minute health check: start the daily service once when a busy retry is due."""
+    try: scheduler = json.loads(STATE.read_text()).get('managed_upgrade', {}).get('scheduler', {})
+    except (OSError, ValueError): return False
+    due = scheduler.get('retry_at')
+    if scheduler.get('status') != 'waiting' or type(due) not in (int, float) or time.time() < due: return False
+    # Claim it first, so a run which ends without a new notice is not started every minute.
+    scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300])
+    subprocess.run(['systemctl', 'start', '--no-block', 'tarasec-managed-upgrade.service'], check=False)
+    return True
 
 
 def git(policy, *args, **kwargs):
@@ -299,11 +339,13 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
     selected, excluded = feature_plan(policy, release, cohort)
     result = dict(status='running', revision=revision, generation=generation, checked_at=time.time(),
                   withheld_tasks=[], pending=[], failed=[], cohort=cohort)
+    if (previous_result.get('revision'), previous_result.get('generation')) == (revision, generation) and previous_result.get('last_failure'):
+        result['last_failure'] = previous_result['last_failure']
     backup = STATE.parent/'backups'/('daily-'+str(int(time.time())))
     # Existing upgrade and daily workers share the same mutation lock.
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'upgrade.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        wait_for_lock(lock)
         state = u.load_state()
         state['managed_upgrade'] = result
         record(result)
@@ -352,6 +394,7 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
             result['health']={'ok':True,'checked_at':time.time()}
             prior = previous_result
             result['verified_at'] = prior.get('verified_at', time.time()) if prior.get('revision') == revision else time.time()
+        if result['failed']: note_failure(result)
         record(result)
         if result['status']=='verified' and 'runtime' in selected and INSTALL.exists():
             for source in (repo/'misc').glob('*.py'):
@@ -372,7 +415,11 @@ def check_health(policy):
         except BlockingIOError: return 0
         state=json.loads(STATE.read_text()) if STATE.exists() else {}
         result=state.get('managed_upgrade',{})
-        if result.get('status')!='verified': return 0
+        # A health failure keeps being rechecked and may recover. A failed installation may not:
+        # only a new upgrade run can show that the release was installed.
+        failures=result.get('failed') or []
+        rechecking=result.get('status')=='failed' and bool(failures) and all(f.get('reason')==HEALTH_FAILED for f in failures)
+        if result.get('status')!='verified' and not rechecking: return 0
         try:
             target=private_json(INSTALL/'health-target.json')
             if (target.get('revision'),target.get('generation'))!=(result.get('revision'),result.get('generation')):
@@ -383,7 +430,13 @@ def check_health(policy):
         result['health']={'ok':not failed,'checked_at':time.time()}
         if failed:
             result['status']='failed'
-            result['failed']=[{'component':name,'reason':'Post-deployment health failed'} for name in failed]
+            result['failed']=[{'component':name,'reason':HEALTH_FAILED} for name in failed]
+            if not rechecking: note_failure(result)
+        elif rechecking:
+            result.update(status='verified',failed=[],verified_at=time.time())
+            # An older controller latched the failure without last_failure.
+            result.setdefault('last_failure',{'at':result.get('checked_at',time.time()),'failed':failures[:5]})
+            result['last_failure']['recovered_at']=time.time()
         record(result)
         return 1 if failed else 0
 
@@ -431,7 +484,7 @@ def daily_step(stage, action, *args, **kwargs):
         raise DailyBlocked(stage, error) from None
 
 
-def daily(policy):
+def daily(policy, *, manual=False):
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
         daily_step('Central local identity refresh',refresh_rollout_local_addresses)
     before = json.loads(STATE.read_text()).get('managed_upgrade', {}) if STATE.exists() else {}
@@ -447,15 +500,18 @@ def daily(policy):
     generation = decision.get('generation', 0)
     if decision.get('allowed') is not True or not isinstance(target, str) or not SHA.fullmatch(target):
         reason=str(decision.get('reason','rollout not ready'))
+        if isinstance(decision.get('detail'),str) and decision['detail']:
+            reason=(reason+': '+decision['detail'])[:300]  # central explains why (counts only, no other units)
         scheduler_notice('waiting',reason)
         print('Daily upgrade waiting: '+reason)
         return 0
-    if before.get('revision') == target and before.get('generation') == generation and before.get('status') == 'failed':
+    # Test units retry a failed candidate every night; fleet units wait for a new decision.
+    if (decision.get('cohort') != 'canary' and before.get('revision') == target
+            and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         return 0
-    if not daily_step('Local activity evidence',quiet,policy):
-        scheduler_notice('waiting','Waiting for quiet activity and inactive sessions')
-        print('Daily upgrade waiting for quiet activity and inactive sessions.')
+    if not manual and not daily_step('Local activity evidence',quiet,policy):
+        busy_notice('Waiting for quiet activity and inactive sessions')
         return 0
     if collab_frozen(policy):
         scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
@@ -466,9 +522,12 @@ def daily(policy):
         daily_step('Release archive',export_release,policy, target, repo)
         # Recheck pause/generation and activity after download/export, immediately before dispatch.
         latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
-        if (latest.get('allowed') is not True or latest.get('target_revision')!=target or latest.get('generation')!=generation or latest.get('cohort')!=decision.get('cohort') or not daily_step('Local activity recheck',quiet,policy)
+        if (latest.get('allowed') is not True or latest.get('target_revision')!=target or latest.get('generation')!=generation or latest.get('cohort')!=decision.get('cohort')
                 or collab_frozen(policy)):
-            scheduler_notice('waiting','Rollout, activity or freeze changed before dispatch')
+            scheduler_notice('waiting','Rollout or freeze changed before dispatch')
+            return 0
+        if not manual and not daily_step('Local activity recheck',quiet,policy):
+            busy_notice('Activity started before dispatch')
             return 0
         # Execute only a controller from a revision which has passed this unit's central gate.
         try:
@@ -483,7 +542,9 @@ def daily(policy):
                 stdout=diagnostic(getattr(error,'stdout','')),stderr=diagnostic(getattr(error,'stderr',''))))
             current=json.loads(STATE.read_text()).get('managed_upgrade',{}) if STATE.exists() else {}
             if current.get('revision')!=target or current.get('generation')!=generation or current.get('status')!='failed':
-                record(dict(status='failed', revision=target, generation=generation, checked_at=time.time(), failed=[{'component':'release','reason':'Execution failed or timed out'}]))
+                failure=dict(status='failed', revision=target, generation=generation, checked_at=time.time(), failed=[{'component':'release','reason':'Execution failed or timed out'}])
+                note_failure(failure)
+                record(failure)
             raise DailyBlocked('Pinned release execution',error) from None
         print(result.stdout)
         if result.stderr: print('See component service journals for additional diagnostics.')
@@ -526,7 +587,7 @@ def prepare_rollout_web(source):
     directory.mkdir(parents=True,exist_ok=True,mode=0o770)
     os.chown(directory,0,grp.getgrnam('www-data').gr_gid);os.chmod(directory,0o770)
     if not (directory/'policy.json').exists():
-        atomic(directory/'policy.json',dict(paused=True,canaries=[],generation=1,soak_seconds=86400),0o660)
+        atomic(directory/'policy.json',dict(paused=True,canaries=[],generation=1,soak_seconds=82800),0o660)
         os.chown(directory/'policy.json',0,grp.getgrnam('www-data').gr_gid)
     web=Path('/var/www/html')
     if not (web/'dbfunc.php').is_file(): raise ValueError('Central Gatekeeper web root is not configured')
@@ -592,22 +653,29 @@ def enroll_locked(source, roles, admin_user, reassign=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('daily','apply','check'))
+    parser.add_argument('command', choices=('daily','manual','apply','check'))
     parser.add_argument('--revision'); parser.add_argument('--generation', type=int, default=0)
     parser.add_argument('--cohort',choices=('canary','fleet'),default='fleet')
     args=parser.parse_args(argv)
     if os.geteuid()!=0: raise ValueError('Run as root')
     policy=private_json(POLICY)
     if policy.get('enabled') is not True: return 0
-    if args.command=='check': return check_health(policy)
+    if args.command=='check':
+        answer=check_health(policy)
+        retry_when_due()
+        return answer
     if args.command=='apply':
         if not args.revision or not SHA.fullmatch(args.revision): raise ValueError('Invalid pinned revision')
-        answer=converge(policy,args.revision,args.generation,Path(__file__).resolve().parent.parent,args.cohort)
+        try: answer=converge(policy,args.revision,args.generation,Path(__file__).resolve().parent.parent,args.cohort)
+        except Busy as error:
+            # Exit 0: an older controller records any other exit as a failed release.
+            busy_notice(str(error))
+            return 0
         print(json.dumps(answer)); return 1 if answer['status']=='failed' else 0
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'daily.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try: return daily(policy)
+        try: return daily(policy, manual=args.command == 'manual')
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'

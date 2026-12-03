@@ -10,6 +10,11 @@
 set -euo pipefail
 [[ ${EUID:-$(id -u)} -eq 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
 checkout="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+if ! git -C "$checkout" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    # A release export (managed upgrade) is temporary: leave the launcher as it is.
+    echo "Not a git checkout ($checkout); upgrade launcher unchanged."
+    exit 0
+fi
 target=${TARASEC_UPGRADE_SOURCE:-/opt/tarasec/src}
 launcher=${TARASEC_LAUNCHER:-/usr/local/sbin/tarasec}
 

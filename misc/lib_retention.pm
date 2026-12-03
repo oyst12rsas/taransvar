@@ -8,7 +8,9 @@ our @EXPORT_OK = qw(read_policy retention_plan run_retention);
 sub read_policy {
     my ($path) = @_;
     my %cfg = (ENABLED => 1, TELEMETRY_DAYS => 30, THREAT_DAYS => 90,
+        TRAFFIC_DAYS => 7, STATUS_LOG_DAYS => 7,
         BATCH_ROWS => 1000, BATCHES_PER_TABLE => 20, TIME_BUDGET_SECONDS => 45);
+    my %set;
     if (defined($path) && -e $path) {
         open my $fh, '<', $path or die "Cannot read retention policy: $!\n";
         while (<$fh>) {
@@ -18,11 +20,16 @@ sub read_policy {
             die "Invalid retention option: $key\n" unless exists $cfg{$key};
             die "Invalid value for $key\n" unless defined($value) && $value =~ /^\d+$/;
             $cfg{$key} = 0 + $value;
+            $set{$key} = 1;
         }
         close $fh;
     }
+    # An older policy file had one value for all telemetry: never shorten the owner's choice.
+    for my $key (qw(TRAFFIC_DAYS STATUS_LOG_DAYS)) {
+        $cfg{$key} = $cfg{TELEMETRY_DAYS} if $set{TELEMETRY_DAYS} && !$set{$key};
+    }
     die "ENABLED must be 0 or 1\n" unless $cfg{ENABLED} <= 1;
-    for my $key (qw(TELEMETRY_DAYS THREAT_DAYS)) {
+    for my $key (qw(TELEMETRY_DAYS THREAT_DAYS TRAFFIC_DAYS STATUS_LOG_DAYS)) {
         die "$key must be 1..3650 days\n" unless $cfg{$key} >= 1 && $cfg{$key} <= 3650;
     }
     die "THREAT_DAYS must be at least TELEMETRY_DAYS\n"
@@ -40,6 +47,7 @@ sub qi {
     return "`$name`";
 }
 
+# DHCP assignments are never deleted here: an ISP may have a legal duty to keep them.
 # Only append-only telemetry is eligible. No identity, permissions, accounting,
 # infection, incident, assistance or delivery-queue tables are removed.
 sub retention_plan {
@@ -48,7 +56,6 @@ sub retention_plan {
         [traffic => 'trafficId', 'created'],
         [syslogThreat => 'syslogThreatId', 'created', 'handled'],
         [syslog => 'syslogId', 'created'],
-        [dhcpEvent => 'dhcpEventId', 'seenAt', 'handled'],
         [dmesg => 'dmesgId', 'created'],
         [partnerRouterStatusLog => 'ip', 'created'],
         [aiResponse => 'aiResponseId', 'created'],
@@ -91,7 +98,8 @@ sub retention_plan {
         }
         push @plan, {table => $table, id => $id, date => $date,
             composite => ($table eq 'partnerRouterStatusLog'),
-            days => $table eq 'syslogThreat' ? $cfg->{THREAT_DAYS} : $cfg->{TELEMETRY_DAYS},
+            days => $cfg->{{syslogThreat => 'THREAT_DAYS', traffic => 'TRAFFIC_DAYS',
+                partnerRouterStatusLog => 'STATUS_LOG_DAYS'}->{$table} // 'TELEMETRY_DAYS'},
             where => join(' AND ', @where), dates => $cols->{lastSeen} ? 2 : 1};
     }
     return \@plan;
@@ -176,7 +184,17 @@ sub run_retention {
                 }
             }
             my $count;
-            if ($apply) {
+            if ($apply && !$p->{composite} && $where =~ /NOT EXISTS/) {
+                # MariaDB runs NOT EXISTS in a DELETE once per row. On an unindexed evidence
+                # table that exceeds the statement limit; a SELECT reads the table once.
+                my $ids = $dbh->selectcol_arrayref('SELECT ' . qi($id) . ' FROM ' . qi($table)
+                    . ' WHERE ' . $where . ' LIMIT ' . $cfg->{BATCH_ROWS}, undef, @bind);
+                my $fresh = '`' . $p->{date} . '` < ?' . ($p->{dates} == 2
+                    ? ' AND (`lastSeen` IS NULL OR `lastSeen` < ?)' : '');
+                $count = @$ids ? 0 + $dbh->do('DELETE FROM ' . qi($table) . ' WHERE ' . qi($id)
+                    . ' IN (' . join(',', ('?') x @$ids) . ") AND $fresh", undef,
+                    @$ids, ($cutoff{$table}) x $p->{dates}) : 0;
+            } elsif ($apply) {
                 $count = 0 + $dbh->do('DELETE FROM ' . qi($table) . ' WHERE ' . $where
                     . ' LIMIT ' . $cfg->{BATCH_ROWS}, undef, @bind);
             } else {

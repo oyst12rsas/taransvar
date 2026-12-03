@@ -116,7 +116,7 @@ class ManagedTests(unittest.TestCase):
             result=json.loads(m.STATE.read_text())['managed_upgrade']
             self.assertEqual(result['status'],'failed');self.assertEqual(result['revision'],'a'*40)
             self.assertEqual(result['scheduler']['status'],'waiting')
-    def test_post_deployment_health_failure_is_latched(self):
+    def test_post_deployment_health_failure_is_rechecked_and_recovers(self):
         result=dict(status='verified',revision='a'*40,generation=1)
         state=self.root/'state.json';state.write_text(json.dumps({'managed_upgrade':result}))
         target=dict(revision='a'*40,generation=1,features=['runtime'])
@@ -124,8 +124,94 @@ class ManagedTests(unittest.TestCase):
         with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',return_value=False),patch.object(m,'record',side_effect=save):
             self.assertEqual(m.check_health(self.policy),1)
             self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'failed')
+            first=json.loads(state.read_text())['managed_upgrade']['last_failure']
+            self.assertEqual(first['failed'][0]['component'],'runtime')
+            self.assertEqual(m.check_health(self.policy),1)
+            again=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(again['status'],'failed');self.assertEqual(again['last_failure'],first)
+            m.healthy.return_value=True
             self.assertEqual(m.check_health(self.policy),0)
-            self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'failed')
+            result=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(result['status'],'verified');self.assertEqual(result['failed'],[])
+            self.assertTrue(result['health']['ok']);self.assertEqual(result['last_failure']['at'],first['at'])
+            # Receipts latched by older controllers recover too, and keep their failure.
+            save(dict(status='failed',revision='a'*40,generation=1,checked_at=5,failed=[{'component':'google','reason':m.HEALTH_FAILED}]))
+            self.assertEqual(m.check_health(self.policy),0)
+            result=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(result['status'],'verified');self.assertEqual(result['last_failure']['at'],5)
+
+    def test_health_check_cannot_clear_a_failed_installation(self):
+        state=self.root/'state.json'
+        state.write_text(json.dumps({'managed_upgrade':dict(status='failed',revision='a'*40,generation=1,failed=[{'component':'runtime','reason':'ValueError'}])}))
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'healthy',return_value=True),patch.object(m,'record') as record:
+            self.assertEqual(m.check_health(self.policy),0);record.assert_not_called()
+
+    def test_busy_activity_schedules_hourly_retry_without_a_failure(self):
+        import contextlib
+        for answers in ([False],[True,False]):
+            with self.subTest(answers),contextlib.ExitStack() as stack:
+                for p in self.daily_ready(): stack.enter_context(p)
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+                stack.enter_context(patch.object(m,'quiet',side_effect=answers))
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run'))
+                record=stack.enter_context(patch.object(m,'record'))
+                self.assertEqual(m.daily(self.policy),0)
+                execute.assert_not_called();record.assert_called_once()
+                notice=record.call_args[0][0]['scheduler']
+                self.assertEqual(notice['status'],'waiting')
+                self.assertAlmostEqual(notice['retry_at'],m.time.time()+3600,delta=5)
+
+    def test_manual_upgrade_dispatches_without_activity_checks(self):
+        import contextlib
+        with contextlib.ExitStack() as stack:
+            for context in self.daily_ready():
+                stack.enter_context(context)
+            stack.enter_context(patch.object(m, 'refresh_rollout_local_addresses'))
+            quiet = stack.enter_context(patch.object(m, 'quiet', return_value=False))
+            stack.enter_context(patch.object(m, 'collab_freeze', return_value=False))
+            stack.enter_context(patch.object(m, 'export_release'))
+            execute = stack.enter_context(patch.object(m, 'run', return_value=Mock(stdout='', stderr='')))
+            self.assertEqual(m.daily(self.policy, manual=True), 0)
+            quiet.assert_not_called()
+            execute.assert_called_once()
+            self.assertEqual(m.gate.call_count, 2)
+
+    def test_taken_lock_is_busy_not_a_failed_release(self):
+        import fcntl
+        with (self.root/'l').open('w') as held,(self.root/'l').open('w') as lock:
+            fcntl.flock(held,fcntl.LOCK_EX)
+            with patch.object(m,'LOCK_WAIT_SECONDS',0),self.assertRaises(m.Busy): m.wait_for_lock(lock)
+            def release(_): fcntl.flock(held,fcntl.LOCK_UN)
+            with patch.object(m.time,'sleep',side_effect=release) as slept: m.wait_for_lock(lock)
+            slept.assert_called_once()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'private_json',return_value={'enabled':True}),patch.object(m,'converge',side_effect=m.Busy('x')),patch.object(m,'record') as record:
+            self.assertEqual(m.main(['apply','--revision','a'*40]),0)
+            self.assertTrue(record.call_args[1]['scheduler_only']);self.assertIn('retry_at',record.call_args[0][0]['scheduler'])
+
+    def test_busy_retry_starts_once_when_due(self):
+        state=self.root/'state.json'
+        def write(due): state.write_text(json.dumps({'managed_upgrade':{'status':'verified','scheduler':{'status':'waiting','reason':'busy','retry_at':due}}}))
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start:
+            write(m.time.time()+60);self.assertFalse(m.retry_when_due());start.assert_not_called()
+            write(m.time.time()-1);self.assertTrue(m.retry_when_due())
+            self.assertFalse(m.retry_when_due());start.assert_called_once()
+            self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'verified')
+            write('soon');self.assertFalse(m.retry_when_due())
+
+    def test_failed_candidate_is_retried_by_test_units_only(self):
+        import contextlib
+        for cohort,expected in (('canary',1),('fleet',0)):
+            with self.subTest(cohort),contextlib.ExitStack() as stack:
+                for p in self.daily_ready(): stack.enter_context(p)
+                (self.root/'missing.json').write_text(json.dumps({'managed_upgrade':dict(status='failed',revision='a'*40,generation=1)}))
+                m.gate.return_value['cohort']=cohort
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='')))
+                self.assertEqual(m.daily(self.policy),0)
+                self.assertEqual(execute.call_count,expected)
 
     def test_enrolled_upgrade_has_no_role_or_component_prompts(self):
         import standard_upgrade as u
@@ -133,7 +219,7 @@ class ManagedTests(unittest.TestCase):
         state=dict(roles=['node'],features={},history=[])
         with patch.object(u.os,'geteuid',return_value=0),patch.object(m,'POLICY',policy),patch.object(u,'load_state',return_value=state),patch.object(u,'read_mode',return_value='demo'),patch.object(u,'existing_google_setup',return_value=True),patch.object(u,'detect_roles',side_effect=AssertionError('Assigned roles are immutable')),patch('builtins.input',side_effect=AssertionError('No recurring questions')),patch.object(u.subprocess,'run',return_value=Mock(returncode=0)) as execute:
             self.assertEqual(u.main(['upgrade']),0)
-            execute.assert_called_once_with(['python3','/usr/local/lib/tarasec-upgrade/managed_upgrade.py','daily'])
+            execute.assert_called_once_with(['python3', str(u.REPO / 'misc/managed_upgrade.py'), 'manual'])
             with self.assertRaises(SystemExit):u.main(['upgrade','--roles','gateway'])
     def test_daily_enrollment_reuses_the_existing_role_assignment(self):
         import standard_upgrade as u
@@ -153,7 +239,10 @@ class ManagedTests(unittest.TestCase):
             with patch.object(m,'POLICY',self.root/'not-enrolled'),patch.object(m,'enroll') as enroll,patch.object(u,'load_state',return_value=state),patch.object(u,'read_mode',return_value='production'),patch.object(u.os,'geteuid',return_value=0),patch.object(u,'existing_google_setup',return_value=True),patch.object(u,'detect_roles',return_value=['database','node']),patch.object(u.sys.stdin,'isatty',return_value=False),patch('builtins.input',side_effect=AssertionError('No upgrade prompts')),patch.object(u.subprocess,'run',return_value=Mock(returncode=0)) as execute:
                 self.assertEqual(u.main(['upgrade',*flags]),0)
                 self.assertEqual(enroll.call_args.args[1],['database','node'])
-                execute.assert_called_once_with(['python3','/usr/local/lib/tarasec-upgrade/managed_upgrade.py','daily'])
+                if flags:
+                    execute.assert_called_once_with(['python3', '/usr/local/lib/tarasec-upgrade/managed_upgrade.py', 'daily'])
+                else:
+                    execute.assert_called_once_with(['python3', str(u.REPO / 'misc/managed_upgrade.py'), 'manual'])
 
     def test_default_first_run_without_sudo_does_not_enroll_or_execute(self):
         import standard_upgrade as u

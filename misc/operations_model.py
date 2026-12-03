@@ -2,6 +2,8 @@
 import json
 import urllib.request
 
+OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+
 
 def decision_schema(diagnostics=None, procedures=None, tools=None):
     def obj(properties):
@@ -27,13 +29,18 @@ def decision_schema(diagnostics=None, procedures=None, tools=None):
     return schema
 
 
-def direct_payload(policy,prompt):
+APPROVAL_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['verdict', 'reason'],
+                   'properties': {'verdict': {'type': 'string', 'enum': ['run', 'no']},
+                                  'reason': {'type': 'string'}}}
+
+
+def direct_payload(policy,prompt,schema=None,schema_name='tarasec_operations_decision'):
     name=policy.get('openai_model')
     if not isinstance(name,str) or not name.strip():
         raise ValueError('Configure the direct OpenAI model name')
     payload = {'model':name,'messages':[{'role':'user','content':prompt}],
         'response_format':{'type':'json_schema','json_schema':{
-            'name':'tarasec_operations_decision','strict':True,'schema':decision_schema(policy.get('_remaining_diagnostics'), policy.get('_eligible_procedures'), policy.get('_available_tools'))}}}
+            'name':schema_name,'strict':True,'schema':schema or decision_schema(policy.get('_remaining_diagnostics'), policy.get('_eligible_procedures'), policy.get('_available_tools'))}}}
 
     effort = policy.get('reasoning_effort', 'low' if name == 'gpt-5-mini' else None)
     if effort is not None:
@@ -52,11 +59,11 @@ def parse_direct_response(body):
     return {key:value for key,value in decision.items() if value is not None}
 
 
-def direct_model(policy,prompt,trusted):
-    payload=direct_payload(policy,prompt)
+def direct_model(policy,prompt,trusted,schema=None,schema_name='tarasec_operations_decision'):
+    payload=direct_payload(policy,prompt,schema,schema_name)
     key=trusted(policy['openai_key_file']).read_text().strip()
     if not key:raise ValueError('Direct OpenAI key is empty')
-    request=urllib.request.Request('https://api.openai.com/v1/chat/completions',
+    request=urllib.request.Request(OPENAI_CHAT_URL,
         data=json.dumps(payload).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+key})
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):return None

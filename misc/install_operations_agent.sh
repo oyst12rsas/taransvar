@@ -10,7 +10,10 @@ if [[ ! -d /etc/tarasec ]]; then
     install -d -o root -g root -m 0700 /etc/tarasec
 fi
 install -d -o root -g root -m 0700 /var/lib/tarasec-operations
-install -o root -g root -m 0755 "$source_dir/operations_agent.py" "$source_dir/operations_activity.py" "$source_dir/operations_observer.py" "$source_dir/operations_diagnostics.py" "$source_dir/operations_actions.py" "$source_dir/operations_prompt.py" "$source_dir/operations_model_probe.py" "$source_dir/operations_collectors.py" "$source_dir/operations_model.py" "$source_dir/operations_model_errors.py" "$source_dir/install_operations_reporter_bridge.py" "$source_dir/operations_policy.py" "$source_dir/operations_reboot.py" "$source_dir/operations_schedule.py" "$source_dir/operations_reporting.py" "$source_dir/operations_issues.py" "$source_dir/operations_manual.py" "$source_dir/operations_manual_issues.pl" "$source_dir/operations_deployment.py" "$source_dir/operations_upgrade.py" "$source_dir/operations_tools.py" "$source_dir/configure_operations_journal.py" "$source_dir/configure_operations_direct_probe.py" /usr/local/lib/tarasec-operations/
+install -o root -g root -m 0755 "$source_dir/operations_agent.py" "$source_dir/operations_activity.py" "$source_dir/operations_observer.py" "$source_dir/operations_diagnostics.py" "$source_dir/operations_actions.py" "$source_dir/operations_prompt.py" "$source_dir/operations_model_probe.py" "$source_dir/operations_collectors.py" "$source_dir/operations_model.py" "$source_dir/operations_model_errors.py" "$source_dir/install_operations_reporter_bridge.py" "$source_dir/operations_policy.py" "$source_dir/operations_reboot.py" "$source_dir/operations_schedule.py" "$source_dir/operations_reporting.py" "$source_dir/operations_issues.py" "$source_dir/operations_manual.py" "$source_dir/operations_manual_issues.pl" "$source_dir/operations_deployment.py" "$source_dir/operations_upgrade.py" "$source_dir/operations_tools.py" "$source_dir/operations_commands.py" "$source_dir/operations_command_flow.py" "$source_dir/operations_commands_bridge.pl" "$source_dir/operations_rule_packs.py" "$source_dir/configure_operations_journal.py" "$source_dir/configure_operations_direct_probe.py" /usr/local/lib/tarasec-operations/
+install -d -o root -g root -m 0755 /usr/local/lib/tarasec-operations/operations-rules
+install -o root -g root -m 0644 "$source_dir/operations-rules/base.json" /usr/local/lib/tarasec-operations/operations-rules/base.json
+install -d -o root -g root -m 0755 /etc/tarasec/operations-rules /etc/tarasec/operations-rules/soc
 cat > /usr/local/lib/tarasec-operations/activity-probe <<'EOF'
 #!/bin/sh
 exec /usr/bin/python3 /usr/local/lib/tarasec-operations/operations_activity.py --read
@@ -47,7 +50,8 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
-install -o root -g root -m 0644 "$source_dir/../docs/AI_OPERATIONS_MANUAL.md" /usr/local/lib/tarasec-operations/
+# Reference knowledge lives in Flowise, never on the node or in model requests.
+rm -f /usr/local/lib/tarasec-operations/AI_OPERATIONS_MANUAL.md
 if [[ ! -e /etc/tarasec/operations-agent.json ]]; then
     install -o root -g root -m 0600 "$source_dir/operations-agent.json.example" /etc/tarasec/operations-agent.json
 fi

@@ -75,6 +75,9 @@ try {
         ];
     }
     $result->free();
+    require_once __DIR__.'/managerOverviewIssues.php';
+    // null means the issue list could not be computed, never "no issues".
+    $local['issues'] = $local['status'] ? managerOverviewIssues($local['status'], $local['secondsSince']) : null;
 
     $sites = [];
     // This is the selected installation's pane, not a partner-server directory.

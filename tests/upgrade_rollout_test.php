@@ -12,7 +12,8 @@ $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+3601);verify($a[
 $r['100.68.176.110']['software']['managed_upgrade']=['revision'=>$new,'generation'=>1,'status'=>'failed'];$r['100.68.176.110']['received_at']=$now+3602;
 $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$now+3602);verify(!$a['allowed']&&!empty($s['failed']),'Failure holds fleet');
 $r['100.68.176.110']['software']['managed_upgrade']['status']='verified';
-$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+3603);verify(!$a['allowed'],'Failure is latched until reset');
+$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+3603);verify($a['allowed']&&$a['target_revision']===$new,'Test unit keeps running after a failure');
+$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$now+3603);verify(!$a['allowed'],'Fleet stays held without fresh healthy evidence');
 $p['generation']=2;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+3604);verify($a['allowed'],'Explicit reset allows testing again');
 // Evidence for another generation cannot promote a candidate.
 for($t=$now+3604;$t<=$now+7604;$t+=60){$r['100.68.176.110']['received_at']=$t;$r['100.68.176.110']['software']['managed_upgrade']['health']=['ok'=>true,'checked_at'=>$t];$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$t);}verify(!$a['allowed'],'Wrong-generation receipts are not proof');
@@ -59,4 +60,89 @@ for($at=24000;$at<=28000;$at+=60) {
 }
 verify(!$decision['allowed'],'Old central report cannot promote a release');
 
+
+// Diagnosis: every promotion condition is named per test unit, and nodes get a count-only detail line.
+$c=str_repeat('c',40);$now2=50000;
+$good=['received_at'=>$now2,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$c,'generation'=>7,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>$now2]]]];
+verify(upgradeRolloutUnitProblems($good,$c,7,$now2)===[],'Healthy unit has no problems');
+verify(upgradeRolloutUnitProblems([],$c,7,$now2)===['No status report received from this unit'],'Missing report is named');
+$cases=[
+  ['received_at'=>$now2-4000,'Status report is stale'],
+  ['software.revision'=>str_repeat('d',40),'Not running the candidate (running ddddddddd)'],
+  ['software.generation'=>6,'another rollout round'],
+  ['software.status'=>'installing','Upgrade status is installing'],
+  ['software.health'=>['ok'=>false,'checked_at'=>$now2],'Health check is failing'],
+  ['software.health'=>['ok'=>true,'checked_at'=>1],'Health check is stale'],
+  ['software.scheduler'=>['status'=>'blocked','reason'=>'activity'],'scheduler is blocked: activity'],
+  ['knl'=>'0','Kernel module is not running'],['lnk'=>'0','taralink is not running']];
+foreach($cases as $case){$expect=array_pop($case);$r=$good;foreach($case as $k=>$v){if(str_starts_with($k,'software.'))$r['software']['managed_upgrade'][substr($k,9)]=$v;else $r[$k]=$v;}
+  $found=implode(' | ',upgradeRolloutUnitProblems($r,$c,7,$now2));verify(str_contains($found,$expect),"Problem named: $expect (got: $found)");}
+$p2=['paused'=>false,'canaries'=>['100.68.1.1','100.68.1.2'],'generation'=>7,'soak_seconds'=>3600];$s2=[];
+$a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.9.9','',0,$now2);verify(str_starts_with($a['detail'],'No candidate yet'),'Detail explains missing candidate');
+$a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.1.1',$c,10,$now2);verify(str_contains($a['detail'],'nominated'),'Detail on nomination');
+$a=upgradeRolloutEvaluate($p2,$s2,['100.68.1.1'=>$good],'100.68.9.9','',0,$now2);
+verify($a['detail']==='1 of 2 test units ready for candidate ccccccccc; promotion needs 2; see Upgrade rollout on the central server','Count-only detail for fleet (got '.$a['detail'].')');
+verify(!str_contains($a['detail'],'100.68.1.2'),'Fleet detail does not reveal other units');
+verify($s2['units']['100.68.1.1']===[]&&$s2['units']['100.68.1.2']===['No status report received from this unit'],'Per-unit problems stored for the admin page');
+$both=['100.68.1.1'=>$good,'100.68.1.2'=>$good];
+$a=upgradeRolloutEvaluate($p2,$s2,$both,'100.68.9.9','',0,$now2+60);verify(str_contains($a['detail'],'promotion in'),'Soak countdown shown');
+$at=static function(array $units,int $t):array{foreach($units as &$r){$r['received_at']=$t;$r['software']['managed_upgrade']['health']['checked_at']=$t;}return $units;};
+// Two of four healthy test units are enough by default; a failure on any unit still holds.
+verify(upgradeRolloutRequiredUnits([],4)===2&&upgradeRolloutRequiredUnits([],1)===1&&upgradeRolloutRequiredUnits(['min_healthy_units'=>9],4)===4&&upgradeRolloutRequiredUnits(['min_healthy_units'=>0],4)===1,'Required units default to 2 and are clamped');
+$p4=['paused'=>false,'canaries'=>['100.68.2.1','100.68.2.2','100.68.2.3','100.68.2.4'],'generation'=>7,'soak_seconds'=>3600];$s4=[];
+upgradeRolloutEvaluate($p4,$s4,[],'100.68.2.1',$c,10,$now2);
+$two=['100.68.2.1'=>$good,'100.68.2.2'=>$good];
+$a=upgradeRolloutEvaluate($p4,$s4,['100.68.2.1'=>$good],'100.68.9.9','',0,$now2+30);verify(!$a['allowed']&&!isset($s4['healthy_since']),'One of four healthy does not start the clock');
+upgradeRolloutEvaluate($p4,$s4,$two,'100.68.9.9','',0,$now2+60);verify(isset($s4['healthy_since']),'Two of four healthy start the clock');
+for($t=$now2+120;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p4,$s4,$at($two,$t),'100.68.9.9','',0,$t);
+verify($a['allowed']&&$a['target_revision']===$c,'Two of four healthy for the soak promotes to the fleet');
+$s5=[];$p5=$p4+['min_healthy_units'=>3];upgradeRolloutEvaluate($p5,$s5,[],'100.68.2.1',$c,10,$now2);
+for($t=$now2+60;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p5,$s5,$at($two,$t),'100.68.9.9','',0,$t);
+verify(!$a['allowed'],'Configured three of four is honoured');
+$s6=[];upgradeRolloutEvaluate($p4,$s6,[],'100.68.2.1',$c,10,$now2);
+$bad=$good;$bad['software']['managed_upgrade']['status']='failed';
+for($t=$now2+60;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p4,$s6,$at($two+['100.68.2.3'=>$bad],$t),'100.68.9.9','',0,$t);
+verify(!$a['allowed']&&!empty($s6['failed']),'A failed upgrade on a third unit still holds the rollout');
+verify(upgradeRolloutSoakSeconds([])===82800&&upgradeRolloutSoakSeconds(['soak_seconds'=>86400])===82800&&upgradeRolloutSoakSeconds(['soak_seconds'=>3600])===3600&&upgradeRolloutSoakSeconds(['soak_seconds'=>60])===3600&&upgradeRolloutSoakSeconds(['soak_seconds'=>172800])===172800,'Observation period defaults to 23 h, legacy 24 h is upgraded, minimum 1 h');
+// Healthy from 03:10 one night, promoted by 03:05 the next.
+$p7=['paused'=>false,'canaries'=>['100.68.3.1','100.68.3.2'],'generation'=>7,'soak_seconds'=>86400];$s7=[];$n7=200000;
+upgradeRolloutEvaluate($p7,$s7,[],'100.68.3.1',$c,10,$n7);$units7=['100.68.3.1'=>$good,'100.68.3.2'=>$good];
+for($t=$n7+60;$t<=$n7+82800+60;$t+=120) $a=upgradeRolloutEvaluate($p7,$s7,$at($units7,$t),'100.68.9.9','',0,$t);
+verify($a['allowed']&&$a['target_revision']===$c,'Legacy 24 h policy promotes after 23 h');
+// A failure holds only the fleet; test units retry, and recovery needs a new full observation period.
+$p8=['paused'=>false,'canaries'=>['100.68.4.1','100.68.4.2','100.68.4.3'],'generation'=>7,'soak_seconds'=>3600];$s8=[];$n8=400000;$fleet='100.68.9.9';
+upgradeRolloutEvaluate($p8,$s8,[],'100.68.4.1',$c,10,$n8);
+$ok=['100.68.4.1'=>$good,'100.68.4.2'=>$good,'100.68.4.3'=>$good];
+$broken=$ok;$broken['100.68.4.3']['software']['managed_upgrade']=array_replace($good['software']['managed_upgrade'],['status'=>'failed','failed'=>[['component'=>'google','reason'=>'Post-deployment health failed']],'last_failure'=>['at'=>77,'failed'=>[]]]);
+foreach([60,120,180] as $d) $a=upgradeRolloutEvaluate($p8,$s8,$at($broken,$n8+$d),$fleet,'',0,$n8+$d);
+verify(!$a['allowed']&&!str_contains($a['detail'],'100.68.4')&&count($s8['failure_log'])===1,'One failure holds the fleet and is logged once');
+verify($s8['failure_log'][0]['ip']==='100.68.4.3'&&$s8['failure_log'][0]['revision']===$c&&$s8['failure_log'][0]['parts'][0]['component']==='google','Failure log names unit, version and part');
+foreach(array_keys($ok) as $unit) {$a=upgradeRolloutEvaluate($p8,$s8,$at($broken,$n8+180),$unit,$c,10,$n8+180);verify($a['allowed']&&$a['target_revision']===$c&&$a['cohort']==='canary','Every test unit keeps running during the hold');}
+$retry=$broken;$retry['100.68.4.3']['software']['managed_upgrade']['status']='running';
+for($t=$n8+240;$t<=$n8+4200;$t+=120) $a=upgradeRolloutEvaluate($p8,$s8,$at($retry,$t),$fleet,'',0,$t);
+verify(!$a['allowed'],'A retry in progress is not recovery');
+$silent=$at($ok,$n8+4200);$silent['100.68.4.3']=$at($broken,$n8)['100.68.4.3'];
+$a=upgradeRolloutEvaluate($p8,$s8,$silent,$fleet,'',0,$n8+4200);verify(!$a['allowed'],'A silent failed unit is not recovery');
+$fixed=$broken;$fixed['100.68.4.3']['software']['managed_upgrade']['status']='verified';
+$n9=$n8+4260;
+for($t=$n9;$t<=$n9+3600;$t+=120) {$a=upgradeRolloutEvaluate($p8,$s8,$at($fixed,$t),$fleet,'',0,$t);if($t<$n9+3600)verify(!$a['allowed'],'Recovery needs a new full observation period');}
+verify($a['allowed']&&isset($s8['failure_log'][0]['recovered_at']),'Recovered release promotes and keeps its failure history');
+// A failure that came and went between two reports restarts the clock.
+$s9=[];upgradeRolloutEvaluate($p8,$s9,[],'100.68.4.1',$c,10,$n8);
+for($t=$n8+60;$t<=$n8+3000;$t+=120) upgradeRolloutEvaluate($p8,$s9,$at($ok,$t),$fleet,'',0,$t);
+$blip=$ok;$blip['100.68.4.2']['software']['managed_upgrade']['last_failure']=['at'=>88,'failed'=>[['component'=>'google','reason'=>'x']]];
+for($t=$n8+3120;$t<=$n8+6600;$t+=120) $a=upgradeRolloutEvaluate($p8,$s9,$at($blip,$t),$fleet,'',0,$t);
+verify(!$a['allowed']&&count($s9['failure_log'])===1,'Brief failure is logged and restarts the observation period');
+// A failed candidate can be replaced by a newer version, but not by an older one.
+$s10=[];$newer=str_repeat('e',40);upgradeRolloutEvaluate($p8,$s10,[],'100.68.4.1',$c,10,$n8);
+upgradeRolloutEvaluate($p8,$s10,$at($broken,$n8+60),$fleet,'',0,$n8+60);
+upgradeRolloutEvaluate($p8,$s10,$at($broken,$n8+61),'100.68.4.2',$newer,9,$n8+61);verify($s10['candidate_revision']===$c,'Lower version cannot replace it');
+upgradeRolloutEvaluate($p8,$s10,$at($broken,$n8+62),$fleet,$newer,10,$n8+62);verify($s10['candidate_revision']===$c,'Fleet cannot replace it');
+$s10['stable_revision']=$c;$s10['stable_version']=10;
+$a=upgradeRolloutEvaluate($p8,$s10,$at($broken,$n8+63),'100.68.4.2',$newer,10,$n8+63);verify($a['allowed']&&$a['target_revision']===$newer,'Test unit can take the fix');
+$a=upgradeRolloutEvaluate($p8,$s10,$at($broken,$n8+64),$fleet,'',0,$n8+64);verify(!$a['allowed'],'A promoted release that failed does not return to the fleet');
+// State written by the old code, which latched the failure.
+$s11=['generation'=>7,'candidate_revision'=>$c,'candidate_version'=>10,'failed'=>true];
+$a=upgradeRolloutEvaluate($p8,$s11,$at($ok,$n8),'100.68.4.1',$c,10,$n8);verify($a['allowed']&&empty($s11['failed']),'Old latched state unblocks test units');
+$p8['generation']=8;upgradeRolloutEvaluate($p8,$s9,[],$fleet,'',0,$n8+7000);verify(count($s9['failure_log'])===1,'Reset keeps the failure history');
 echo "Staged rollout and task visibility checks passed\n";

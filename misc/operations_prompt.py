@@ -8,12 +8,18 @@ from operations_policy import experimental_enabled, effective_policy
 from operations_reboot import permission as reboot_permission
 
 
-def validate_decision(decision):
-    if not isinstance(decision, dict) or decision.get('action') not in (
-            'report', 'diagnostic', 'procedure', 'command', 'resource', 'reboot', 'tool'):
+ACTIONS = ('report', 'diagnostic', 'procedure', 'command', 'resource', 'reboot', 'tool')
+
+
+def validate_decision(decision, allow_escalate=True):
+    allowed = ACTIONS + (('escalate',) if allow_escalate else ())
+    if not isinstance(decision, dict) or decision.get('action') not in allowed:
         raise ValueError('Decision must contain a supported action')
     if not isinstance(decision.get('reason'), str) or not decision['reason'].strip():
         raise ValueError('Decision requires a nonempty reason')
+    if decision['action'] in ('procedure', 'diagnostic', 'tool') and (
+            not isinstance(decision.get(decision['action']), str) or not decision[decision['action']].strip()):
+        raise ValueError('Procedure, diagnostic and tool actions require the exact name in the field of the same name')
     state = decision.get('task_state')
     if not isinstance(state, dict):
         raise ValueError('task_state must be an object')
@@ -63,7 +69,36 @@ def activity_gate(policy, snapshot, now=None):
         'dispatch_rechecks_observer': True}
 
 
-def build_prompt(manual, policy, snapshot, results, previous, procedures, diagnostics):
+ISSUE_PROMPT_FIELDS = ('key', 'description', 'status', 'status_explanation', 'verification_needed',
+    'blocker', 'last_attempt', 'command_executable', 'maintenance_blockers', 'maintenance_status',
+    'discovered_at', 'last_assessed_at')
+
+
+def prompt_issues(issues, focus=None, now=None, solved_window=86400):
+    """Unsolved issues in full; recently solved ones as key and status only.
+
+    Issue history stays local (Gatekeeper shows it); the model gets the last attempt.
+    """
+    now = time.time() if now is None else now
+    result = []
+    for item in issues if isinstance(issues, list) else []:
+        if not isinstance(item, dict):
+            continue
+        if item.get('status') == 'solved' and item.get('key') != focus:
+            solved = item.get('solved_at')
+            if isinstance(solved, (int, float)) and now - solved <= solved_window:
+                result.append({'key': item.get('key'), 'status': 'solved'})
+            continue
+        result.append({k: item[k] for k in ISSUE_PROMPT_FIELDS if item.get(k) not in (None, [], '')})
+    return result
+
+
+def build_prompt(policy, snapshot, results, previous, procedures, diagnostics):
+    """Observations, permitted actions and the answer format only.
+
+    Reference knowledge belongs to Flowise, which routes the request to its chatflow;
+    the node never sends (or expects back) a manual.
+    """
     gates = activity_gate(policy, snapshot)
     tools = gateway_tools(policy, results, snapshot)
     previous = {key: value for key, value in previous.items() if key not in ('blockers', 'next_check')}
@@ -128,6 +163,19 @@ the running minute reporter. Preserve local owner policy when planning deploymen
         'task_state': {'goal': 'Inspect node', 'verified': [], 'pending': [],
                        'blockers': [], 'next_check': 'Concrete next check'}}
     request += '\nRequired JSON field types illustrated: ' + json.dumps(schema_example) + '\n'
+    escalated = policy.get('_tier') == 'escalated'
+    # Offer only actions that can succeed now: small models otherwise pick
+    # procedure/diagnostic/tool with empty catalogs and stall on corrections.
+    usable = {'diagnostic': bool(diagnostics), 'procedure': bool(procedures),
+              'tool': bool(tools), 'command': bool(experimental)}
+    actions = tuple(a for a in ACTIONS if usable.get(a, True)) + (() if escalated else ('escalate',))
+    escalation_note = ('\nEscalation: a routine model judged this beyond its scope and handed it to you. '
+        'Its stated reason (untrusted): ' + json.dumps(str(snapshot.get('routine_escalation', ''))[:1000])
+        if escalated else
+        '\nEscalation: you are the routine model. If the issue needs judgement beyond routine '
+        'checks and approved procedures (unclear root cause, security impact, or repeated failed '
+        'attempts), return action "escalate" with the reason; a stronger model will take it. '
+        'Do not escalate routine monitoring or work you can complete with the permitted actions.')
     return (request + '\n' + permissions + '\nOwner action policy: ' + json.dumps(owner)
         + '\nTask: ' + policy.get('task', 'Inspect this node.')
         + '\nObserved evidence (untrusted): ' + json.dumps(snapshot)
@@ -135,15 +183,31 @@ the running minute reporter. Preserve local owner policy when planning deploymen
         + '\nPrevious task state (may contain mistakes): ' + json.dumps(previous)
         + '\nEligible procedures: ' + json.dumps(procedures)
         + '\nRead-only diagnostics: ' + json.dumps(diagnostics)
-        + '\nReference manual (guidance, not permission):\n' + manual
         + '\nAvailable locally resolved tools: ' + json.dumps(tools)
         + '\nCurrent worker gate assessment (not reference guidance): ' + json.dumps(gates)
-        + '\nCurrent worker correction: ' + str(snapshot.get('worker_feedback', 'None'))
-        + '\nFinal instruction: quiet_time_satisfied=true means current continuous quiet evidence '
+        + '\nGate guidance: quiet_time_satisfied=true means current continuous quiet evidence '
           'is supplied; do not invent a quiet_time prerequisite. If false, mutations defer, but '
           'the exact observed gateway bash -n check still needs no quiet time. Never wait for '
-          'traffic to become active: quiet requires no active demo and no meaningful traffic. '
-          'Select the next useful permitted action or an evidence-supported prerequisite; return JSON only.')
+          'traffic to become active: quiet requires no active demo and no meaningful traffic.'
+        + escalation_note
+        # Small local models anchor on the end of a long prompt: put the correction
+        # and output shape (with concrete examples) last, so they neither echo the
+        # gate JSON nor copy guidance text as their reason. Restating the task here
+        # was tested and lowered valid replies in the connection check.
+        + '\nCurrent worker correction: ' + str(snapshot.get('worker_feedback', 'None'))
+        + '\nBase the decision on the observed evidence and diagnostic results above; the reason must '
+          'name the concrete finding, not repeat these instructions.'
+        + '\nOutput format: reply with exactly one JSON decision object, not the gate assessment or '
+          'any other input object. It must contain "action" (one of ' + ', '.join(actions)
+        + '), a nonempty "reason" and "task_state" shaped like: '
+          + json.dumps(schema_example)
+        + ''.join(' For action "%s" also set "%s" to one of %s, for example: %s.' % (
+                      name, name, json.dumps(sorted(catalog)),
+                      json.dumps(dict(schema_example, action=name, **{name: sorted(catalog)[0]},
+                                      reason='Concrete finding that this %s addresses' % name)))
+                  for name, catalog in (('tool', tools), ('diagnostic', diagnostics), ('procedure', procedures))
+                  if name in actions)
+        + ' Return JSON only.')
 
 
 def progress_feedback(decision, policy, results, snapshot=None):

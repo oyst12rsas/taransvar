@@ -107,6 +107,38 @@ class ActionsTest(unittest.TestCase):
             self.assertEqual(len(list(root.glob('backups/*/database/config.backup'))), 5)
             self.assertEqual(prune_upgrade_dumps(root)['removed'], 0)
 
+    def test_upgrade_retention_counts_daily_folders_and_keeps_newest_by_time(self):
+        import os
+        from operations_actions import prune_upgrade_dumps
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Oldest first by write time, mixing both naming styles (dbserver1 2026-11-30).
+            names = ['20261023T091834.318699Z', 'daily-1796063504', 'daily-1796150000']
+            dumps = []
+            for age, name in enumerate(names):
+                dump = root / 'backups' / name / 'database' / 'taransvar.sql'
+                dump.parent.mkdir(parents=True)
+                dump.write_bytes(b'SQL\n-- Dump completed on today\n')
+                os.utime(dump, (1000 + age, 1000 + age))
+                dumps.append(dump)
+            self.assertEqual(prune_upgrade_dumps(root)['removed'], 1)
+            self.assertEqual([p.exists() for p in dumps], [False, True, True])
+            result = prune_upgrade_dumps(root, keep=1)
+            self.assertEqual((result['removed'], result['kept_newest']), (1, 1))
+            self.assertEqual([p.exists() for p in dumps], [False, False, True])
+            self.assertEqual(prune_upgrade_dumps(root, keep=0)['removed'], 0)  # never below one
+
+    def test_automatic_cleanup_keeps_one_dump_only_at_critical_usage(self):
+        import operations_actions as actions
+        for after, expected in ((88.0, 2), (95.0, 1)):
+            calls = []
+            with patch.object(actions, 'pressure', return_value={'disk_used_percent': after}), \
+                 patch.object(actions, 'prune_upgrade_dumps', side_effect=lambda keep: calls.append(keep) or {}):
+                actions.automatic_log_rotation(dict(mode='demo'), dict(disk_used_percent=after), {}, 1000,
+                                               lambda argv, timeout: {'exit_code': 0, 'output': ''},
+                                               lambda: None, lambda event: None)
+            self.assertEqual(calls, [expected])
+
     def test_upgrade_retention_skips_active_upgrade_and_symlinks(self):
         import fcntl
         from operations_actions import prune_upgrade_dumps

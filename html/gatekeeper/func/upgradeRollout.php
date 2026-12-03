@@ -20,7 +20,9 @@ function upgradeRollout() {
                 if (!$tests||count($tests)>16) throw new RuntimeException('Select between one and sixteen test units.');
                 foreach($tests as $ip) if(!filter_var($ip,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4))throw new RuntimeException('Use IPv4 addresses for test units.');
                 if ($tests!==($p['canaries']??[])||$action==='reset') $p['generation']=(int)($p['generation']??0)+1;
-                $p['canaries']=$tests;$p['paused']=false;
+                $need=filter_var($_POST['min_healthy_units']??2,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>16]]);
+                if ($need===false) throw new RuntimeException('Required healthy test units must be a number from 1 to 16.');
+                $p['canaries']=$tests;$p['min_healthy_units']=$need;$p['paused']=false;
             } else throw new RuntimeException('Unknown action');
             $tmp=tempnam($dir,'policy-');file_put_contents($tmp,json_encode($p,JSON_THROW_ON_ERROR));chmod($tmp,0660);rename($tmp,$dir.'/policy.json');
         } catch(Throwable $e) {print '<p>'.$esc($e->getMessage()).'</p>';}
@@ -28,9 +30,52 @@ function upgradeRollout() {
     }
     $p=json_decode(file_get_contents($dir.'/policy.json'),true)??[];
     $s=is_file($dir.'/state.json')?json_decode(file_get_contents($dir.'/state.json'),true):[];
-    print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. Fleet units wait for 24 hours of fresh, healthy test reports. Tasks marked being_tested run only on designated test units. Tasks requiring manual installation or local testing are skipped and flagged red.</p>';
-    print '<p>Status: '.(!empty($p['paused'])?'Paused':(!empty($s['failed'])?'Held after test failure':'Running')).'</p>';
+    print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. Fleet units wait until enough test units (two by default) have sent fresh, healthy reports for 23 hours (so a release healthy after one night&rsquo;s window reaches the fleet in the next); a failure on any test unit holds the fleet until that unit recovers, while test units keep running, retrying and reporting. Tasks marked being_tested run only on designated test units. Tasks requiring manual installation or local testing are skipped and flagged red.</p>';
+    print '<p>Status: '.(!empty($p['paused'])?'Paused':(!empty($s['failed'])?'Fleet held after test failure; test units keep running':'Running')).'</p>';
     print '<p>Candidate: '.$esc($s['candidate_revision']??'none').'<br>Fleet release: '.$esc($s['stable_revision']??'not yet promoted').'</p>';
-    print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p></form>';
+    upgradeRolloutPrintDiagnosis($p,is_array($s)?$s:[],$esc);
+    print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><br><label>Test units that must be healthy before promotion <input type="number" name="min_healthy_units" min="1" max="16" value="'.$esc((int)($p['min_healthy_units']??2)).'"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p></form>';
     print '<p>Roles are retained on each unit. Pause prevents subsequent dispatch; it does not undo an upgrade already running. Missing reports, pending setup or failed checks cannot promote a release.</p>';
+}
+
+/** Why the rollout is or isn't moving: per test unit, from the last evaluation. */
+function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc): void {
+    $now=time();
+    print '<h2>Why it is or isn&rsquo;t moving</h2>';
+    if (!empty($p['paused'])) { print '<p>Rollout is paused: no unit receives upgrades until you resume.</p>'; return; }
+    if (empty($p['canaries'])) { print '<p>No test units are selected, so no release can ever be promoted.</p>'; return; }
+    if (!empty($s['failed'])) print '<p><strong>Fleet held:</strong> a test unit is failing the candidate. Test units retry at the next daily run and take a newer revision if one is available. The fleet continues after the failing unit recovers and a new full observation period passes.</p>';
+    if (empty($s['candidate_revision'])) {
+        print '<p>No candidate yet. A test unit nominates the newest revision at its next daily run (03:00&ndash;03:10 Europe/Oslo). A unit that is busy (demo, traffic, active SSH session) defers its run.</p>';
+        return;
+    }
+    $checked=isset($s['units_checked_at']) ? (int)$s['units_checked_at'] : null;
+    print '<p>Candidate nominated '.(isset($s['candidate_at']) ? $esc(upgradeRolloutAge(max(0,$now-(int)$s['candidate_at']))).' ago' : 'at an unknown time')
+        .'. Last evaluated '.($checked ? $esc(upgradeRolloutAge(max(0,$now-$checked))).' ago' : 'never').' (evaluation runs whenever a unit asks for its rollout decision).</p>';
+    $soak=upgradeRolloutSoakSeconds($p);
+    $required=upgradeRolloutRequiredUnits($p,count($p['canaries']));
+    $ready=count(array_filter($p['canaries'],static fn($ip)=>($s['units'][$ip]??null)===[]));
+    if (($s['stable_revision']??'')===($s['candidate_revision']??'')) print '<p>The candidate has been promoted to the fleet.</p>';
+    elseif (isset($s['healthy_since'])) print '<p>'.$esc($ready).' of '.$esc(count($p['canaries'])).' test units healthy (needs '.$esc($required).') for '.$esc(upgradeRolloutAge(max(0,$now-(int)$s['healthy_since']))).' of the required '.$esc(upgradeRolloutAge($soak)).'.</p>';
+    else print '<p>Promotion needs '.$esc($required).' of '.$esc(count($p['canaries'])).' test units healthy on the candidate for '.$esc(upgradeRolloutAge($soak)).' without a gap; '.$esc($ready).' are ready now. The clock is not running.</p>';
+    print '<table><tr><th>Test unit</th><th>Status</th></tr>';
+    foreach ($p['canaries'] as $ip) {
+        $problems=$s['units'][$ip]??null;
+        $text=$problems===null ? 'Not evaluated yet' : ($problems ? implode('<br>',array_map($esc,$problems)) : 'Ready');
+        print '<tr><td>'.$esc($ip).'</td><td>'.$text.'</td></tr>';
+    }
+    print '</table>';
+    upgradeRolloutPrintFailures($s,$esc);
+}
+
+/** Failures reported by test units, newest first; kept after recovery and reset. */
+function upgradeRolloutPrintFailures(array $s,callable $esc): void {
+    if (empty($s['failure_log'])) return;
+    print '<h2>Failures reported by test units</h2><table><tr><th>Reported (UTC)</th><th>Test unit</th><th>Version</th><th>Part and reason</th><th>Recovered (UTC)</th></tr>';
+    foreach (array_reverse($s['failure_log']) as $e) {
+        $parts=array_map(static fn($x)=>$esc($x['component'].': '.$x['reason']),$e['parts']??[]);
+        print '<tr><td>'.$esc(gmdate('Y-m-d H:i',(int)$e['at'])).'</td><td>'.$esc($e['ip']).'</td><td>'.$esc(substr($e['revision'],0,9)).'</td><td>'
+            .($parts?implode('<br>',$parts):'No details reported').'</td><td>'.(isset($e['recovered_at'])?$esc(gmdate('Y-m-d H:i',(int)$e['recovered_at'])):'Not yet').'</td></tr>';
+    }
+    print '</table>';
 }

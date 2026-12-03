@@ -17,6 +17,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+from operations_model import OPENAI_CHAT_URL
 from upgrade_release import release_info, deployment_status, automatic_features, AUTOMATIC_FEATURES, upgrade_risk, demo_automatic
 
 REPO = Path(__file__).resolve().parent.parent
@@ -366,7 +367,7 @@ def feature_guidance(name, root=Path('/')):
         print('  3. Open a second terminal on your workstation for testing.')
         print('     For guidance, you can use Codex CLI or Claude Code in that terminal.')
         print('\nAfter enabling')
-        print(f'  Select {nickname} in Machine control and approve a temporary SSH window.')
+        print(f'  Google sign-in alone does not open SSH: select {nickname} in Machine control and approve a temporary SSH window.')
         print('  Test a fresh login from the second terminal. New SSH connections are blocked outside an approved window.')
         print()
     elif name == 'honeypot':
@@ -969,6 +970,26 @@ def ensure_operations_activity(root=Path('/'), interactive=False):
     return 'active'
 
 
+def operations_model_origin(policy):
+    endpoint = OPENAI_CHAT_URL if policy.get('model_provider') == 'openai' else policy.get('model_url')
+    if not isinstance(endpoint, str):
+        return None
+    try:
+        url = urllib.parse.urlsplit(endpoint)
+        host, port = url.hostname, url.port
+    except ValueError:
+        return None
+    if url.scheme not in ('http', 'https') or not host:
+        return None
+    if ':' in host:
+        if not re.fullmatch(r'[0-9a-f:.]+', host):
+            return None
+        host = f'[{host}]'
+    elif not re.fullmatch(r'[a-z0-9._-]{1,253}', host):
+        return None
+    return f'{url.scheme}://{host}' + (f':{port}' if port is not None else '')
+
+
 def activate_operations(directory, root=Path('/'), interactive=False):
     policy_path = root / 'etc/tarasec/operations-agent.json'
     policy = json.loads(policy_path.read_text())
@@ -981,6 +1002,9 @@ def activate_operations(directory, root=Path('/'), interactive=False):
     if not configure_operations_model(policy, policy_path, directory, root):
         print('AI agent installed; activation pending model configuration. Run sudo ./tarasec upgrade --configure-operations to resume setup.')
         return {'pending_configuration': True, 'activation': 'pending_model_configuration'}
+    origin = operations_model_origin(policy)
+    if origin:
+        print(f'Model check destination: {origin}', flush=True)
     # Probe before policy/timer changes. The probe never dispatches returned actions.
     probe = subprocess.run(['python3', REPO / 'misc/operations_model_probe.py', '--connection-check', '--deployed-runtime', '--json'],
                            capture_output=True, text=True, timeout=240)
@@ -1020,6 +1044,21 @@ def activate_operations(directory, root=Path('/'), interactive=False):
     return {'activation': 'active', 'mode': mode, 'activity_observer': activity}
 
 
+# High-volume telemetry with its own retention/archive path. Rows are left out of
+# the pre-migration dump so upgrades fit on small disks; schemas are still dumped.
+BULK_TELEMETRY_TABLES = ('traffic', 'partnerRouterStatusLog', 'syslog')
+
+
+def dump_can_skip_table_data(dump):
+    """True only when this dump client documents --ignore-table-data (MariaDB);
+    otherwise the full dump and full space estimate are kept."""
+    try:
+        result = subprocess.run([dump, '--help'], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and '--ignore-table-data' in result.stdout
+
+
 def apply_feature(name, directory, allow_enrollment=False, configure_activity=False):
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     if name == 'database':
@@ -1038,8 +1077,13 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
             return {'schema_version': current, 'migration': 'not_needed'}
         dump = shutil.which('mariadb-dump') or shutil.which('mysqldump')
         if not dump: raise ValueError('Install mariadb-client before database migration')
+        # Bulk telemetry rows dominate the database and are not needed to roll a
+        # migration back. Their tables (schema) stay in the dump; their rows are
+        # recoverable from their archives/source logs, not from this backup.
+        skip_rows = BULK_TELEMETRY_TABLES if dump_can_skip_table_data(dump) else ()
+        excluded = ''.join(f" AND table_name<>'{table}'" for table in skip_rows)
         size = run([client, '--batch', '--skip-column-names', '-e',
-                    "SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema='taransvar'"],
+                    "SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema='taransvar'" + excluded],
                    capture_output=True, text=True).stdout.strip()
         if not size.isdigit(): raise ValueError('Could not estimate database backup size')
         required = 2 * int(size) + 256 * 1024 * 1024
@@ -1050,7 +1094,10 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         try:
             with partial.open('xb') as out:
                 created = True
-                run([dump, '--single-transaction', '--routines', '--events', '--triggers', 'taransvar'], stdout=out)
+                if skip_rows:
+                    print('Database backup keeps the table definitions but not the rows of ' + ', '.join(skip_rows) + '; restore those rows from their archives if ever needed.')
+                run([dump, '--single-transaction', '--routines', '--events', '--triggers',
+                     *[f'--ignore-table-data=taransvar.{table}' for table in skip_rows], 'taransvar'], stdout=out)
                 out.flush(); os.fsync(out.fileno())
             partial.replace(directory / 'taransvar.sql')
         except BaseException:
@@ -1066,11 +1113,18 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         reporter = target / 'crontasks.pl'
         atomic(reporter, patched_source(reporter.read_text()), 0o644)
         run(['bash', REPO / 'misc/install_upgrade_monitor.sh'])
+        # A cleanup problem must be visible but must not stop the rest of the upgrade.
+        cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
+        if cleanup.returncode:
+            print('Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic')
         # The manager SSH timer runs a separate installed copy; refresh it when present.
         if Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php').exists():
             run(['bash', REPO / 'misc/setup_manager_ssh.sh', '--refresh-only'])
         # Move the launcher off a user-writable checkout so automatic upgrades can run.
-        run(['bash', REPO / 'misc/setup_upgrade_source.sh', REPO])
+        # Only for a git checkout: managed upgrades run from a temporary release
+        # export, which has no origin to clone and must never become the launcher.
+        if (REPO / '.git').exists():
+            run(['bash', REPO / 'misc/setup_upgrade_source.sh', REPO])
     elif name == 'taralink':
         target = Path('/usr/local/sbin/taralink')
         if not target.exists() or subprocess.run(['systemctl', 'cat', '--quiet', 'taralink.service']).returncode:
@@ -1102,7 +1156,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         os.chown(rollout, 0, grp.getgrnam('www-data').gr_gid)
         os.chmod(rollout, 0o770)
         if not (rollout / 'policy.json').exists():
-            atomic(rollout / 'policy.json', json.dumps(dict(paused=True, canaries=[], generation=1, soak_seconds=86400))+'\n', 0o660)
+            atomic(rollout / 'policy.json', json.dumps(dict(paused=True, canaries=[], generation=1, soak_seconds=82800))+'\n', 0o660)
             os.chown(rollout / 'policy.json', 0, grp.getgrnam('www-data').gr_gid)
     elif name == 'operations':
         backup(Path('/usr/local/lib/tarasec-operations'), directory)
@@ -1329,7 +1383,7 @@ def main(argv=None):
     parser.add_argument('--enable-daily', action='store_true', help='Configure daily maintenance without running an immediate upgrade')
     parser.add_argument('--interactive', action='store_true', help='Explicit legacy setup workflow for an unenrolled installation')
     parser.add_argument('--assign-roles', action='store_true', help='Explicitly reassign the roles of an enrolled unit')
-    parser.add_argument('--automatic', action='store_true', help='Run staged unattended maintenance (also the default for current releases)')
+    parser.add_argument('--automatic', action='store_true', help='Run staged maintenance with scheduled activity checks')
     parser.add_argument('--no-pull', action='store_true', help='Use the current checkout without fetching updates')
     parser.add_argument('--mode', choices=('demo', 'production'))
     parser.add_argument('--roles', help='Comma-separated local roles: database,gateway,node')
@@ -1392,6 +1446,10 @@ def main(argv=None):
         enroll(REPO, roles, admin_user, reassign=args.assign_roles)
         return 0
     staged_default = isinstance(release_info(REPO).get('managed_tasks'), dict)
+    if args.automatic:
+        managed_command = ['python3', '/usr/local/lib/tarasec-upgrade/managed_upgrade.py', 'daily']
+    else:
+        managed_command = ['python3', str(REPO / 'misc/managed_upgrade.py'), 'manual']
     if not args.configure_activity and not args.interactive and staged_default and not managed_policy.exists():
         if os.geteuid() != 0: parser.error('Run automatic maintenance with sudo')
         if args.mode or args.review_declined:
@@ -1400,7 +1458,7 @@ def main(argv=None):
         admin_user = os.environ.get('SUDO_USER') or getpass.getuser()
         print('Automatic maintenance scope: ' + ', '.join(roles))
         enroll(REPO, roles, admin_user)
-        return subprocess.run(['python3','/usr/local/lib/tarasec-upgrade/managed_upgrade.py','daily']).returncode
+        return subprocess.run(managed_command).returncode
     if managed_policy.exists() and not args.configure_activity:
         if args.interactive:
             parser.error('This unit uses staged maintenance; configure prerequisites through their explicit setup commands')
@@ -1409,7 +1467,7 @@ def main(argv=None):
             parser.error('Roles are fixed; use --enable-daily --assign-roles for an intentional reassignment')
         if args.mode or args.review_declined:
             parser.error('Daily policy is assigned separately; use --enable-daily to update it')
-        return subprocess.run(['python3','/usr/local/lib/tarasec-upgrade/managed_upgrade.py','daily']).returncode
+        return subprocess.run(managed_command).returncode
     if args.configure_activity:
         if args.automatic: parser.error('--configure-activity requires interactive owner configuration')
         if os.geteuid() != 0 or not sys.stdin.isatty(): parser.error('Run with sudo in an interactive terminal')

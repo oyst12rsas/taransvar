@@ -14,14 +14,16 @@ import urllib.error
 from operations_model_errors import read_model_http_error
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
-from operations_prompt import build_prompt, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
-from operations_tools import gateway_tools, resolve_tool
+from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
+from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
 from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report
-from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed
+from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
 from operations_policy import maintenance_enabled, effective_policy
+import operations_commands as command_rules
+import operations_command_flow as command_flow
 from operations_upgrade import maintain as maintain_upgrade
 from operations_observer import maintain as maintain_activity
 
@@ -131,6 +133,15 @@ def run(argv, timeout=60):
     return {'exit_code': code, 'output': bytes(captured).decode('utf-8', errors='replace')}
 
 
+def unfenced(answer):
+    """Remove one code fence around the whole answer; any other text stays and is rejected as before."""
+    if not isinstance(answer, str): return answer
+    lines = answer.strip().splitlines()
+    if len(lines) >= 3 and lines[0].strip().lower() in ('```json', '```') and lines[-1].strip() == '```':
+        return '\n'.join(lines[1:-1])
+    return answer
+
+
 def model(policy, prompt):
     provider = policy.get('model_provider', 'flowise')
     if provider == 'openai':
@@ -155,13 +166,13 @@ def model(policy, prompt):
         raise ValueError('Model response too large')
     content = json.loads(body)
     answer = content.get('text', content.get('answer', ''))
-    decision = json.loads(answer)
+    decision = json.loads(unfenced(answer))
     if not isinstance(decision, dict):
         raise ValueError('Model must return one JSON decision')
     return decision
 
 
-SAFE_ERRORS = frozenset({'Unknown model provider', 'Configure the direct OpenAI model name', 'Direct model response refused or incomplete', 'Direct OpenAI key is empty', 'Interrupted command requires owner reconciliation before more commands: run operations_agent.py --reconcile after checking it', 'Symlink log paths are prohibited', 'Assistance adapter not configured', 'Disposable log must be a regular file', 'Configure an HTTPS Flowise agent prediction URL without embedded credentials', 'Policy/procedure path must be root owned and not group/world writable', 'Experimental commands require explicit demo authorization', 'Invalid service name', 'Use the separately governed reboot action', 'Invalid or repeated diagnostic request', 'Resource action requires Demo or Production mode and measured pressure', 'Service is not designated nonessential', 'Approved procedure changed', 'Disposable logs must be explicit paths under /var/log', 'Command must be a bounded argv array with an absolute executable', 'Log is not explicitly disposable', 'Log changed type', 'Task state must be an object', 'Model must return one JSON decision', 'Procedure lacks matching deployment-test evidence', 'Daily reboot limit reached', 'Unknown model action', 'Command requires reason, expected result and recovery plan', 'Local policy prohibits autonomous mutation', 'Unknown resource operation', 'Reboot disabled by local owner policy', 'Model response too large'})
+SAFE_ERRORS = frozenset({'Unknown model provider', 'Configure the direct OpenAI model name', 'Direct model response refused or incomplete', 'Direct OpenAI key is empty', 'Interrupted command requires owner reconciliation before more commands: run operations_agent.py --reconcile after checking it', 'Symlink log paths are prohibited', 'Assistance adapter not configured', 'Disposable log must be a regular file', 'Configure an HTTPS Flowise agent prediction URL without embedded credentials', 'Policy/procedure path must be root owned and not group/world writable', 'Experimental commands require explicit demo authorization', 'Invalid service name', 'Use the separately governed reboot action', 'Invalid or repeated diagnostic request', 'Resource action requires Demo or Production mode and measured pressure', 'Service is not designated nonessential', 'Approved procedure changed', 'Disposable logs must be explicit paths under /var/log', 'Command must be a bounded argv array with an absolute executable', 'Log is not explicitly disposable', 'Log changed type', 'Task state must be an object', 'Model must return one JSON decision', 'Procedure lacks matching deployment-test evidence', 'Daily reboot limit reached', 'Unknown model action', 'Command requires reason, expected result and recovery plan', 'Local policy prohibits autonomous mutation', 'Unknown resource operation', 'Reboot disabled by local owner policy', 'Model response too large', 'Escalation requires the direct OpenAI provider'})
 
 def safe_error(error):
     if type(error) is ValueError and str(error) in SAFE_ERRORS:
@@ -236,6 +247,99 @@ def owner_reconcile(directory):
     return 0
 
 
+def owner_block_feedback(decision, registry):
+    """A command the owner marked Never is corrected inside the assessment, never asked about."""
+    if registry is None or decision.get('action') != 'command' or not isinstance(decision.get('argv'), list):
+        return None
+    if command_rules.evaluate(decision['argv'], registry.rules, registry.record)[0] == 'never':
+        return 'The owner blocked this exact command (Never). Choose a different step; do not propose it again.'
+    return None
+
+
+def start_command_approvals(state, policy, path, record):
+    """Sync approvals, report tampering, apply verified decisions and run approved commands.
+
+    Returns the tick's Registry, or None when approvals are unavailable (commands then do not run).
+    """
+    try:
+        registry = command_flow.Registry().refresh()
+        command_flow.report_tamper(registry, state, observe_issues, record)
+        decide = command_flow.ai_decisions(registry, state, paid_approval_policy(policy, record),
+                                           ask_approval_model, reserve_call, record)
+        if decide:
+            registry.save()
+            registry.refresh({'asks_decide': decide})
+        finish, flags, approved = command_flow.collect_decisions(registry, record)
+        registry.save()  # record first, then DB
+        ran = []
+        for entry in approved:
+            outcome = run_approved_command(entry, state, policy, path, record)
+            if outcome is None:
+                continue  # still waiting for quiet; stays approved until it expires
+            registry.record['approved'].pop(entry['ask_id'], None)
+            finish.append(dict(outcome, ask_id=entry['ask_id'], at=time.time()))
+            if outcome.get('exit_code') is not None:
+                ran.append(entry['rule_key'])
+        registry.save()
+        if finish or flags or ran:
+            registry.refresh({'asks_finish': finish, 'flag_set': flags, 'ran': ran})
+        state['command_approvals'] = {'pending': len(registry.record['pending']),
+                                      'approved_waiting': len(registry.record.get('approved', {})),
+                                      'rule_packs': [{'pack': 'tarasec-base', 'status': 'active'}] + registry.pack_status,
+                                      'checked_at': time.time()}
+        save(path, state)
+        return registry
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        record({'command_approvals_unavailable': type(error).__name__})
+        state['command_approvals'] = {'unavailable': True, 'checked_at': time.time()}
+        save(path, state)
+        return None
+
+
+def paid_approval_policy(policy, record):
+    """The paid tier that answers AI-routed asks, or None. Misconfiguration is reported, not fatal."""
+    try:
+        return escalation_policy(policy)
+    except ValueError as error:
+        record({'command_ai_unavailable': str(error)})
+        return None
+
+
+def ask_approval_model(paid_policy, prompt):
+    from operations_model import direct_model, APPROVAL_SCHEMA
+    return direct_model(paid_policy, prompt, trusted, schema=APPROVAL_SCHEMA, schema_name='tarasec_command_approval')
+
+
+def run_approved_command(entry, state, policy, path, record):
+    """Run one approved command through the normal guards. None means: wait for quiet."""
+    decision = {'action': 'command', 'argv': entry['argv'], 'reason': entry['reason'],
+                'expected_result': entry['expected_result'], 'recovery_plan': entry['recovery_plan']}
+    try:
+        argv = validate_command(decision, policy)
+        if not maintenance_enabled(policy):
+            raise ValueError('Local policy prohibits autonomous mutation')
+    except ValueError as error:
+        record({'approved_command_refused': entry['ask_id'], 'reason': str(error)})
+        return {'outcome': 'policy_refused'}
+    if state.get('command_pending'):
+        return {'outcome': 'interrupted_command_pending'}
+    observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
+    sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
+    if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
+        return None
+    state['command_pending'] = {'argv': argv, 'reason': entry['reason'], 'ask_id': entry['ask_id'],
+                                'expected_result': entry['expected_result'], 'recovery_plan': entry['recovery_plan']}
+    save(path, state)
+    record({'approved_command_start': entry['ask_id'], 'choice': entry['choice']})
+    result = run(argv, max(1, min(300, int(policy.get('command_timeout_seconds', 120)))))
+    record({'approved_command_result': entry['ask_id'], 'exit_code': result['exit_code']})
+    state.pop('command_pending', None)
+    state['last_action_result'] = {'action': 'command', 'argv': argv, 'approved_ask': entry['ask_id'],
+                                   'exit_code': result['exit_code'], 'expected_result': entry['expected_result']}
+    save(path, state)
+    return {'outcome': 'ran', 'exit_code': result['exit_code']}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default='/etc/tarasec/operations-agent.json')
@@ -285,6 +389,8 @@ def main():
         state['last_action_result'] = {'action': 'command', 'argv': cleared.get('argv'),
                                        'interrupted': True, 'reconciled': cleared['reconciled']}
         save(path, state)
+
+    registry = start_command_approvals(state, policy, path, record)
 
     try:
         state['current_stage'] = 'snapshot'
@@ -393,7 +499,6 @@ def main():
         system = 'ubuntu-' + dict(line.split('=', 1) for line in Path('/etc/os-release')
             .read_text().splitlines() if '=' in line).get('VERSION_ID', '').strip('"')
         available = {name: entry for name, entry in procedures.items() if eligible(entry, policy, system)}
-        instructions = trusted('/usr/local/lib/tarasec-operations/AI_OPERATIONS_MANUAL.md').read_text()
         observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
         snapshot['activity'] = json.loads(observed['output']) if observed['exit_code'] == 0 else {'complete': False}
         snapshot['resource_pressure'] = pressure(policy.get('resource_protection', {}))
@@ -416,33 +521,36 @@ def main():
         record({'diagnostic': 'deployment_status', 'result': deployment})
         state['diagnostics'] = diagnostic_results
         save(path, state)
+        active = policy  # routine tier; switches to the paid tier only on escalate
+        paid_tier = escalation_policy(policy)  # misconfiguration blocks visibly, not as model feedback
         for round_number in range(4):
             # Diagnostics/model calls can outlive freshness; obtain a new sample
             # for each decision and still recheck independently at dispatch.
             observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
             snapshot['activity'] = json.loads(observed['output']) if observed['exit_code'] == 0 else {'complete': False}
             state['activity'] = snapshot['activity']
-            snapshot['issues'] = issue_report(state)
             snapshot['focus_issue_key'] = state.get('active_issue_key')
-            snapshot['action_history'] = state.get('action_history', [])
+            snapshot['issues'] = prompt_issues(issue_report(state), snapshot['focus_issue_key'])
+            snapshot['action_history'] = state.get('action_history', [])[-6:]
             snapshot['boot_id'] = state.get('boot_id')
             save(path, state)
-            prompt = build_prompt(instructions, policy, snapshot, diagnostic_results,
+            prompt = build_prompt(active, snapshot, diagnostic_results,
                 state.get('task_state', {}), available,
                 remaining_diagnostics(diagnostic_results, round_number))
-            request_policy = dict(policy, _remaining_diagnostics=list(
+            request_policy = dict(active, _remaining_diagnostics=list(
                 remaining_diagnostics(diagnostic_results, round_number)),
                 _eligible_procedures=list(available),
                 _available_tools=list(gateway_tools(policy, diagnostic_results, snapshot)))
-            if not reserve_call(state, policy):
-                state['status'] = 'model_budget_deferred'
+            escalated = active is not policy
+            if not reserve_call(state, active):
+                state['status'] = 'escalation_budget_deferred' if escalated else 'model_budget_deferred'
                 save(path, state)
-                record({'model_budget_deferred': True})
+                record({state['status']: True})
                 return
             if round_number == 0:
                 mark_issue_assessed(state, time.time())
             state['current_stage'] = 'model_request'
-            state['model_provider'] = 'openai' if policy.get('model_provider') == 'openai' else 'flowise'
+            state['model_provider'] = 'openai' if active.get('model_provider') == 'openai' else 'flowise'
             save(path, state)
             request_started = time.monotonic()
             record({'model_request_start': state['model_provider'], 'round': round_number,
@@ -453,11 +561,28 @@ def main():
             state['current_stage'] = 'decision_validation'
 
             try:
-                decision = validate_decision(decision)
+                decision = normalize_tool_reference(decision, gateway_tools(policy, diagnostic_results, snapshot))
+                decision = validate_decision(decision, allow_escalate=not escalated)
+                if decision['action'] == 'escalate':
+                    # Beyond the routine model's paygrade: hand the same evidence to
+                    # the paid tier in the next round, or park it for an operator.
+                    record({'model_escalation_requested': state['model_provider']})
+                    paid = paid_tier
+                    if paid is None or round_number == 3:
+                        state['status'] = 'needs_escalation'
+                        state['summary'] = ('Routine model escalated; ' + ('no paid model configured: ' if paid is None
+                            else 'no rounds left for the paid model: ') + decision['reason'][:3000])
+                        state['task_state'] = decision['task_state']
+                        save(path, state)
+                        return
+                    active = paid
+                    snapshot['routine_escalation'] = decision['reason']
+                    snapshot.pop('worker_feedback', None)
+                    continue
                 if decision['action'] == 'tool':
                     record({'tool_selection': decision.get('tool')})
                     decision = resolve_tool(decision, gateway_tools(policy, diagnostic_results, snapshot))
-                    decision = validate_decision(decision)
+                    decision = validate_decision(decision, allow_escalate=False)
             except ValueError as error:
                 # Schema messages are fixed strings, never response text.
                 feedback = str(error)
@@ -475,7 +600,8 @@ def main():
                 snapshot['reboot'] = inspect_reboot(run)
             feedback = (reboot_decision_feedback(decision, policy, snapshot, state)
                 or completed_check_feedback(decision, diagnostic_results, snapshot)
-                or progress_feedback(decision, policy, diagnostic_results, snapshot))
+                or progress_feedback(decision, policy, diagnostic_results, snapshot)
+                or owner_block_feedback(decision, registry))
             if feedback:
                 state['decision_feedback'] = feedback
                 record({'model_progress_correction': feedback})
@@ -563,6 +689,27 @@ def main():
                 state['status'] = 'command_executed' if result['exit_code'] == 0 else 'command_failed'
                 save(path, state)
                 return
+            approval_rule = None
+            if registry is None:
+                state['status'] = 'command_approval_unavailable'
+                state['summary'] = 'Command not run: the command approval database is unavailable.'
+                save(path, state)
+                return
+            verdict, approval_rule = command_rules.evaluate(argv, registry.rules, registry.record)
+            if verdict == 'never':
+                state['status'] = 'command_blocked_by_owner'
+                state['summary'] = 'The owner blocked this command (Never).'
+                record({'command_blocked_by_owner': command_rules.argv_sha256(argv)})
+                save(path, state)
+                return
+            if verdict == 'ask':
+                entry, created = command_flow.ask_for(registry, argv, approval_rule, decision,
+                                                      state.get('active_issue_key'), record)
+                state['status'] = 'awaiting_approval'
+                state['summary'] = 'Waiting for ' + entry['approver'] + ' approval to run: ' + ' '.join(argv)[:400]
+                state['task_state'] = decision.get('task_state', {})
+                save(path, state)
+                return
         if not maintenance_enabled(policy):
             raise ValueError('Local policy prohibits autonomous mutation')
         if action == 'procedure' and decision.get('procedure') not in available:
@@ -593,6 +740,11 @@ def main():
             state.pop('command_pending', None)
             state['status'] = 'command_executed' if result['exit_code'] == 0 else 'command_failed'
             save(path, state)
+            if approval_rule is not None:
+                try:
+                    registry.sync({'ran': [approval_rule['key']], 'proposed': [{'key': approval_rule['key'], 'at': time.time()}]})
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    record({'command_approval_sync_failed': 'ran'})
             return
         if action == 'procedure':
             entry = available[decision['procedure']]

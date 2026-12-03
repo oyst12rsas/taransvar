@@ -14,8 +14,10 @@ without role, mode or per-component prompts. Merely having tarasecfw.conf does
 not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
-Paused rollouts, test cohorts, the 24-hour promotion gate, active traffic/sessions,
-failed candidates and missing local credentials remain respected. A held check
+A manual invocation skips the quiet-activity and idle-session checks. Scheduled
+runs and invocations with `--automatic` require quiet activity and inactive
+sessions. Both paths respect paused rollouts, test cohorts, the 24-hour
+promotion gate, failed candidates and missing local credentials. A held check
 reports its reason instead of asking for a terminal decision. Initial secrets,
 manager/key enrollment and experimental kernel testing remain explicit setup.
 
@@ -41,6 +43,12 @@ When migration is needed, free space must cover a conservative size estimate and
 a 256 MiB reserve before dumping. A dump is published as taransvar.sql only after
 success; interrupted or failed dumps created by this run are removed. Completed
 recovery backups are preserved. No migration runs after a failed backup.
+With MariaDB's dump client, the backup keeps every table definition but leaves out
+the rows of the bulk telemetry tables `traffic`, `partnerRouterStatusLog` and
+`syslog`, and the space estimate excludes them too. Those rows have their own
+retention and archive path and dominate the database size, so this lets upgrades
+run on small disks. A client without `--ignore-table-data` (for example older
+MySQL) keeps the full dump and full space estimate.
 
 At model setup, **blank selects the TaraSec system** (including at the Flowise
 prediction URL prompt); **none postpones**. A custom Flowise HTTP(S) prediction
@@ -435,7 +443,9 @@ mode. Other nodes use the same one-time enrollment command. Unassigned units reu
 changes require `--enable-daily --assign-roles --roles ...`.
 
 The daily window is **03:00–03:10 Europe/Oslo**, including daylight-saving changes.
-Units which were off catch up through the persistent timer. Busy units defer,
+Units which were off catch up through the persistent timer. A busy unit (demo,
+traffic, active session, or another upgrade task running) tries again after one
+hour until it is no longer busy. Busy is not a failure and does not hold other units. Busy units defer,
 rather than disrupting demos, forwarded traffic or recently active sessions.
 A small root health checker runs every minute, independent of the model, and
 checks eligible services, schema and local Gatekeeper HTTP response. These bounded
@@ -463,12 +473,22 @@ and a ready taralink task cannot silently install an experimental kernel module.
 
 The central service pins exact Git revisions. Only test units may nominate a new
 candidate. Fleet units receive the previous promoted revision until the new one
-has accumulated **24 continuous hours** of fresh, healthy test-unit reports and
-fresh post-deployment health evidence. The next daily fleet window deploys it.
+has accumulated **23 continuous hours** (so a candidate that becomes healthy in
+one nightly window can promote in time for the next one) in which enough test units (setting
+*Test units that must be healthy*, default **2**, never more than are assigned)
+send fresh, healthy reports and fresh post-deployment health evidence. Other test
+units may be offline or behind without blocking promotion, but a failed upgrade on
+any test unit holds the fleet. The next daily fleet window deploys it.
 Pending setup, missing/stale reports, stale health samples or wrong-generation
-receipts cannot promote a candidate. A test failure latches a hold; automatic
-retry cannot clear it. **Discard failed candidate and test latest** explicitly
-resets the generation and starts testing again. **Pause all upgrades** prevents
+receipts cannot promote a candidate. A test failure holds the
+fleet only. Test units keep running: they retry the candidate at each daily run,
+report every failure (unit, version, part and reason, listed on the Upgrade rollout
+page), and may nominate a newer revision that fixes it. The fleet continues only
+after each failing unit reports fresh healthy evidence and a new full observation
+period passes. A failure that recovers between two reports also restarts that period.
+Health failures are rechecked every minute; a failed installation clears only through
+another upgrade run. **Discard failed candidate and test latest** still resets the
+generation and starts testing again. **Pause all upgrades** prevents
 subsequent dispatch, but cannot undo an installer already running.
 
 Scheduled fetching does not execute newly fetched `main`. The fixed installed

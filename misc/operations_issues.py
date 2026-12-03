@@ -6,17 +6,27 @@ import uuid
 from pathlib import Path
 
 
+HISTORY_LIMIT = 200
+
+
 def event(issue, kind, now, detail):
     history = issue.setdefault('history', [])
     serial = issue.get('sequence', 0) + 1
     issue['sequence'] = serial
     history.append(dict(event_id=serial, at=now, kind=kind, detail=detail))
+    # Keep the newest events only: a progress event is added on every assessment,
+    # and state.json is rewritten each minute. event_id keeps counting, so
+    # acknowledgements (event_id > ack) stay correct.
+    del history[:-HISTORY_LIMIT]
 
 
 def observe(state, category, findings, now=None, complete=True):
     """Only call with a fresh, successful check; absent evidence is not recovery."""
     now = time.time() if now is None else now
     issues = state.setdefault('issues', {})
+    for item in issues.values():  # also trims histories saved before the limit existed
+        if isinstance(item.get('history'), list):
+            del item['history'][:-HISTORY_LIMIT]
     for key, description in findings.items():
         identity = category + ':' + key
         item = issues.get(identity)
@@ -58,11 +68,14 @@ def progress(state, now=None):
             event(item, 'progress', now, dict(worker_status=status, action='other_issue'))
             continue
         item['status'] = ('verification_pending' if selected and status in ('command_executed', 'procedure_ok', 'resource_ok') and result.get('read_only') is not True
-                          else 'blocked' if status in ('blocked', 'model_stalled', 'model_budget_deferred', 'command_failed', 'procedure_failed')
+                          else 'blocked' if status in ('blocked', 'model_stalled', 'model_budget_deferred', 'command_failed', 'procedure_failed',
+                                             'needs_escalation', 'escalation_budget_deferred',
+                                             'command_blocked_by_owner', 'command_approval_unavailable')
                           else 'pending')
         item['checked_at'] = now
         item['blocker'] = detail['blocker'] or (status if item['status'] == 'blocked' else None)
-        item['next_action_at'] = now + (3600 if status == 'model_budget_deferred' else 900)
+        item['next_action_at'] = now + (3600 if status in ('model_budget_deferred', 'needs_escalation',
+                                                           'escalation_budget_deferred') else 900)
         # Commands stay local: model argv may contain sensitive data.
         if selected and decision.get('argv'):
             item['commands'] = decision['argv']
