@@ -184,6 +184,7 @@ void reportInboundTraffic(struct _PacketInspection *pPacket)
 		{
 			//Already have registered traffic on this ip/port. Increase the count.
 			pSetup->cPendingIncomingReportArr[n].nCount++;
+			pSetup->cPendingIncomingReportArr[n].nObservedBytes += pPacket->skb->len;
 
 			//Update tagging info so that the once that hits the DB is the most recent. 
 			uint16_t nExTag = pSetup->cPendingIncomingReportArr[n].nTag;
@@ -217,6 +218,7 @@ void reportInboundTraffic(struct _PacketInspection *pPacket)
                 pSetup->cPendingIncomingReportArr[n].sPort = cTraffic.sPort;
                 pSetup->cPendingIncomingReportArr[n].dPort = cTraffic.dPort;
                 pSetup->cPendingIncomingReportArr[n].nCount = 1;
+                pSetup->cPendingIncomingReportArr[n].nObservedBytes = pPacket->skb->len;
 
 				pSetup->cPendingIncomingReportArr[n].nTag = pPacket->tcp_header->urg_ptr;	//OT_Changed: 260225 - just testing if can get this through taralink to DB
 				if (pSetup->cPendingIncomingReportArr[n].nTag)

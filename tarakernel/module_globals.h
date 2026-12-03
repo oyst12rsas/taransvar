@@ -79,6 +79,7 @@ union _TagUnion {
 struct _ipPort2 {
     uint32_t sIp, dIp;
     uint16_t sPort, dPort, nCount;
+    uint64_t nObservedBytes;
 
     union {
         struct _Tag cTag;

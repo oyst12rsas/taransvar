@@ -742,8 +742,12 @@ CREATE TABLE IF NOT EXISTS demo4BulkAssessment (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 102;
 
+#version 103 (261203)
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS observedBytes BIGINT UNSIGNED NULL;
+UPDATE setup SET dbVersion = 103;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 103;
+#update setup set dbVersion = 104;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

@@ -1,4 +1,4 @@
--- Fresh TaraSec schema, version 102. Seed data is in postcreate.sql.
+-- Fresh TaraSec schema, version 103. Seed data is in postcreate.sql.
 CREATE TABLE `LanguageElement` (
   `ElementKey` varchar(100) DEFAULT NULL,
   `TxtENG` text DEFAULT NULL
@@ -699,6 +699,7 @@ CREATE TABLE `traffic` (
   `created` timestamp NOT NULL DEFAULT current_timestamp(),
   `lastSeen` timestamp NULL DEFAULT NULL,
   `count` int(10) unsigned NOT NULL DEFAULT 1,
+  `observedBytes` bigint unsigned DEFAULT NULL,
   `isLan` bit(1) NOT NULL DEFAULT b'0',
   `tag` int(10) unsigned DEFAULT NULL,
   PRIMARY KEY (`trafficId`),
