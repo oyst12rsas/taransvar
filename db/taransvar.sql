@@ -1,4 +1,4 @@
--- Fresh TaraSec schema, version 102. Seed data is in postcreate.sql.
+-- Fresh TaraSec schema, version 103. Seed data is in postcreate.sql.
 CREATE TABLE `LanguageElement` (
   `ElementKey` varchar(100) DEFAULT NULL,
   `TxtENG` text DEFAULT NULL

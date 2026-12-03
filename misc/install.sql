@@ -742,8 +742,13 @@ CREATE TABLE IF NOT EXISTS demo4BulkAssessment (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 102;
 
+#version 103 (261203)
+# Consolidation point. Only sets the number: upgrade_db.pl first runs db_consolidate.py,
+# which adds whatever this computer is missing. Never put computer-specific SQL here.
+UPDATE setup SET dbVersion = 103;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 103;
+#update setup set dbVersion = 104;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

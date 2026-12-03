@@ -33,7 +33,7 @@ my $latest = (sort { $b <=> $a } keys %migration)[0]
 
 # The reviewed range is additive, widens types, or adds demo metadata.
 # Future versions must be reviewed before enabling unattended execution.
-my $reviewed_through = 102;
+my $reviewed_through = 103;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
@@ -50,7 +50,7 @@ my $ok = eval {
     my $current = $rows->[0][0] + 0;
     die "DB version $current is newer than checkout version $latest\n"
         if $current > $latest;
-    die "DB version $current predates the reviewed migration range (89-102)\n"
+    die "DB version $current predates the reviewed migration range (89-103)\n"
         if $current < 89 && $current != $latest;
     die "Checkout version $latest exceeds reviewed version $reviewed_through\n"
         if $latest > $reviewed_through && $current < $latest;
@@ -59,6 +59,10 @@ my $ok = eval {
         my $sql = $migration{$target};
         die "Missing migration $target; database remains at $current\n"
             unless defined $sql;
+        if ($target == 103) { # Consolidation point: the version is set only if this succeeds.
+            system('python3', "$FindBin::Bin/db_consolidate.py", '--checkout', '--apply') == 0
+                or die "Consolidation failed; database remains at $current\n";
+        }
         my @statements = grep { /\S/ } split /;/, $sql;
         die "Empty migration $target\n" unless @statements;
         my $has_version_marker = 0;
