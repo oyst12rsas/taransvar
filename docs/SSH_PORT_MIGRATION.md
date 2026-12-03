@@ -44,6 +44,8 @@ worker stops; established real SSH connections retain their conntrack mapping.
 
 ## SOC/ISP routing pilot simulator
 
+Set `TARASEC_FIREWALL_APPLY=0` in `/etc/tarasecfw.conf` if the receiver manages its own firewall. This skips full and IPv6-only updates from `misc/firewall.sh`. The SSH setup and approval routines still apply their scoped rules.
+
 On the receiving node, set `SSH_PYTHON_SIMULATOR_PORT="2222"` in
 `/etc/tarasecfw.conf`. Choose an unused TCP port in the existing honeypot range.
 
