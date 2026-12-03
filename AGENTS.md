@@ -40,4 +40,4 @@ All database changes go into `misc/install.sql` on `main` as soon as possible.
 5. Use `IF NOT EXISTS` for every new table, column and index.
 6. Run the change on a computer only after it is merged.
 
-`sudo python3 misc/db_consolidate.py` reports how a computer differs from `main`. It uses a temporary database and leaves the real one unchanged unless `--apply` is given.
+`sudo python3 misc/db_consolidate.py` reports how a computer differs from `main`. It uses a temporary database and leaves the real one unchanged unless `--apply` is given. The upgrade to 103 stops while anything official is missing or different; the short reason goes to the central server and the details to `/var/log/tarasec-db-upgrade.log`.

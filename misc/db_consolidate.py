@@ -3,6 +3,7 @@
 
 Default: report only. --apply adds missing tables, columns and plain indexes.
 Nothing is ever dropped, renamed, retyped or deleted. Extras are only listed.
+Exits 1 while anything official is missing or different.
 The official schema is db/taransvar.sql, freshly downloaded from main, or the
 checkout this script sits in (--checkout, used by upgrade_db.pl).
 """
@@ -64,7 +65,7 @@ def shape(db):
     for t, c, typ, null in sql(f"SELECT table_name,column_name,column_type,is_nullable FROM information_schema.columns WHERE table_schema={q}"):
         if t in tables: tables[t]['columns'][c] = (typ, null)
     for t, i, unique, cols in sql("SELECT table_name,index_name,IF(non_unique,0,1),GROUP_CONCAT(column_name,IFNULL(CONCAT('(',sub_part,')'),'') ORDER BY seq_in_index) "
-                                  f"FROM information_schema.statistics WHERE table_schema={q} GROUP BY table_name,index_name,non_unique"):
+                                  f"FROM information_schema.statistics WHERE table_schema={q} GROUP BY BINARY table_name,BINARY index_name,table_name,index_name,non_unique"):
         if t in tables: tables[t]['indexes'][i] = (unique, cols)
     return tables
 
@@ -167,7 +168,13 @@ def main():
         return plan, people, extra_tables, extras
     plan, people, extra_tables, extras = with_official(texts, work)
     print(f'missing={len(plan)} check={len(people)} extra_tables={len(extra_tables)} other_extras={len(extras)}')
-    return 1 if plan else 0
+    if plan or people:
+        # upgrade_db.pl sends this line to the central server: official names only, no types or data.
+        first = people[0].split(':')[0] if people else 'missing ' + plan[0][0]
+        more = len(plan) + len(people) - 1
+        print('REASON ' + first + (f' and {more} more' if more else ''))
+        return 1
+    return 0
 
 
 if __name__ == '__main__':

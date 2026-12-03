@@ -58,10 +58,21 @@ function taraSecUpgradeView(array $status): array
     $managed=$status['software']['managed_upgrade']??[];
     if (is_array($managed)&&($managed['status']??'')==='failed') {
         $color='red';$messages[]='Daily upgrade failed verification; the fleet is held for this candidate until it recovers. See Upgrade rollout on the central server.';
+        foreach (array_slice(is_array($managed['failed']??null)?$managed['failed']:[],0,5) as $item) if (is_array($item)) {
+            $safe=static fn($v)=>is_scalar($v)?substr(preg_replace('~[^A-Za-z0-9_., ()/-]~','',(string)$v),0,120):'';
+            $messages[]='Failed: '.$safe($item['component']??'').': '.$safe($item['reason']??'').'.';
+        }
     } elseif (is_array($managed)&&($managed['status']??'')==='pending') {
         if ($color==='green')$color='yellow';
         foreach($managed['pending']??[] as $entry) if(is_array($entry))
             $messages[]='Daily setup prerequisite: '.substr((string)($entry['component']??''),0,32).': '.substr((string)($entry['reason']??''),0,180);
+    }
+    // Also covers database upgrades run outside the daily upgrade.
+    $database=$status['software']['database_upgrade']??null;
+    if (is_array($database)&&($database['status']??'')==='failed') {
+        $color='red';
+        $why=is_string($database['reason']??null)?substr(preg_replace('~[^A-Za-z0-9_., ()/-]~','',$database['reason']),0,120):'';
+        $messages[]='Database upgrade stopped: '.($why!==''?$why:'no reason given').'.';
     }
     if (is_array($managed)&&!empty($managed['withheld_tasks'])) {
         $color='red';
