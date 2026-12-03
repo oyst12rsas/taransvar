@@ -28,3 +28,16 @@ This workflow guides capable interactive AI sessions and future model integratio
 ## Operations pilot and shared deployment evidence
 
 Use `docs/AI_OPERATIONS_MANUAL.md` as the capability inventory for development, deployment and maintenance. Record exact commit/platform test evidence and verified recovery procedures; source presence alone does not authorize automatic deployment. The new operations pilot starts disabled and inspection-only, separate from the bounded-check approval worker. Model connectivity, tested procedures and a trustworthy demo/traffic activity adapter must be verified before enrolling a demo node for changes or reboots.
+
+## Database changes
+
+All database changes go into `misc/install.sql` on `main` as soon as possible.
+
+1. Put the change in its own small PR, separate from feature code, and ask for the merge right away.
+2. Take the next number just before the merge. A number is taken only when it is in `main`.
+3. A number means the same SQL on every computer, even if only one computer uses the table.
+4. Update `misc/install.sql`, `misc/upgrade_db.pl`, `db/taransvar.sql` and `db/postcreate.sql` together, and run `python3 tests/db_version_test.py`.
+5. Use `IF NOT EXISTS` for every new table, column and index.
+6. Run the change on a computer only after it is merged.
+
+`sudo python3 misc/db_consolidate.py` reports how a computer differs from `main`. It uses a temporary database and leaves the real one unchanged unless `--apply` is given. The upgrade to 103 stops while anything official is missing or different; the short reason goes to the central server and the details to `/var/log/tarasec-db-upgrade.log`.

@@ -1272,6 +1272,11 @@ sub checkDbVersion {
 	
 		while(my $szLine = <$info>)  {
 			if ($szLine =~ /^#version\s(\d*)\s\((\d*)\)/ ) {
+				# Version 103 and later need the checks in upgrade_db.pl. Never apply them here.
+				if ($1+0 >= 103) {
+					print "Version $1 and later: run the normal upgrade.\n" if $1+0 > $dbVersion;
+					last;
+				}
 				if ($1+0 > $dbVersion) {
 					print "New DB changes found: $1 - $2... implement the following lines..\n";
 					$bImplement = 1;

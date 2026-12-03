@@ -78,6 +78,18 @@ def note_failure(result):
     result['last_failure'] = {'at': time.time(), 'failed': result['failed'][:5]}
 
 
+def database_reason(since):
+    # Short fixed wording from upgrade_db.pl; never raw command or database output.
+    try:
+        path = STATE.parent/'db-upgrade.json'
+        if path.is_symlink() or path.stat().st_size > 2048: return None
+        data = json.loads(path.read_text())
+        text = data.get('reason')
+        if data.get('status') != 'failed' or data.get('at', 0) < since or not isinstance(text, str): return None
+        return re.sub(r'[^A-Za-z0-9_., ()/-]', '', text)[:110] or None
+    except (OSError, ValueError, TypeError, AttributeError): return None
+
+
 def scheduler_notice(status, reason, **extra):
     record({'scheduler':{'status':status,'reason':reason,'checked_at':time.time(),**extra}},scheduler_only=True)
 
@@ -362,6 +374,7 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
         for name in selected:
             old = state.setdefault('features', {}).get(name, {})
             content = fingerprint(repo, name)
+            started = int(time.time())
             try:
                 working = healthy(name, u, policy)
                 effective_only = name in ('database', 'ssh-key', 'ssh-auth', 'ssh-window')
@@ -382,7 +395,8 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 # Stop dependents after a missing core dependency; never run against a guessed schema.
                 if name in ('database', 'runtime', 'google'): break
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                result['failed'].append({'component':name, 'reason':type(error).__name__})
+                reason = database_reason(started) if name == 'database' else None
+                result['failed'].append({'component':name, 'reason':reason or type(error).__name__})
                 break
         result.update(status='failed' if result['failed'] else 'pending' if result['pending'] else 'verified', checked_at=time.time())
         if result['status'] == 'verified':

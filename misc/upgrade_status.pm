@@ -20,6 +20,14 @@ sub softwareForReport {
             $value->{automatic_upgrade} = $automatic if ref($automatic) eq 'HASH';
         }
     }
+    # Result of the last database upgrade, also when it ran outside the daily upgrade.
+    (my $db_path = $software_path // '/var/lib/tarasec/upgrade/software.json') =~ s{[^/]+$}{db-upgrade.json};
+    if (-f $db_path && !-l $db_path && (-s $db_path // 0) <= 2048 && open(my $fh, '<', $db_path)) {
+        local $/;
+        my $db = eval { decode_json(<$fh>) };
+        close($fh);
+        $value->{database_upgrade} = $db if ref($db) eq 'HASH';
+    }
     return $value;
 }
 sub _softwareForReport {
