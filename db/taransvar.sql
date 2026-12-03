@@ -1,4 +1,4 @@
--- Fresh TaraSec schema, version 100. Seed data is in postcreate.sql.
+-- Fresh TaraSec schema, version 102. Seed data is in postcreate.sql.
 CREATE TABLE `LanguageElement` (
   `ElementKey` varchar(100) DEFAULT NULL,
   `TxtENG` text DEFAULT NULL
@@ -1175,3 +1175,24 @@ CREATE TABLE operationsCommandAsk (
     KEY idx_operations_ask_created (createdAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TRIGGER pendingWget_assistance_retry BEFORE UPDATE ON pendingWget FOR EACH ROW SET NEW.handled = IF(NEW.category = 'AssistanceRequest' AND NEW.reply IS NOT NULL AND TRIM(REPLACE(REPLACE(REPLACE(NEW.reply, CHAR(13), ''), CHAR(10), ''), CHAR(9), '')) <> 'ok', NULL, NEW.handled);
+
+CREATE TABLE demo4BulkAssessment (
+  unitId INT NOT NULL,
+  sourceIp INT UNSIGNED NOT NULL,
+  serverName VARCHAR(128) NOT NULL,
+  assessmentVersion INT UNSIGNED NOT NULL,
+  observedStart DATETIME NOT NULL,
+  observedEnd DATETIME NOT NULL,
+  totalBytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  flowCount BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  candidateJson JSON NOT NULL,
+  policyHash CHAR(64) NOT NULL,
+  policyState ENUM('observed','approved','expired','rejected') NOT NULL DEFAULT 'observed',
+  vpnReady TINYINT(1) NOT NULL DEFAULT 0,
+  failClosedReady TINYINT(1) NOT NULL DEFAULT 0,
+  controlReady TINYINT(1) NOT NULL DEFAULT 0,
+  assessedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  approvedAt DATETIME NULL,
+  PRIMARY KEY (unitId),
+  KEY demo4_bulk_assessed_at (assessedAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
