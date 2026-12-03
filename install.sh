@@ -16,46 +16,42 @@ printf "\nInstalling Taransvar Cyber Solution\n"
 read -t 5 -p "Continuing in 5 seconds..."
 printf "Installing required linux packages...\n"
 
-apt-get update -y
-apt-get install -y debconf-utils
+apt-get update -y || exit 1
+apt-get install -y debconf-utils || exit 1
 
-if [ -d /var/lib/mysql ] && [ "$(ls -A /var/lib/mysql 2>/dev/null)" ]; then
-    echo "Existing database data detected — skipping MariaDB install"
-else
-    apt-get install -y mariadb-server
-fi
+bash "$SCRIPT_DIR/misc/install_db_prerequisites.sh" || exit 1
 
-apt-get install -y apache2 perl libdbd-mysql-perl libmariadb-dev libmnl-dev
-apt-get install -y php libapache2-mod-php php-mysql php-curl php-mbstring
-apt-get install -y gcc make pkg-config curl libcurl4-openssl-dev libcjson-dev dhcpdump net-tools conntrack
-apt-get install -y libdbi-perl libdbd-mysql-perl libjson-perl conntrack dhcpdump isc-dhcp-server
-apt-get install -y whois iptables ipset python3 logrotate
+apt-get install -y apache2 perl libdbd-mysql-perl libmnl-dev || exit 1
+apt-get install -y php libapache2-mod-php php-mysql php-curl php-mbstring || exit 1
+apt-get install -y gcc make pkg-config curl libcurl4-openssl-dev libcjson-dev dhcpdump net-tools conntrack || exit 1
+apt-get install -y libdbi-perl libdbd-mysql-perl libjson-perl conntrack dhcpdump isc-dhcp-server || exit 1
+apt-get install -y whois iptables ipset python3 logrotate || exit 1
 python3 "$SCRIPT_DIR/misc/configure_log_retention.py"
 
 echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections
-DEBIAN_FRONTEND=noninteractive apt-get install -y tshark
+DEBIAN_FRONTEND=noninteractive apt-get install -y tshark || exit 1
 
 # Hotspot packages are installed by hotspot/distro/install.sh only if the owner opts in.
 
 #260307 - install for get() used in lib_cron.pm
-apt-get install -y libwww-perl
+apt-get install -y libwww-perl || exit 1
 
-apt-get update -y
-apt-get upgrade -y
+apt-get update -y || exit 1
+ # OS upgrades are managed separately.
 
 PERL_MM_USE_DEFAULT=1
 perl -MCPAN -e "URI"
 perl -MCPAN -e "LWP"
 
 printf "Installing the database\n"
-mariadb -e 'CREATE DATABASE IF NOT EXISTS taransvar' || exit 1
-table_count=$(mariadb -NBe "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'taransvar'") || exit 1
+mysql -e 'CREATE DATABASE IF NOT EXISTS taransvar' || exit 1
+table_count=$(mysql -NBe "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'taransvar'") || exit 1
 if [[ $table_count == 0 ]]; then
-    mariadb taransvar < db/taransvar.sql || exit 1
-    mariadb taransvar < db/postcreate.sql || exit 1
+    mysql taransvar < db/taransvar.sql || exit 1
+    mysql taransvar < db/postcreate.sql || exit 1
 fi
 expected_version=$(awk '/^#version[[:space:]]+[0-9]+/ { if ($2 > max) max = $2 } END { print max }' misc/install.sql) || exit 1
-installed_version=$(mariadb -NB taransvar -e 'SELECT dbVersion FROM setup') || exit 1
+installed_version=$(mysql -NB taransvar -e 'SELECT dbVersion FROM setup') || exit 1
 if [[ ! $expected_version =~ ^[0-9]+$ || $installed_version != "$expected_version" ]]; then
     printf 'TaraSec schema is %s, but this checkout requires %s. Existing tables were kept.\n' \
         "$installed_version" "$expected_version" >&2
@@ -65,27 +61,27 @@ fi
 printf "The install routine may now generate some error message while trying to create DB user.\n"
 (
     cd misc
-    perl createUsers.pl
+    perl createUsers.pl >/dev/null 2>&1
 )
 
 if [ $? -eq 0 ]; then
     printf "Able to create users...\n"
 else
-    read -n 1 -s -p "Unable to create users... "
-    printf "\n"
+    echo "ERROR: Unable to create database users." >&2
+    exit 1
 fi
 
 printf "Now checking if user successfully created.. This sould not generate error..\n"
 (
     cd misc
-    perl connect.pl
+    perl connect.pl >/dev/null 2>&1
 )
 
 if [ $? -eq 0 ]; then
     printf "Successfully connected (database and user seems correct installed)..\n"
 else
-    read -n 1 -s -p "Unable to connect to DB (probably because failed to create user. (please check)... Press a key to continue (or Ctrl-C to abort)."
-    echo ""
+    echo "ERROR: Application database connection failed." >&2
+    exit 1
 fi
 
 mkdir -p /var/spool/cron/crontabs

@@ -40,36 +40,11 @@ echo
 echo "Checking/installing TaraSec prerequisites..."
 apt-get update
 
-has_apt_candidate()
-{
-    local pkg="$1"
-    local candidate
-    candidate="$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
-    [ -n "$candidate" ] && [ "$candidate" != "(none)" ]
-}
-
-DB_SERVER_PKG=""
-DB_CLIENT_PKG=""
-if has_apt_candidate mysql-server && has_apt_candidate mysql-client; then
-    DB_SERVER_PKG="mysql-server"
-    DB_CLIENT_PKG="mysql-client"
-elif has_apt_candidate mariadb-server && has_apt_candidate mariadb-client; then
-    DB_SERVER_PKG="mariadb-server"
-    DB_CLIENT_PKG="mariadb-client"
-else
-    echo "ERROR: Neither MySQL nor MariaDB server/client packages have an installable candidate in the configured apt repositories." >&2
-    echo "mysql-server candidate: $(apt-cache policy mysql-server 2>/dev/null | awk '/Candidate:/ {print $2; exit}')" >&2
-    echo "mysql-client candidate: $(apt-cache policy mysql-client 2>/dev/null | awk '/Candidate:/ {print $2; exit}')" >&2
-    echo "mariadb-server candidate: $(apt-cache policy mariadb-server 2>/dev/null | awk '/Candidate:/ {print $2; exit}')" >&2
-    echo "mariadb-client candidate: $(apt-cache policy mariadb-client 2>/dev/null | awk '/Candidate:/ {print $2; exit}')" >&2
-    exit 1
-fi
-
-echo "Database packages: $DB_SERVER_PKG $DB_CLIENT_PKG"
+bash "$REPO_ROOT/misc/install_db_prerequisites.sh"
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
     ca-certificates curl git perl python3 gnupg \
     network-manager iw rfkill iproute2 \
-    apache2 "$DB_SERVER_PKG" "$DB_CLIENT_PKG" \
+    apache2 \
     php libapache2-mod-php php-mysql php-curl \
     cron \
     libdbi-perl libdbd-mysql-perl \
@@ -195,7 +170,7 @@ fi
 
 sed -i "s/Options Indexes FollowSymLinks/Options FollowSymLinks/" /etc/apache2/apache2.conf
 systemctl restart apache2
-systemctl restart "$DB_SERVICE"
+mysql --protocol=socket -NBe "SELECT 1" >/dev/null
 
 echo
 echo "Checking TaraSec database bootstrap..."
@@ -214,7 +189,7 @@ fi
 
 (
     cd "$REPO_ROOT/misc"
-    perl createUsers.pl
+    perl createUsers.pl >/dev/null 2>&1
 )
 
 if ! mysql -uscriptUsrAces3f3 -prErte8Oi98e-2_# -N -s taransvar -e "SELECT 1;" >/dev/null 2>&1; then
@@ -435,6 +410,7 @@ if lsmod | awk '{print $1}' | grep -qx tarakernel && \
     fi
 fi
 
+echo "Hotspot installation and Wi-Fi user administration: https://tarasec.org/hotspot/"
 echo "Next: review and verify your node security at https://tarasec.org/safety/#deployment"
 echo "Hardening priorities: https://tarasec.org/safety/#hardening-priorities"
 echo "Ask your AI assistant to check the next missing control, test it and fix in-scope routine failures."

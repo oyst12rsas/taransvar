@@ -495,6 +495,19 @@ EOF
         echo "ERROR: previous openNDS process did not exit within 20 seconds." >&2
         exit 1
     fi
+    # A previous unclean shutdown can leave a Unix socket behind.
+    # Only remove it after stopping the service and confirming no daemon
+    # or live socket listener remains.
+    if [ -S /tmp/ndsctl.sock ]; then
+        if pgrep -x opennds >/dev/null 2>&1 ||
+           ss -xlH | grep -F '/tmp/ndsctl.sock' >/dev/null; then
+            echo "ERROR: openNDS runtime socket is still in use." >&2
+            exit 1
+        fi
+        echo "Removing stale openNDS control socket."
+        rm -- /tmp/ndsctl.sock
+    fi
+    systemctl reset-failed opennds
     systemctl start opennds || true
 
     NDS_READY=0
