@@ -35,8 +35,11 @@ PASSWORD_HASH = os.environ.get("TARASEC_SSH_HONEYPOT_PASSWORD_HASH", "").lower()
 DEMO_PORT = int(os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_PORT", "0"))
 DEMO_DB_URL = os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_DB_URL", "").strip()
 PILOT_PORT = int(os.environ.get("TARASEC_SSH_PYTHON_SIMULATOR_PORT", "0"))
-PILOT_SOURCE = os.environ.get("TARASEC_SSH_PYTHON_SIMULATOR_SOURCE", "")
-PILOT_SOURCE = ipaddress.ip_address(PILOT_SOURCE) if PILOT_PORT else None
+PILOT_SOURCE = os.environ.get("SSH_PYTHON_SIMULATOR_SOURCE", "")
+if PILOT_PORT and PILOT_SOURCE:
+    PILOT_SOURCE = ipaddress.ip_address(PILOT_SOURCE)
+else:
+    PILOT_SOURCE = None
 DEMO_NODE_TOKEN = os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_NODE_TOKEN", "")
 
 
