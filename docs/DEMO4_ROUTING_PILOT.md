@@ -1,6 +1,6 @@
-# Demo 4 gateway setup
+# Demo 4 gateway setup for ISP_routing
 
-SOC/ISP routing is the operating model. The pilot is its first implementation and Demo 4 is the controlled demonstration. This procedure adds an IPv4 policy to an existing Linux TaraSec gateway. The legacy Demo 4 hotspot and tagged-partner scripts remain available.
+ISP_routing is the routing concept. Demo 4 tests and demonstrates it on a controlled segment. This procedure adds an IPv4 policy to an existing Linux TaraSec gateway. The legacy Demo 4 hotspot and tagged-partner scripts remain available.
 
 ## Topology and prerequisites
 
@@ -52,4 +52,4 @@ The script reserves routing table **4044**, rule priority **10444** and nftables
 
 Disconnect or disable the test SSID/VLAN first, then run `sudo python3 misc/demo4_gateway.py remove` on the sending gateway. Use `check` and `apply` again after reviewing any edited configuration. The installer owns only its dedicated runtime policy and does not install a boot service. After a reboot or a host firewall rebuild, confirm the policy is active before reconnecting the test segment. Production use needs startup ordering, capacity tests, failure monitoring and a separately tested IPv6 policy.
 
-Public overview: [SOC/ISP routing](https://tarasec.org/isp/routing/).
+Public overview: [ISP_routing](https://tarasec.org/isp/routing/).
