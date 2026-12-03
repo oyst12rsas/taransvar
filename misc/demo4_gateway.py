@@ -27,6 +27,20 @@ def prefixes(values):
     return list(ipaddress.collapse_addresses(ipaddress.IPv4Network(value) for value in values))
 
 
+def assessed_prefixes(partners, bulk):
+    """Subtract bulk exceptions before routing so prefix length cannot change precedence."""
+    selected = partners
+    for exception in bulk:
+        remaining = []
+        for network in selected:
+            if not exception.overlaps(network):
+                remaining.append(network)
+            elif not network.subnet_of(exception):
+                remaining.extend(network.address_exclude(exception))
+        selected = remaining
+    return selected
+
+
 def load(path):
     cfg = json.loads(path.read_text())
     interfaces = [cfg[key] for key in ('dirty_interface', 'standard_interface', 'assessed_interface')]
@@ -39,8 +53,11 @@ def load(path):
         raise ValueError('List the clean and management subnets in protected_subnets.')
     protected = prefixes(cfg['protected_subnets'] + [str(dirty)])
     bulk = prefixes(cfg['bulk_destinations'])
-    if any(net.prefixlen == 0 or any(net.overlaps(local) for local in protected) for net in bulk):
-        raise ValueError('Bulk destinations cannot include the default route or overlap a protected subnet.')
+    partners = prefixes(cfg['partner_destinations'])
+    if not partners:
+        raise ValueError('Configure at least one enrolled partner destination.')
+    if any(net.prefixlen == 0 or any(net.overlaps(local) for local in protected) for net in bulk + partners):
+        raise ValueError('Partner and bulk destinations cannot include the default route or overlap a protected subnet.')
     standard = str(ipaddress.IPv4Address(cfg['standard_gateway']))
     next_hop = cfg.get('assessed_gateway')
     assessed = str(ipaddress.IPv4Address(next_hop)) if next_hop else None
@@ -50,7 +67,7 @@ def load(path):
         'interfaces': interfaces,
         'dirty': str(dirty),
         'protected': [str(net) for net in protected],
-        'bulk': [str(net) for net in bulk],
+        'partners': [str(net) for net in assessed_prefixes(partners, bulk)],
         'standard': standard,
         'assessed': assessed,
     }
@@ -59,7 +76,7 @@ def load(path):
 def nft_rules(cfg):
     dirty, standard, assessed = cfg['interfaces']
     protected = ', '.join(cfg['protected'])
-    bulk = ', '.join(cfg['bulk'])
+    partners = ', '.join(cfg['partners'])
     lines = [
         f'add table inet {NFT_TABLE}',
         f'add chain inet {NFT_TABLE} guard {{ type filter hook forward priority -10; policy accept; }}',
@@ -68,11 +85,11 @@ def nft_rules(cfg):
         f'add rule inet {NFT_TABLE} guard iifname "{dirty}" ip daddr {{ {protected} }} counter drop',
         f'add rule inet {NFT_TABLE} guard oifname "{dirty}" ct state != established,related counter drop',
     ]
-    if bulk:
-        lines.append(f'add rule inet {NFT_TABLE} guard iifname "{dirty}" oifname "{standard}" ip daddr {{ {bulk} }} counter accept')
-        lines.append(f'add rule inet {NFT_TABLE} guard iifname "{dirty}" oifname "{assessed}" ip daddr {{ {bulk} }} counter drop')
+    if partners:
+        lines.append(f'add rule inet {NFT_TABLE} guard iifname "{dirty}" ip daddr {{ {partners} }} oifname "{assessed}" counter accept')
+        lines.append(f'add rule inet {NFT_TABLE} guard iifname "{dirty}" ip daddr {{ {partners} }} counter drop')
     lines.extend([
-        f'add rule inet {NFT_TABLE} guard iifname "{dirty}" oifname "{assessed}" counter accept',
+        f'add rule inet {NFT_TABLE} guard iifname "{dirty}" oifname "{standard}" counter accept',
         f'add rule inet {NFT_TABLE} guard iifname "{dirty}" counter drop',
         f'add chain inet {NFT_TABLE} snat {{ type nat hook postrouting priority srcnat; policy accept; }}',
         f'add rule inet {NFT_TABLE} snat iifname "{dirty}" oifname {{ "{standard}", "{assessed}" }} ip saddr {cfg["dirty"]} masquerade',
@@ -120,10 +137,11 @@ def apply(cfg):
         run(*route, 'unreachable', 'default', 'metric', '32760')
         for subnet in cfg['protected']:
             run(*route, 'unreachable', subnet)
-        for subnet in cfg['bulk']:
-            run(*route, subnet, 'via', cfg['standard'], 'dev', standard, 'onlink')
+        run(*route, 'default', 'via', cfg['standard'], 'dev', standard, 'onlink', 'metric', '100')
         next_hop = ('via', cfg['assessed'], 'dev', assessed, 'onlink') if cfg['assessed'] else ('dev', assessed)
-        run(*route, 'default', *next_hop, 'metric', '100')
+        for subnet in cfg['partners']:
+            run(*route, 'unreachable', subnet, 'metric', '32760')
+            run(*route, subnet, *next_hop, 'metric', '100')
         run('ip', '-4', 'rule', 'add', *routing_rule(cfg))
     except (OSError, subprocess.CalledProcessError):
         remove(cfg)
