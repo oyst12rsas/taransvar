@@ -1295,6 +1295,54 @@ def automatic_upgrade(args, state, mode):
         return 0
 
 
+def install_operations():
+    """Install and check only the owner-approved operations agent."""
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    OPERATIONS_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (STATE.parent / 'upgrade.lock').open('a') as upgrade_lock, OPERATIONS_LOCK.open('a') as worker_lock:
+        try:
+            fcntl.flock(upgrade_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(worker_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('An upgrade or operations assessment is running; retry after it finishes') from None
+        state = load_state()
+        record = state['features'].setdefault('operations', {})
+        if record.get('choice') == 'never':
+            raise ValueError('Operations was declined permanently; review that choice before installing')
+        if operations_installed() and record.get('status') in ('partial', 'completed'):
+            print('Operations is already installed. Run sudo tarasec upgrade --configure-operations to check activation.')
+            return 0
+        mode = read_mode()
+        if mode == 'production' and choice('Install and activate the AI operations agent in production mode') != 'yes':
+            return 1
+        if mode == 'unconfigured':
+            if choice('Select Demo mode for this node to set up AI operations') != 'yes':
+                return 1
+            mode = 'demo'
+            atomic(MODE, mode + '\n', 0o644)
+        revision = source_revision()
+        version = release_info(REPO)['version']
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+        directory = STATE.parent / 'backups' / ('operations-install-' + stamp)
+        directory.mkdir(parents=True, mode=0o700)
+        state['mode'] = mode
+        if not state.get('roles'):
+            state['roles'] = detect_roles()
+        record.update(status='running', choice='yes', time=stamp, backup=str(directory))
+        save(state)
+        try:
+            result = apply_feature('operations', directory, configure_activity=True)
+        except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+            record.update(status='failed', error=type(error).__name__)
+            save(state)
+            print('AI operations setup interrupted or failed. Retry with sudo tarasec upgrade --install-operations.')
+            return 1
+        record.pop('error', None)
+        record_feature_result(record, 'operations', result, version, revision)
+        save(state)
+        return 0 if record['status'] == 'completed' else 1
+
+
 def resume_operations(state):
     """Configure the existing deployment; never advance versions to fetched source."""
     if read_mode() not in ('demo', 'production'):
@@ -1390,6 +1438,7 @@ def main(argv=None):
     parser.add_argument('--review-declined', action='store_true')
     parser.add_argument('--configure-ssh-window', action='store_true',
                         help='Enable Google-controlled SSH access only, from the console')
+    parser.add_argument('--install-operations', action='store_true', help='Install and activate the AI operations agent only')
     parser.add_argument('--configure-operations', action='store_true', help='Resume model/activity setup and activation of the existing operations agent only')
     parser.add_argument('--configure-activity', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
@@ -1397,7 +1446,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.configure_ssh_window:
         if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
-                args.mode, args.roles, args.review_declined, args.configure_operations,
+                args.mode, args.roles, args.review_declined, args.configure_operations, args.install_operations,
                 args.configure_activity, args.status, args.plan)):
             parser.error('--configure-ssh-window must be used on its own')
         if os.geteuid() != 0 or not sys.stdin.isatty():
@@ -1429,6 +1478,13 @@ def main(argv=None):
             print('    Optional approval worker needs configuration: ' + ', '.join(details.get('missing_policy', [])))
     print_upgrade_details(state)
     if args.status or args.plan: return 0
+    if args.install_operations:
+        if any((args.automatic, args.interactive, args.configure_operations, args.configure_activity,
+                args.enable_daily, args.assign_roles, args.mode, args.roles, args.review_declined)):
+            parser.error('--install-operations must be used on its own')
+        if os.geteuid() != 0 or not sys.stdin.isatty():
+            parser.error('Run --install-operations with sudo in an interactive terminal')
+        return install_operations()
     if args.configure_operations:
         if args.automatic or args.configure_activity or args.enable_daily or args.assign_roles or args.mode or args.roles or args.review_declined:
             parser.error('--configure-operations cannot change roles, mode, or other components')
