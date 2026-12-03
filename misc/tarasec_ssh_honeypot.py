@@ -35,11 +35,10 @@ PASSWORD_HASH = os.environ.get("TARASEC_SSH_HONEYPOT_PASSWORD_HASH", "").lower()
 DEMO_PORT = int(os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_PORT", "0"))
 DEMO_DB_URL = os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_DB_URL", "").strip()
 PILOT_PORT = int(os.environ.get("TARASEC_SSH_PYTHON_SIMULATOR_PORT", "0"))
-PILOT_SOURCE = os.environ.get("SSH_PYTHON_SIMULATOR_SOURCE", "")
-if PILOT_PORT and PILOT_SOURCE:
-    PILOT_SOURCE = ipaddress.ip_address(PILOT_SOURCE)
-else:
-    PILOT_SOURCE = None
+PILOT_SOURCES = frozenset(
+    ipaddress.ip_address(source)
+    for source in os.environ.get("SSH_PYTHON_SIMULATOR_SOURCES", "").replace(",", " ").split()
+) if PILOT_PORT else frozenset()
 DEMO_NODE_TOKEN = os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_NODE_TOKEN", "")
 
 
@@ -174,7 +173,7 @@ class SSHServer(paramiko.ServerInterface):
         demo_attempt = DEMO_PORT > 0 and self.context["dst_port"] == DEMO_PORT
         pilot_attempt = PILOT_PORT > 0 and self.context["dst_port"] == PILOT_PORT
         if pilot_attempt:
-            accepted = ipaddress.ip_address(self.context["src_ip"]) == PILOT_SOURCE
+            accepted = ipaddress.ip_address(self.context["src_ip"]) in PILOT_SOURCES
             demo_state = "accepted" if accepted else "source_mismatch"
         elif demo_attempt:
             accepted, demo_state = validate_demo(self.context, self.username, password)
