@@ -21,7 +21,7 @@ sub softwareForReport {
         }
     }
     # Result of the last database upgrade, also when it ran outside the daily upgrade.
-    (my $db_path = $path) =~ s{[^/]+$}{db-upgrade.json};
+    (my $db_path = $software_path // '/var/lib/tarasec/upgrade/software.json') =~ s{[^/]+$}{db-upgrade.json};
     if (-f $db_path && !-l $db_path && (-s $db_path // 0) <= 2048 && open(my $fh, '<', $db_path)) {
         local $/;
         my $db = eval { decode_json(<$fh>) };
