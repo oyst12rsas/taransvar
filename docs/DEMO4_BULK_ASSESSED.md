@@ -1,8 +1,17 @@
-# Demo 4 — Bulk and Assessed Routing
+# ISP_routing — Demo 4 design and assessment preflight
 
-This is a new demo. The earlier selective tagged NetBird route remains available as **Legacy Demo 4** and its API, tables and scripts are unchanged.
+**ISP_routing** is the routing concept. **Demo 4** tests and demonstrates it on a controlled segment. The earlier selective tagged NetBird demonstration remains available as **Legacy Demo 4**.
 
-## Model
+## Current Demo 4 routing model
+
+- SSIDs or wired VLANs separate the clean and test segments.
+- Clean traffic uses the ordinary route. The gateway also uses that route for test traffic to non-partner destinations and approved bulk exceptions.
+- Test traffic to enrolled partner destinations outside the bulk exceptions uses the assessed route. If that route is unavailable, the gateway contains eligible partner traffic.
+- The lab can use NetBird as the transport to its assessment router. A deployment can use another configured transport.
+
+The [current gateway setup and acceptance checks](https://github.com/oyst12rsas/taransvar/pull/427) document this policy. The model and preflight below describe the earlier assessment prototype on this branch.
+
+## Earlier assessment prototype
 
 - **Bulk route:** reviewed high-volume destinations use the customer's ordinary high-capacity route. Selection means economical/high-volume, not trusted or safe.
 - **Assessed route:** all other customer traffic is intended to use a separately configured customer-to-ISP/SOC VPN.
