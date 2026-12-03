@@ -1,10 +1,10 @@
 # Local owner policy. Existing files are preserved by the installer.
 ENABLED=1
 # Days to keep. TELEMETRY_DAYS covers syslog and the other logs.
-TRAFFIC_DAYS=7
+TRAFFIC_DAYS=1
 STATUS_LOG_DAYS=7
 TELEMETRY_DAYS=30
 THREAT_DAYS=90
 BATCH_ROWS=1000
-BATCHES_PER_TABLE=20
+BATCHES_PER_TABLE=60
 TIME_BUDGET_SECONDS=45

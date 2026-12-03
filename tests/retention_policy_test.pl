@@ -9,7 +9,7 @@ use File::Temp qw(tempfile);
 my $cfg = read_policy(undef);
 is($cfg->{TELEMETRY_DAYS}, 30, 'recent telemetry retained');
 is($cfg->{THREAT_DAYS}, 90, 'longer threat history');
-is($cfg->{TRAFFIC_DAYS}, 7, 'traffic kept 7 days');
+is($cfg->{TRAFFIC_DAYS}, 1, 'traffic kept 1 day');
 is($cfg->{STATUS_LOG_DAYS}, 7, 'status logs kept 7 days');
 {
     my ($fh, $path) = tempfile();
@@ -40,7 +40,7 @@ my $plan = retention_plan(\%columns, $cfg, [{schema=>'taransvar',table=>'customE
     target=>'traffic',pairs=>[['flow','trafficId']]}]);
 is(scalar @$plan, 3, 'identity and incident tables excluded');
 my %p = map { $_->{table} => $_ } @$plan;
-is($p{traffic}{days}, 7, 'traffic plan uses its own limit');
+is($p{traffic}{days}, 1, 'traffic plan uses its own limit');
 is($p{syslog}{days}, 30, 'syslog plan keeps 30 days');
 like($p{traffic}{where}, qr/lastSeen.*IS NULL/, 'active flows protected');
 like($p{traffic}{where}, qr/customEvidence/, 'owner-added references protected');
