@@ -16,7 +16,7 @@ therefore removes old records every 15 minutes.
 
 | Records | Kept for | Never deleted while |
 | --- | --- | --- |
-| Network traffic | 7 days | the connection was seen in the last 7 days |
+| Network traffic | 1 day | the connection was seen in the last day |
 | Status reports from other routers | 7 days | |
 | System log (`syslog`) | 30 days | linked to a threat or other evidence |
 | Threat records | 90 days | not handled yet, or used in a demo or as evidence |
@@ -57,7 +57,7 @@ The preview looks at only part of the database, so its numbers are not totals.
 Edit `/etc/tarasec-retention.conf`. The change applies at the next run.
 
 ```ini
-TRAFFIC_DAYS=7
+TRAFFIC_DAYS=1
 STATUS_LOG_DAYS=7
 TELEMETRY_DAYS=30
 THREAT_DAYS=90

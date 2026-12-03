@@ -22,7 +22,7 @@ Default policy:
 
 | Data | Keep | Conditions |
 | --- | --- | --- |
-| traffic | 7 days (`TRAFFIC_DAYS`) | Both created and lastSeen must be old |
+| traffic | 1 day (`TRAFFIC_DAYS`) | Both created and lastSeen must be old |
 | syslogThreat | 90 days | Handled; no SSH demo or evidence references |
 | syslog | 30 days | No remaining threat or local observation evidence reference |
 | dhcpEvent | Not deleted | An ISP may have to keep address assignments |
@@ -38,7 +38,7 @@ owner-added cascade relationships, also protect parent rows. Missing optional
 tables are skipped; a malformed known evidence table stops cleanup.
 
 The task scans primary-key windows of at most 1,000 rows, round-robin across the
-eligible tables, with at most 20 windows per table and a 45-second run budget.
+eligible tables, with at most 60 windows per table and a 45-second run budget.
 Persistent cursors eventually revisit retained rows. Preview always starts from
 the beginning, changes no rows or progress, and reports only the scanned windows,
 not the full backlog. No additional indexes, schema upgrades or table rebuilds
