@@ -534,6 +534,9 @@ subnet 192.168.$szIternalNett.0 netmask 255.255.255.0 {
 } ";
 	
 	print $szWrite;
+	#Routers need the DHCP server; the general installer does not add it.
+	system("test -x /usr/sbin/dhcpd || DEBIAN_FRONTEND=noninteractive apt-get install -y isc-dhcp-server");
+	system("systemctl enable isc-dhcp-server");
 	$filename = '/etc/dhcp/dhcpd.conf';
 	open($fh, '>', $filename) or die "Could not open file '$filename' $!";
 	print $fh $szWrite;

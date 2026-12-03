@@ -276,6 +276,9 @@ iface $szInternal inet static
 
 if ($bPingSuccess)
 {
+	#Routers need the DHCP server; the general installer does not add it.
+	system("test -x /usr/sbin/dhcpd || DEBIAN_FRONTEND=noninteractive apt-get install -y isc-dhcp-server");
+	system("systemctl enable isc-dhcp-server");
 	#Make sure DHCP server works on internal NIC
 	my $szCmd = '/bin/sed -i "s/INTERFACES=\"\w*\"/INTERFACES=\"'.$szInternal.'\"/" /etc/dhcp/dhcpd.conf';	
 	system($szCmd);
