@@ -718,9 +718,36 @@ CREATE TABLE IF NOT EXISTS operationsCommandAsk (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 101;
 
-#version 102 (261202)
-ALTER TABLE traffic ADD COLUMN IF NOT EXISTS observedBytes BIGINT UNSIGNED NULL;
+#version 102 (261203)
+# Demo 4 bulk traffic assessment readiness.
+CREATE TABLE IF NOT EXISTS demo4BulkAssessment (
+  unitId INT NOT NULL,
+  sourceIp INT UNSIGNED NOT NULL,
+  serverName VARCHAR(128) NOT NULL,
+  assessmentVersion INT UNSIGNED NOT NULL,
+  observedStart DATETIME NOT NULL,
+  observedEnd DATETIME NOT NULL,
+  totalBytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  flowCount BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  candidateJson JSON NOT NULL,
+  policyHash CHAR(64) NOT NULL,
+  policyState ENUM('observed','approved','expired','rejected') NOT NULL DEFAULT 'observed',
+  vpnReady TINYINT(1) NOT NULL DEFAULT 0,
+  failClosedReady TINYINT(1) NOT NULL DEFAULT 0,
+  controlReady TINYINT(1) NOT NULL DEFAULT 0,
+  assessedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  approvedAt DATETIME NULL,
+  PRIMARY KEY (unitId),
+  KEY demo4_bulk_assessed_at (assessedAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 102;
+
+#version 103 (261203)
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS observedBytes BIGINT UNSIGNED NULL;
+UPDATE setup SET dbVersion = 103;
+
+#******** NEXT TIME ALSO add *****
+#update setup set dbVersion = 104;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
