@@ -26,6 +26,7 @@ SSH_HONEYPOT="${SSH_HONEYPOT:-off}"
 SSH_HONEYPOT_PORT="${SSH_HONEYPOT_PORT:-22}"
 SSH_HONEYPOT_PORTS="${SSH_HONEYPOT_PORTS:-$SSH_HONEYPOT_PORT}"
 SSH_HONEYPOT_DEMO_PORT="${SSH_HONEYPOT_DEMO_PORT:-0}"
+SSH_PYTHON_SIMULATOR_PORT="${SSH_PYTHON_SIMULATOR_PORT:-0}"
 SSH_ALLOWED_SOURCES="${SSH_ALLOWED_SOURCES:-}"
 SSH_RECOVERY_PROTECT="${SSH_RECOVERY_PROTECT:-on}"
 SSH_RECOVERY_SOURCES="${SSH_RECOVERY_SOURCES:-}"
@@ -96,6 +97,33 @@ parse_honeypot_ports() {
 }
 if is_on "$SSH_HONEYPOT"; then
     parse_honeypot_ports
+fi
+
+# Decoy NAT preserves the original destination for the Python simulator.
+if [ "$SSH_PYTHON_SIMULATOR_PORT" != 0 ]; then
+    if ! is_on "$SSH_HONEYPOT" || ! is_on "${SSH_CLOSED_HONEYPOT:-no}"; then
+        echo "SSH_PYTHON_SIMULATOR_PORT requires the MFA-aware SSH honeypot policy." >&2
+        exit 1
+    fi
+    if ! [[ "$SSH_PYTHON_SIMULATOR_PORT" =~ ^[1-9][0-9]{0,4}$ ]] ||
+        ! valid_port "$SSH_PYTHON_SIMULATOR_PORT" ||
+        [ "$SSH_PYTHON_SIMULATOR_PORT" -eq "$SSH_PORT" ] ||
+        [ "$SSH_PYTHON_SIMULATOR_PORT" -eq "$SSH_HONEYPOT_PORT" ] ||
+        [ "$SSH_PYTHON_SIMULATOR_PORT" -eq "$SSH_HONEYPOT_DEMO_PORT" ]; then
+        echo "SSH_PYTHON_SIMULATOR_PORT must be a valid TCP port distinct from the SSH, honeypot backend and demo ports." >&2
+        exit 1
+    fi
+    simulator_in_range=false
+    for spec in "${SSH_HONEYPOT_PORT_SPECS[@]}"; do
+        if (( SSH_PYTHON_SIMULATOR_PORT >= 10#${spec%-*} && SSH_PYTHON_SIMULATOR_PORT <= 10#${spec##*-} )); then
+            simulator_in_range=true
+            break
+        fi
+    done
+    if ! $simulator_in_range; then
+        echo "SSH_PYTHON_SIMULATOR_PORT must be included in SSH_HONEYPOT_PORTS." >&2
+        exit 1
+    fi
 fi
 
 # A node coexists with the host's NetBird firewall. Insert a rate-limited
