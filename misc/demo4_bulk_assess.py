@@ -22,6 +22,10 @@ def parse_rows(lines, limit=20):
         except ValueError: continue
     return sorted(candidates,key=lambda row:(-row["observations"],row["destination"]))[:limit]
 
+def policy_text(candidates):
+    """Text the policy hash covers; must match bulkCanonical() in demo4BulkLib.php."""
+    return json.dumps(candidates,sort_keys=True,separators=(",",":"))
+
 def traffic_rows(database, hours):
     client=shutil.which("mariadb") or shutil.which("mysql")
     if not client: raise RuntimeError("mariadb/mysql client is required")
@@ -49,7 +53,7 @@ def main():
         with open(a.input,encoding="utf-8") as handle: lines=handle.readlines()
     else: lines=traffic_rows(a.database,hours)
     candidates=parse_rows(lines,max(1,min(a.limit,50)))
-    policy=json.dumps(candidates,sort_keys=True,separators=(",",":"))
+    policy=policy_text(candidates)
     observed_start=min((x["first_seen"] for x in candidates),default=started.replace(microsecond=0).isoformat())
     observed_end=max((x["last_seen"] for x in candidates),default=datetime.now(timezone.utc).replace(microsecond=0).isoformat())
     output={"schema":"tarasec.demo4.bulk-assessment.v2","source":"traffic_table",

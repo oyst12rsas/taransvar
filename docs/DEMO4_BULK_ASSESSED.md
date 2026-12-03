@@ -41,7 +41,7 @@ Neither command changes routes, VPNs or firewall rules.
 
 A server is ready only when the database has a fresh approved assessment and all three independently verified flags are true: customer VPN ready, fail-closed policy ready, and NetBird control plane ready. The API returns the missing conditions. The initial milestone does not activate a default route or kill switch; that requires a real ISP/VPN endpoint and a separate explicit local action.
 
-Install `misc/demo4_bulk_assessed.sql` on the DB. Run and submit the report **on the managed server** after that server is registered and has recently checked in to TaraSec:
+The table is created by database version 102 in `misc/install.sql`. Run and submit the report **on the managed server** after that server is registered and has recently checked in to TaraSec:
 
 ```bash
 clear

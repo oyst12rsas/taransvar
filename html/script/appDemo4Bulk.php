@@ -3,12 +3,12 @@ require_once __DIR__.'/../deploymentMode.php';
 tarasecRequireDemo();
 ini_set('display_errors','0'); error_reporting(E_ALL);
 mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
-require_once '../dbfunc.php'; require_once '../taraLib.php';
+require_once '../dbfunc.php'; require_once '../taraLib.php'; require_once __DIR__.'/demo4BulkLib.php';
 header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store');
 function bulkReply($s,$p){http_response_code($s);print json_encode($p,JSON_UNESCAPED_SLASHES);exit;}
 function bulkBool($v){return filter_var($v,FILTER_VALIDATE_BOOLEAN);}
 try {
- $c=getConnection(); $ip=getSenderIp();
+ $c=getConnection(); $ip=(string)($_SERVER['REMOTE_ADDR']??''); // getSenderIp() trusts spoofable headers
  $q=$c->prepare("select unitId,coalesce(nullif(hostname,''),concat('Unit ',unitId)) serverName from unit where ipAddress=INET_ATON(?) and lastSeen>now()-interval 24 hour order by lastSeen desc limit 1");
  $q->bind_param('s',$ip);$q->execute();$unit=$q->get_result()->fetch_assoc();$q->close();
  $g=$c->prepare("select 1 from partnerRouter where (INET_ATON(?) & nettmask)=(ip & nettmask) limit 1");
@@ -26,7 +26,7 @@ try {
   $start=date('Y-m-d H:i:s',strtotime((string)($b['observed_start']??''))?:0);
   $end=date('Y-m-d H:i:s',strtotime((string)($b['observed_end']??''))?:0);
   if($start==='1970-01-01 00:00:00'||$end==='1970-01-01 00:00:00'||$start>$end) bulkReply(400,['ok'=>false,'error'=>'invalid_observation_window']);
-  $json=json_encode($candidates,JSON_UNESCAPED_SLASHES);$hash=(string)($b['policy_hash']??hash('sha256',$json));
+  $json=bulkCanonical($candidates);if(!is_string($json)) bulkReply(400,['ok'=>false,'error'=>'invalid_assessment']);$hash=(string)($b['policy_hash']??hash('sha256',$json));
   if(!preg_match('/^[a-f0-9]{64}$/',$hash)) bulkReply(400,['ok'=>false,'error'=>'invalid_policy_hash']);
   if(!hash_equals(hash('sha256',$json),$hash)) bulkReply(400,['ok'=>false,'error'=>'policy_hash_mismatch']);
   $bytes=max(0,(int)($b['total_bytes']??0));$flows=max(0,(int)($b['flow_count']??0));
