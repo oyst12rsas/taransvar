@@ -5,12 +5,22 @@
 
 set -e
 
+LIVE_CONF="/etc/tarasecfw.conf"
 IPV6_ONLY=0
 if [[ "${1:-}" == "--ipv6-only" ]]; then
     IPV6_ONLY=1
-    CONF="${2:-/etc/tarasecfw.conf}"
+    CONF="${2:-$LIVE_CONF}"
 else
-    CONF="${1:-/etc/tarasecfw.conf}"
+    CONF="${1:-$LIVE_CONF}"
+fi
+
+# A host-wide opt-out also applies when an alternate configuration is supplied.
+if [[ "$CONF" != "$LIVE_CONF" && -f "$LIVE_CONF" ]] && (
+    source "$LIVE_CONF"
+    [[ "${TARASEC_FIREWALL_APPLY:-1}" == 0 ]]
+); then
+    echo "Skipping TaraSec firewall changes (TARASEC_FIREWALL_APPLY=0 in $LIVE_CONF)."
+    exit 0
 fi
 
 if [ ! -f "$CONF" ]; then
@@ -20,6 +30,11 @@ fi
 
 # shellcheck disable=SC1090
 source "$CONF"
+
+if [[ "${TARASEC_FIREWALL_APPLY:-1}" == 0 ]]; then
+    echo "Skipping TaraSec firewall changes (TARASEC_FIREWALL_APPLY=0 in $CONF)."
+    exit 0
+fi
 
 SSH_PORT="${SSH_PORT:-22}"
 SSH_HONEYPOT="${SSH_HONEYPOT:-off}"
