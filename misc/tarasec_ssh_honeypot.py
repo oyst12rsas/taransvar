@@ -34,6 +34,11 @@ AUTH_MODE = "accept-all" if DEBUG_SHELL else "reject-all"
 PASSWORD_HASH = os.environ.get("TARASEC_SSH_HONEYPOT_PASSWORD_HASH", "").lower()
 DEMO_PORT = int(os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_PORT", "0"))
 DEMO_DB_URL = os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_DB_URL", "").strip()
+PILOT_PORT = int(os.environ.get("TARASEC_SSH_PYTHON_SIMULATOR_PORT", "0"))
+PILOT_SOURCES = frozenset(
+    ipaddress.ip_address(source)
+    for source in os.environ.get("SSH_PYTHON_SIMULATOR_SOURCES", "").replace(",", " ").split()
+) if PILOT_PORT else frozenset()
 DEMO_NODE_TOKEN = os.environ.get("TARASEC_SSH_HONEYPOT_DEMO_NODE_TOKEN", "")
 
 
@@ -166,7 +171,11 @@ class SSHServer(paramiko.ServerInterface):
         self.username = clean(username, 64)
         supplied_hash = hashlib.sha256(password.encode("utf-8", "surrogatepass")).hexdigest()
         demo_attempt = DEMO_PORT > 0 and self.context["dst_port"] == DEMO_PORT
-        if demo_attempt:
+        pilot_attempt = PILOT_PORT > 0 and self.context["dst_port"] == PILOT_PORT
+        if pilot_attempt:
+            accepted = ipaddress.ip_address(self.context["src_ip"]) in PILOT_SOURCES
+            demo_state = "accepted" if accepted else "source_mismatch"
+        elif demo_attempt:
             accepted, demo_state = validate_demo(self.context, self.username, password)
         else:
             accepted = AUTH_MODE == "accept-all" or (
@@ -178,7 +187,7 @@ class SSHServer(paramiko.ServerInterface):
         # Any credential attempt on a normal honeypot port is sufficient to
         # tag the source. Demo challenge failures remain observations because
         # legitimate participants may enter an incorrect credential.
-        should_tag = accepted or not demo_attempt
+        should_tag = not pilot_attempt and (accepted or not demo_attempt)
         emit(
             "ssh_login_success" if accepted else "ssh_login_failed",
             self.context,
@@ -186,7 +195,7 @@ class SSHServer(paramiko.ServerInterface):
             "tag_host" if should_tag else "observe",
             username=self.username,
             password_length=len(password),
-            auth_mode="demo-challenge" if demo_attempt else AUTH_MODE,
+            auth_mode="routing-pilot" if pilot_attempt else "demo-challenge" if demo_attempt else AUTH_MODE,
             demo_state=demo_state,
         )
         return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
@@ -239,11 +248,12 @@ def fake_response(command, username):
 
 
 def record_command(server, command):
+    pilot_session = PILOT_PORT > 0 and server.context["dst_port"] == PILOT_PORT
     emit(
         "ssh_command_input",
         server.context,
-        8,
-        "tag_host",
+        4 if pilot_session else 8,
+        "observe" if pilot_session else "tag_host",
         username=server.username,
         command=clean(command),
     )

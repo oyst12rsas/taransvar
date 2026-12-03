@@ -42,6 +42,28 @@ the honeypot. A kernel-expiring ipset exemption cannot outlive the approved
 deadline. New connections return to the honeypot after expiry even if the
 worker stops; established real SSH connections retain their conntrack mapping.
 
+## SOC/ISP routing pilot simulator
+
+Set `TARASEC_FIREWALL_APPLY=0` in `/etc/tarasecfw.conf` if the receiver manages its own firewall. This skips full and IPv6-only updates from `misc/firewall.sh`. The SSH setup and approval routines still apply their scoped rules.
+
+On the receiving node, set `SSH_PYTHON_SIMULATOR_PORT="2222"` in
+`/etc/tarasecfw.conf`. Choose an unused TCP port in the existing honeypot range.
+
+In `/etc/tarasec/soc-isp-routing-pilot.conf`, set
+`SSH_PYTHON_SIMULATOR_SOURCES` to the approved exit-point IP addresses observed
+by the receiver on the test path. Separate addresses with spaces or commas.
+Participants can run their own TaraSec routing exit point and register its
+observed egress address with the receiver before running the demo.
+
+```sh
+SSH_PYTHON_SIMULATOR_SOURCES="81.88.19.252 192.0.2.20"
+```
+
+Replace the example second address with the participant's actual egress IP.
+Apply the honeypot setup from the updated checkout. The simulated shell accepts
+dummy passwords from configured sources. An empty list leaves simulator logins
+disabled. Pilot login and command events are observations.
+
 ## With independent console recovery
 
 Use --console-recovery when you have an independent VM/local console. The
