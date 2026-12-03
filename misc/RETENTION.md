@@ -78,3 +78,12 @@ This task deletes historical telemetry rather than archiving it. If history must
 be retained remotely (for example on barracuda), configure and verify an export
 and upload workflow before enabling deletion. No remote archive is implied by
 installing this task. Existing backups are the recovery path for deleted rows.
+
+## Optional: archive traffic before deleting it
+
+`misc/tarasec-traffic-archive` copies old `traffic` rows to another server over SFTP,
+restores and checks the copy, and only then deletes the rows here. Copy
+`misc/traffic-archive.conf.example` to `/etc/tarasec-traffic-archive.conf`, set
+`ARCHIVE_TARGET`, then run `sudo bash misc/install_traffic_archive.sh`. The automatic
+cleanup above skips machines that archive. An unfinished batch stops all later runs
+until someone has looked at it. Install and upgrade do not change this job.
