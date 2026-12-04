@@ -133,7 +133,9 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     // A candidate that has not been promoted within one soak period is replaced by newer source.
     // Otherwise stuck test units pin themselves to an old candidate that can never be promoted,
     // and fixes to the upgrader itself (which ship inside the candidate) can never reach them.
-    $stale=$candidate!==''&&$now-(int)($state['candidate_at']??$now)>=upgradeRolloutSoakSeconds($policy);
+    // A candidate in a healthy observation run is never replaced, so it can still promote.
+    $stale=$candidate!==''&&!isset($state['healthy_since'])
+        &&$now-(int)($state['candidate_at']??$now)>=upgradeRolloutSoakSeconds($policy);
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
         && ($candidate===''||($state['stable_revision']??'')===$candidate
             || ((!empty($state['failing'])||$stale)&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {

@@ -156,3 +156,10 @@ $a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+3599);verify(
 $a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+3600);verify($a['target_revision']===$newer&&str_contains($a['detail'],'nominated'),'Unpromoted candidate replaced after one soak period');
 $a=upgradeRolloutEvaluate($p,$s,[],'100.68.51.247',$newer,9,50000+3601);verify(!$a['allowed'],'Fleet still waits for promotion');
 $a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$old,8,50000+9000);verify($a['target_revision']===$newer,'Older source never replaces a newer candidate');
+// A candidate that is healthy and soaking is not replaced before it can promote.
+$p=['paused'=>false,'canaries'=>['100.68.176.110'],'generation'=>1,'soak_seconds'=>3600,'min_healthy_units'=>1];$s=[];
+upgradeRolloutEvaluate($p,$s,[],'100.68.176.110',$old,9,60000);
+$r=['100.68.176.110'=>['received_at'=>0,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$old,'generation'=>1,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>0]]]]];
+for($t=61800;$t<=61800+3600;$t+=60){$r['100.68.176.110']['received_at']=$t;$r['100.68.176.110']['software']['managed_upgrade']['health']['checked_at']=$t;
+  $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$newer,9,$t);if($t<61800+3600)verify($a['target_revision']===$old,'Soaking candidate kept past its age limit');}
+$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$newer,9,61800+3600);verify($a['allowed']&&$a['target_revision']===$old,'Soaking candidate still promotes');
