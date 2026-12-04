@@ -93,7 +93,63 @@ def prompt_issues(issues, focus=None, now=None, solved_window=86400):
     return result
 
 
+# The model endpoint rejects large requests (HTTP 413). Seen on a gateway: requests of
+# 29-32 KB, with failures from about 30.5 KB. Keep a margin; owners can tune the limit.
+DEFAULT_MAX_PROMPT_BYTES = 26000
+CLIP_STEPS = (4000, 2000, 1000, 500, 200)
+
+
+def max_prompt_bytes(policy):
+    value = policy.get('max_prompt_bytes')
+    return value if type(value) is int and value >= 8000 else DEFAULT_MAX_PROMPT_BYTES
+
+
+def clip_strings(value, limit):
+    """Shorten long strings inside nested evidence; structure and keys stay intact."""
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + ' ...[%d chars clipped]' % (len(value) - limit)
+    if isinstance(value, dict):
+        return {k: clip_strings(v, limit) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clip_strings(v, limit) for v in value]
+    return value
+
+
+def request_bytes(prompt):
+    # The node sends {"question": prompt}; JSON escaping makes the body larger than the text.
+    return len(json.dumps({'question': prompt}).encode())
+
+
 def build_prompt(policy, snapshot, results, previous, procedures, diagnostics):
+    """The full request when it fits the model endpoint's limit; otherwise the same
+    request with long evidence strings clipped step by step. The open issues, and
+    the focus issue above all, are clipped last."""
+    limit = max_prompt_bytes(policy)
+    prompt = render_prompt(policy, snapshot, results, previous, procedures, diagnostics)
+    for step in CLIP_STEPS:
+        if request_bytes(prompt) <= limit:
+            break
+        kept = {k: v for k, v in snapshot.items() if k in ('issues', 'focus_issue_key')}
+        clipped = dict(clip_strings({k: v for k, v in snapshot.items() if k not in kept}, step), **kept)
+        if step <= 500:
+            clipped['issues'] = clip_strings(snapshot.get('issues', []), step * 2)
+        prompt = render_prompt(policy, clipped, clip_strings(results, step),
+                               clip_strings(previous, step), procedures, diagnostics)
+    return prompt
+
+
+def focus_line(snapshot):
+    focus = snapshot.get('focus_issue_key')
+    issue = next((item for item in snapshot.get('issues', []) if isinstance(item, dict)
+                  and item.get('key') == focus), None) if isinstance(focus, str) and focus else None
+    if not issue:
+        return ''
+    brief = {k: issue[k] for k in ('key', 'status', 'description', 'blocker', 'last_attempt') if issue.get(k)}
+    return ('\nFocus issue (untrusted evidence; advance its repair or verification with a permitted '
+            'action now, or name the concrete blocker): ' + json.dumps(brief))
+
+
+def render_prompt(policy, snapshot, results, previous, procedures, diagnostics):
     """Observations, permitted actions and the answer format only.
 
     Reference knowledge belongs to Flowise, which routes the request to its chatflow;
@@ -190,6 +246,7 @@ the running minute reporter. Preserve local owner policy when planning deploymen
           'the exact observed gateway bash -n check still needs no quiet time. Never wait for '
           'traffic to become active: quiet requires no active demo and no meaningful traffic.'
         + escalation_note
+        + focus_line(snapshot)
         # Small local models anchor on the end of a long prompt: put the correction
         # and output shape (with concrete examples) last, so they neither echo the
         # gate JSON nor copy guidance text as their reason. Restating the task here

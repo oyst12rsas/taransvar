@@ -763,6 +763,16 @@ The deployment inventory recognizes root minute reporting jobs in root’s cront
 
 Under measured disk pressure, the agent performs log rotation, package-cache cleanup, then upgrade database-dump retention if pressure persists. This housekeeping runs before model scheduling and reboot quiet-time checks in demo and production maintenance modes. It retains the two newest dumps bearing a completion marker under `/var/lib/tarasec/upgrade/backups` (only the newest one at or above `resource_protection.disk_critical_percent`, default 90%), counting both standard (`YYYYMMDDTHHMMSS.ffffffZ`) and managed (`daily-<epoch>`) backup folders and ordering them by when the dump was written, leaves incomplete dumps and configuration backups intact, and skips pruning while the standard upgrade lock is held. A completion marker is not a restore test. Cleanup counts and bytes are recorded in `last_log_rotation.upgrade_backup_cleanup`.
 
+## Request size
+
+The model endpoint rejects large requests with HTTP 413. The node keeps each
+request under `max_prompt_bytes` in `/etc/tarasec/operations-agent.json`
+(default 26000, minimum 8000), measured as the JSON body it sends. When a
+request would be larger, long strings in the evidence, diagnostic results and
+previous task state are clipped step by step (4000 down to 200 characters, each
+marked `...[N chars clipped]`). Open issues are clipped last, and the focus
+issue is also restated near the end of the request, where small models look.
+
 ## Routine and escalated tiers
 
 The configured model (Flowise in front of a local Ollama model) is the routine
