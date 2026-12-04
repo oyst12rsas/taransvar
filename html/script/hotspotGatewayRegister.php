@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/hotspotRegistrationIdentity.php';
+
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
@@ -12,68 +14,13 @@ function hotspotRegistrationReply(int $status, string $result): never
     exit;
 }
 
-function hotspotOverlayIp(string $address): bool
-{
-    return str_starts_with($address, '100.68.') &&
-        filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
-}
-
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
     header('Allow: POST');
     hotspotRegistrationReply(405, 'post_required');
 }
 
-$peer = preg_replace('/^::ffff:/i', '', (string)($_SERVER['REMOTE_ADDR'] ?? ''));
-if (!hotspotOverlayIp($peer)) {
-    hotspotRegistrationReply(403, 'netbird_peer_required');
-}
-
-$path = '/etc/tarasec/hotspot-gateway-registration.php';
-$config = is_readable($path) ? require $path : null;
-$api = is_array($config) ? rtrim((string)($config['netbird_api'] ?? ''), '/') : '';
-$token = (string)($config['netbird_token'] ?? '');
-$server = (string)($config['server_ip'] ?? '');
-$group = (string)($config['approved_group'] ?? '');
-$bootstrap = (string)($config['bootstrap_group'] ?? '');
-if (parse_url($api, PHP_URL_SCHEME) !== 'https' || !parse_url($api, PHP_URL_HOST)
-    || !preg_match('/^[!-~]+$/D', $token) || !hotspotOverlayIp($server)
-    || $bootstrap === '' || $group === $bootstrap) {
-    hotspotRegistrationReply(503, 'gateway_registration_not_configured');
-}
-
-$local = preg_replace('/^::ffff:/i', '', (string)($_SERVER['SERVER_ADDR'] ?? ''));
-if ($local !== $server) {
-    hotspotRegistrationReply(403, 'netbird_listener_required');
-}
-
 try {
-    $curl = curl_init($api . '/api/peers?' . http_build_query(['ip' => $peer]));
-    curl_setopt_array($curl, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 3,
-        CURLOPT_TIMEOUT => 8,
-        CURLOPT_HTTPHEADER => ['Accept: application/json', 'Authorization: Token ' . $token],
-    ]);
-    $body = curl_exec($curl);
-    $code = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-    curl_close($curl);
-    $peers = is_string($body) ? json_decode($body, true) : null;
-    if ($code !== 200 || !is_array($peers) || !array_is_list($peers)) {
-        hotspotRegistrationReply(503, 'netbird_identity_unavailable');
-    }
-    $matches = array_values(array_filter($peers, static fn ($item) =>
-        is_array($item) && ($item['ip'] ?? null) === $peer));
-    $identity = count($matches) === 1 ? $matches[0] : [];
-    $groups = is_array($identity['groups'] ?? null) ? array_column($identity['groups'], 'id') : [];
-    $peerId = (string)($identity['id'] ?? '');
-    $knownGroup = in_array($bootstrap, $groups, true) ||
-        ($group !== '' && in_array($group, $groups, true));
-    if (($identity['connected'] ?? false) !== true || !$knownGroup
-        || !preg_match('/^[a-zA-Z0-9_-]{1,64}$/D', $peerId)
-        || !empty($identity['approval_required']) || !empty($identity['login_expired'])) {
-        hotspotRegistrationReply(403, 'enrolled_hotspot_peer_required');
-    }
-
+    [$peerId, $peer] = hotspotRegistrationIdentity();
     mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
     require_once __DIR__ . '/../dbfunc.php';
     $db = getConnection();
@@ -86,6 +33,9 @@ try {
     $stmt->execute();
     hotspotRegistrationReply(200, 'self_registered');
 } catch (Throwable $error) {
+    if (in_array($error->getCode(), [403, 503], true)) {
+        hotspotRegistrationReply($error->getCode(), $error->getMessage());
+    }
     error_log('Hotspot gateway registration failed');
     hotspotRegistrationReply(503, 'gateway_registration_unavailable');
 }
