@@ -33,6 +33,9 @@ class UpgradeTests(unittest.TestCase):
         self.installed = patch.object(u, 'operations_installed', return_value=True)
         self.installed.start()
         self.state.start(); self.mode.start()
+        # No test may read or rewrite this host's real systemd units or helpers.
+        units=patch.object(u, 'SYSTEMD_DIR', self.root / 'systemd'); units.start(); self.addCleanup(units.stop)
+        copies=patch.object(u, 'INSTALLED_COPIES', ()); copies.start(); self.addCleanup(copies.stop)
 
     def tearDown(self):
         self.installed.stop()
@@ -947,6 +950,18 @@ class UpgradeTests(unittest.TestCase):
                 u.apply_feature('runtime',self.root/'backup')
             launcher=['bash',repo/'misc/setup_upgrade_source.sh',repo]
             self.assertEqual(launcher in [c.args[0] for c in run.call_args_list], checkout)
+
+    def test_installed_demo_copies_refresh_only_where_present(self):
+        units=self.root/'systemd';units.mkdir();helper=self.root/'sbin/helper'
+        copies=(('misc/demo4_wireguard_hotspot.sh',helper,0o755),('misc/tarasec-demo4-hotspot.service','tarasec-demo4-hotspot.service',0o644))
+        with patch.object(u,'INSTALLED_COPIES',copies),patch.object(u,'run') as run:
+            self.assertEqual(u.refresh_installed_copies(),[]);run.assert_not_called()  # never installs a demo
+            helper.parent.mkdir();helper.write_text('old\n');(units/'tarasec-demo4-hotspot.service').write_text('old\n')
+            self.assertEqual(sorted(u.refresh_installed_copies()),['helper','tarasec-demo4-hotspot.service'])
+            run.assert_called_once_with(['systemctl','daemon-reload'])
+            self.assertEqual(helper.read_text(),(u.REPO/'misc/demo4_wireguard_hotspot.sh').read_text())
+            self.assertEqual(helper.stat().st_mode&0o777,0o755)
+            run.reset_mock();self.assertEqual(u.refresh_installed_copies(),[]);run.assert_not_called()
 
     def test_existing_honeypot_uses_refresh_only_without_confirmation_or_policy_write(self):
         with patch.object(u,'settings',return_value={'SSH_PORT':'5822'}),patch.object(u,'existing_honeypot_setup',return_value=True),patch('builtins.input',side_effect=AssertionError('Refresh must not prompt for migration')),patch.object(u,'run') as run,patch.object(u,'set_setting') as write,patch('sys.stdout',new=io.StringIO()):

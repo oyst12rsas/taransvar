@@ -92,8 +92,24 @@ ensure_chain() {
     iptables -t mangle -A PREROUTING -j "$CHAIN"
 }
 
+# At boot NetBird may report started before wt0 exists or routes the relay.
+# Wait up to NETBIRD_WAIT_SECONDS instead of failing the whole setup.
+wait_for_netbird() {
+  local waited=0 limit="${NETBIRD_WAIT_SECONDS:-90}"
+  until ip link show "$NETBIRD_INTERFACE" >/dev/null 2>&1 &&
+        ip route get "$NETBIRD_RELAY" 2>/dev/null | grep -Eq "[[:space:]]dev ${NETBIRD_INTERFACE}([[:space:]]|$)"; do
+    if (( waited >= limit )); then
+      echo "NetBird relay $NETBIRD_RELAY is not routed through $NETBIRD_INTERFACE after ${limit}s" >&2
+      exit 1
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
 setup() {
   command -v iptables >/dev/null || { echo "iptables is required" >&2; exit 1; }
+  # Wait before marking anything, so a slow boot never leaves marks without routing.
+  [[ "$DEMO4_TRANSPORT" == netbird ]] && wait_for_netbird
 
   # Validate and install packet classification before changing policy routing.
   # If the local iptables backend rejects the u32 expression, setup stops

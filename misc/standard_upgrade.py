@@ -1113,6 +1113,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         reporter = target / 'crontasks.pl'
         atomic(reporter, patched_source(reporter.read_text()), 0o644)
         run(['bash', REPO / 'misc/install_upgrade_monitor.sh'])
+        refresh_installed_copies()
         # A cleanup problem must be visible but must not stop the rest of the upgrade.
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
         if cleanup.returncode:
@@ -1222,6 +1223,30 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         if not armed:
             return {'administrator_ssh': 'unchanged', 'honeypot': 'updated'}
         raise PendingVerification('SSH staged with rollback armed. Verify a NEW login and complete the printed recovery checks; upgrade does not cancel rollback')
+
+
+SYSTEMD_DIR = Path('/etc/systemd/system')
+# Demo helpers installed by hand on some nodes. Upgrades refresh them only where
+# they are already present; they never install a demo on a node.
+INSTALLED_COPIES = (
+    ('misc/demo4_wireguard_hotspot.sh', Path('/usr/local/sbin/tarasec-demo4-hotspot'), 0o755),
+    ('misc/tarasec-demo4-hotspot.service', 'tarasec-demo4-hotspot.service', 0o644),
+)
+
+
+def refresh_installed_copies():
+    changed = []
+    for source, target, mode in INSTALLED_COPIES:
+        target = SYSTEMD_DIR / target if isinstance(target, str) else target
+        if not target.is_file() or target.is_symlink():
+            continue
+        text = (REPO / source).read_text()
+        if target.read_text() != text:
+            atomic(target, text, mode)
+            changed.append(target.name)
+    if any(name.endswith('.service') for name in changed):
+        run(['systemctl', 'daemon-reload'])
+    return changed
 
 
 def disable_production_migration_timer():
