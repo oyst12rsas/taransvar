@@ -159,15 +159,7 @@ fi
 cp distro/copythese/startup.conf /etc/init
 cp distro/copythese/taransvar.service /etc/systemd/system
 
-mkdir -p /var/spool/cron/crontabs
-touch /var/spool/cron/crontabs/root
-if ! grep -q sleepingbeauty /var/spool/cron/crontabs/root 2>/dev/null; then
-    printf "\n* * * * * perl /root/wifi/perl/sleepingbeauty.pl > /root/wifi/log/sleeping.txt\n" >> /var/spool/cron/crontabs/root
-    chmod 0600 /var/spool/cron/crontabs/root
-    printf "sleepingbeauty put in crontab\n"
-else
-    printf "sleepingbeauty was already in crontab\n"
-fi
+python3 "$REPO_ROOT/misc/install_cron_entries.py" hotspot
 
 cp distro/copythese/*.gpg /root/wifi/temp
 
