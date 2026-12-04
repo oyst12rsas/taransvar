@@ -376,7 +376,7 @@ function units_partners()
     CXmlCommand::setInnerHTML("s0", "", $status);//, $cMoreParamsArr = array())
 	//CXmlCommand::alert("Er her nå");
 
-	$szWhere = "";//!isAdmin()?"where showToAdminsOnly = b'0'":"";
+	$szWhere = unitActivityIsAdmin() ? "" : "WHERE R.showToAdminsOnly = b'0'";
 	$szSQL = "select routerId, name, inet_ntoa(ip) as ip, partnerStatusReceived, status, TIMESTAMPDIFF(SECOND, partnerStatusReceived, NOW()) AS seconds_since from partnerRouter R join partner P on P.partnerId = R.partnerId $szWhere";
 	//print "<br>$szSQL<br>";
 	$conn->query($szSQL) or die(mysql_error());
