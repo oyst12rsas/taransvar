@@ -35,10 +35,9 @@ $token = (string)($config['netbird_token'] ?? '');
 $server = (string)($config['server_ip'] ?? '');
 $group = (string)($config['approved_group'] ?? '');
 $bootstrap = (string)($config['bootstrap_group'] ?? '');
-$partner = filter_var($config['partner_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 if (parse_url($api, PHP_URL_SCHEME) !== 'https' || !parse_url($api, PHP_URL_HOST)
     || !preg_match('/^[!-~]+$/D', $token) || !hotspotOverlayIp($server)
-    || $group === '' || $bootstrap === '' || $group === $bootstrap || $partner === false) {
+    || $bootstrap === '' || $group === $bootstrap) {
     hotspotRegistrationReply(503, 'gateway_registration_not_configured');
 }
 
@@ -66,35 +65,26 @@ try {
         is_array($item) && ($item['ip'] ?? null) === $peer));
     $identity = count($matches) === 1 ? $matches[0] : [];
     $groups = is_array($identity['groups'] ?? null) ? array_column($identity['groups'], 'id') : [];
-    if (($identity['connected'] ?? false) !== true || !in_array($group, $groups, true)
+    $peerId = (string)($identity['id'] ?? '');
+    $knownGroup = in_array($bootstrap, $groups, true) ||
+        ($group !== '' && in_array($group, $groups, true));
+    if (($identity['connected'] ?? false) !== true || !$knownGroup
+        || !preg_match('/^[a-zA-Z0-9_-]{1,64}$/D', $peerId)
         || !empty($identity['approval_required']) || !empty($identity['login_expired'])) {
-        hotspotRegistrationReply(403, 'approved_hotspot_peer_required');
+        hotspotRegistrationReply(403, 'enrolled_hotspot_peer_required');
     }
 
     mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
     require_once __DIR__ . '/../dbfunc.php';
     $db = getConnection();
-    $db->begin_transaction();
-
-    // Serialize this installer's registrations for the same partner.
-    $stmt = $db->prepare('SELECT partnerId FROM partner WHERE partnerId=? FOR UPDATE');
-    $stmt->bind_param('i', $partner);
-    $stmt->execute();
-    if (!$stmt->get_result()->fetch_row()) {
-        $db->rollback();
-        hotspotRegistrationReply(503, 'registration_partner_missing');
-    }
-
     $stmt = $db->prepare(
-        "INSERT INTO partnerRouter (partnerId, ip, nettmask)
-         SELECT ?, INET_ATON(?), INET_ATON('255.255.255.255')
-         WHERE NOT EXISTS (SELECT 1 FROM partnerRouter WHERE ip=INET_ATON(?))"
+        'INSERT INTO hotspotRegistration (netbirdPeerId, overlayIp)
+         VALUES (?, INET_ATON(?))
+         ON DUPLICATE KEY UPDATE overlayIp=VALUES(overlayIp), lastRegisteredAt=CURRENT_TIMESTAMP'
     );
-    $stmt->bind_param('iss', $partner, $peer, $peer);
+    $stmt->bind_param('ss', $peerId, $peer);
     $stmt->execute();
-    $created = $stmt->affected_rows === 1;
-    $db->commit();
-    hotspotRegistrationReply(200, $created ? 'registered' : 'already_registered');
+    hotspotRegistrationReply(200, 'self_registered');
 } catch (Throwable $error) {
     error_log('Hotspot gateway registration failed');
     hotspotRegistrationReply(503, 'gateway_registration_unavailable');
