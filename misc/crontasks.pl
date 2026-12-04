@@ -247,6 +247,17 @@ sub configuredNodeGatewayRole {
 	return $role;
 }
 
+sub hotspotStatusServer {
+	my ($config) = @_;
+	open(my $fh, '<', $config) or return;
+	while (my $line = <$fh>) {
+		next unless $line =~ /^\s*DBSERVER\s*=\s*["']?(100[.]68[.](\d{1,3})[.](\d{1,3}))["']?\s*(?:#.*)?$/;
+		my ($ip, $third, $fourth) = ($1, $2, $3);
+		return $ip if $third <= 255 && $fourth <= 255;
+	}
+	return;
+}
+
 sub reportStatus {
 	my ($dbh, $nTimeStarted) = @_;
 	use JSON;
@@ -614,6 +625,12 @@ sub reportStatus {
 	my $cJson = encode_json(\%json);
 	print "Status: $cJson\n";
 	my $szReply;
+
+	# Hotspot registration and its heartbeat use the same central NetBird address.
+	if (!$isGlobalDbServer && ($cSetup->{"hotspot"} // 0) == 1) {
+		my $central = hotspotStatusServer('/etc/tarasecfw.conf');
+		$cSetup->{"Db1"} = $central if defined $central;
+	}
 
 	for my $i (1 .. 3)
 	{
