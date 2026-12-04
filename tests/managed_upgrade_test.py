@@ -178,6 +178,23 @@ class ManagedTests(unittest.TestCase):
             execute.assert_called_once()
             self.assertEqual(m.gate.call_count, 2)
 
+    def test_test_unit_runs_nightly_despite_activity_sessions_and_freeze(self):
+        import contextlib
+        for cohort,expected in (('canary',1),('fleet',0)):
+            with self.subTest(cohort),contextlib.ExitStack() as stack:
+                for p in self.daily_ready(): stack.enter_context(p)
+                m.gate.return_value['cohort']=cohort
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+                quiet=stack.enter_context(patch.object(m,'quiet',return_value=False))
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=True))
+                stack.enter_context(patch.object(m,'scheduler_notice'))
+                stack.enter_context(patch.object(m,'record'))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='')))
+                self.assertEqual(m.daily(self.policy),0)
+                self.assertEqual(execute.call_count,expected)
+                if cohort=='canary': quiet.assert_not_called()
+
     def test_taken_lock_is_busy_not_a_failed_release(self):
         import fcntl
         with (self.root/'l').open('w') as held,(self.root/'l').open('w') as lock:
@@ -286,7 +303,7 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(m.daily(self.policy),0);notice.assert_called_once_with('waiting','Paused');export.assert_not_called()
 
     def daily_ready(self,**patches):
-        allowed=dict(allowed=True,target_revision='a'*40,generation=1,cohort='canary')
+        allowed=dict(allowed=True,target_revision='a'*40,generation=1,cohort='fleet')  # Fleet keeps activity and freeze checks.
         git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
         return [patch.object(m,'STATE',self.root/'missing.json'),patch.object(m,'git',side_effect=git),
                 patch.object(m,'gate',return_value=allowed),patch.object(m,'quiet',return_value=True)]
