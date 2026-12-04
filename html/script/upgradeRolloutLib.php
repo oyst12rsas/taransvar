@@ -130,9 +130,13 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     }
     $state['units_checked_at']=$now;
     $isTest=in_array($ip,$tests,true);
+    // A candidate that has not been promoted within one soak period is replaced by newer source.
+    // Otherwise stuck test units pin themselves to an old candidate that can never be promoted,
+    // and fixes to the upgrader itself (which ship inside the candidate) can never reach them.
+    $stale=$candidate!==''&&$now-(int)($state['candidate_at']??$now)>=upgradeRolloutSoakSeconds($policy);
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
         && ($candidate===''||($state['stable_revision']??'')===$candidate
-            || (!empty($state['failing'])&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
+            || ((!empty($state['failing'])||$stale)&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
         // A promoted release that has since failed must not go back out to the fleet.
         if (!empty($state['failing'])&&($state['stable_revision']??'')===$candidate) unset($state['stable_revision'],$state['stable_version']);
         $state['candidate_revision']=$offered;$state['candidate_version']=$version;$state['candidate_at']=$now;

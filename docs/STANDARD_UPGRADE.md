@@ -489,6 +489,10 @@ report every failure (unit, version, part and reason, listed on the Upgrade roll
 page), and may nominate a newer revision that fixes it. The fleet continues only
 after each failing unit reports fresh healthy evidence and a new full observation
 period passes. A failure that recovers between two reports also restarts that period.
+A candidate that is not promoted within one observation period (23 hours by default)
+no longer pins the test units: the next test unit that offers newer source nominates it,
+without a manual reset. Upgrader fixes ship inside the candidate, so otherwise test units
+held back by an old upgrader could never receive the fix, and promotion would wait forever.
 Health failures are rechecked every minute; a failed installation clears only through
 another upgrade run. **Discard failed candidate and test latest** still resets the
 generation and starts testing again. **Pause all upgrades** prevents

@@ -146,3 +146,13 @@ $s11=['generation'=>7,'candidate_revision'=>$c,'candidate_version'=>10,'failed'=
 $a=upgradeRolloutEvaluate($p8,$s11,$at($ok,$n8),'100.68.4.1',$c,10,$n8);verify($a['allowed']&&empty($s11['failed']),'Old latched state unblocks test units');
 $p8['generation']=8;upgradeRolloutEvaluate($p8,$s9,[],$fleet,'',0,$n8+7000);verify(count($s9['failure_log'])===1,'Reset keeps the failure history');
 echo "Staged rollout and task visibility checks passed\n";
+
+// A candidate that is never promoted does not pin test units forever: after one soak period
+// a test unit offering newer source nominates it, so upgrader fixes reach stuck test units.
+$p=['paused'=>false,'canaries'=>['100.68.176.110','100.68.149.164'],'generation'=>1,'soak_seconds'=>3600,'min_healthy_units'=>2];$s=[];
+$old=str_repeat('c',40);$newer=str_repeat('d',40);
+upgradeRolloutEvaluate($p,$s,[],'100.68.176.110',$old,9,50000);
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+3599);verify($a['target_revision']===$old,'Candidate kept within its soak period');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+3600);verify($a['target_revision']===$newer&&str_contains($a['detail'],'nominated'),'Unpromoted candidate replaced after one soak period');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.51.247',$newer,9,50000+3601);verify(!$a['allowed'],'Fleet still waits for promotion');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$old,8,50000+9000);verify($a['target_revision']===$newer,'Older source never replaces a newer candidate');
