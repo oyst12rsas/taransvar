@@ -14,10 +14,10 @@ without role, mode or per-component prompts. Merely having tarasecfw.conf does
 not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
-A manual invocation skips the quiet-activity and idle-session checks. Scheduled
-runs and invocations with `--automatic` require quiet activity and inactive
-sessions. Both paths respect paused rollouts, test cohorts, the 24-hour
-promotion gate, failed candidates and missing local credentials. A held check
+Standard upgrades, manual or scheduled, do not wait for quiet activity or idle
+sessions; only reboots do. Both paths respect paused rollouts, test cohorts,
+the observation period, the collaboration freeze, failed candidates and missing
+local credentials. A held check
 reports its reason instead of asking for a terminal decision. Initial secrets,
 manager/key enrollment and experimental kernel testing remain explicit setup.
 
@@ -443,10 +443,13 @@ mode. Other nodes use the same one-time enrollment command. Unassigned units reu
 changes require `--enable-daily --assign-roles --roles ...`.
 
 The daily window is **03:00–03:10 Europe/Oslo**, including daylight-saving changes.
-Units which were off catch up through the persistent timer. A busy unit (demo,
-traffic, active session, or another upgrade task running) tries again after one
-hour until it is no longer busy. Busy is not a failure and does not hold other units. Busy units defer,
-rather than disrupting demos, forwarded traffic or recently active sessions.
+Units which were off catch up through the persistent timer. The window itself
+is the quiet-time choice: standard upgrades do not wait for demo, traffic or
+session activity, so one busy sample cannot hold a unit back for a day. Only
+reboots wait for quiet activity evidence and idle sessions (see the operations
+reboot contract in `AI_OPERATIONS_MANUAL.md`). A unit where another upgrade task
+is already running tries again after one hour. Busy is not a failure and does
+not hold other units.
 A small root health checker runs every minute, independent of the model, and
 checks eligible services, schema and local Gatekeeper HTTP response. These bounded
 checks do not establish end-to-end tagging correctness or replace local testing.

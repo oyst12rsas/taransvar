@@ -1383,7 +1383,7 @@ def main(argv=None):
     parser.add_argument('--enable-daily', action='store_true', help='Configure daily maintenance without running an immediate upgrade')
     parser.add_argument('--interactive', action='store_true', help='Explicit legacy setup workflow for an unenrolled installation')
     parser.add_argument('--assign-roles', action='store_true', help='Explicitly reassign the roles of an enrolled unit')
-    parser.add_argument('--automatic', action='store_true', help='Run staged maintenance with scheduled activity checks')
+    parser.add_argument('--automatic', action='store_true', help='Run staged maintenance as the nightly scheduler does')
     parser.add_argument('--no-pull', action='store_true', help='Use the current checkout without fetching updates')
     parser.add_argument('--mode', choices=('demo', 'production'))
     parser.add_argument('--roles', help='Comma-separated local roles: database,gateway,node')
