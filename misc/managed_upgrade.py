@@ -161,18 +161,6 @@ def gate(policy, offered, version):
     return rollout
 
 
-def quiet(policy):
-    from operations_reboot import session_activity
-    from operations_agent import run as safe_run, trusted
-    data = json.loads(trusted('/run/tarasec-operations/activity.json').read_text())
-    if (data.get('complete') is not True or data.get('active_demo') is not False
-            or data.get('meaningful_traffic') is not False
-            or not 0 <= time.time()-data.get('checked_at', 0) <= 30
-            or data.get('quiet_for_seconds', 0) < policy.get('quiet_seconds', 300)):
-        return False
-    return not session_activity(safe_run, {'reboot_session_idle_seconds': 300})['blockers']
-
-
 def feature_plan(policy, release, cohort='fleet'):
     tasks = release.get('managed_tasks', {})
     if not isinstance(tasks, dict): raise ValueError('Invalid release task catalog')
@@ -484,7 +472,7 @@ def daily_step(stage, action, *args, **kwargs):
         raise DailyBlocked(stage, error) from None
 
 
-def daily(policy, *, manual=False):
+def daily(policy):
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
         daily_step('Central local identity refresh',refresh_rollout_local_addresses)
     before = json.loads(STATE.read_text()).get('managed_upgrade', {}) if STATE.exists() else {}
@@ -510,9 +498,8 @@ def daily(policy, *, manual=False):
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         return 0
-    if not manual and not daily_step('Local activity evidence',quiet,policy):
-        busy_notice('Waiting for quiet activity and inactive sessions')
-        return 0
+    # The 03:00-03:10 window is the quiet-time choice: standard upgrades do not wait
+    # for demo, traffic or session activity. Only reboots wait for quiet evidence.
     if collab_frozen(policy):
         scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
         print('Daily upgrade waiting: AI collaboration freeze open or freeze status unavailable.')
@@ -520,14 +507,11 @@ def daily(policy, *, manual=False):
     with tempfile.TemporaryDirectory(prefix='tarasec-release-') as tmp:
         repo = Path(tmp)
         daily_step('Release archive',export_release,policy, target, repo)
-        # Recheck pause/generation and activity after download/export, immediately before dispatch.
+        # Recheck pause/generation and freeze after download/export, immediately before dispatch.
         latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
         if (latest.get('allowed') is not True or latest.get('target_revision')!=target or latest.get('generation')!=generation or latest.get('cohort')!=decision.get('cohort')
                 or collab_frozen(policy)):
             scheduler_notice('waiting','Rollout or freeze changed before dispatch')
-            return 0
-        if not manual and not daily_step('Local activity recheck',quiet,policy):
-            busy_notice('Activity started before dispatch')
             return 0
         # Execute only a controller from a revision which has passed this unit's central gate.
         try:
@@ -675,7 +659,8 @@ def main(argv=None):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'daily.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try: return daily(policy, manual=args.command == 'manual')
+        # 'manual' is kept for callers that still name it; it runs the same checks as 'daily'.
+        try: return daily(policy)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'

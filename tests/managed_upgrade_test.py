@@ -146,37 +146,27 @@ class ManagedTests(unittest.TestCase):
         with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'healthy',return_value=True),patch.object(m,'record') as record:
             self.assertEqual(m.check_health(self.policy),0);record.assert_not_called()
 
-    def test_busy_activity_schedules_hourly_retry_without_a_failure(self):
+    def test_daily_upgrade_runs_without_an_activity_gate(self):
+        # Standard upgrades run in the nightly window; only reboots wait for quiet time.
         import contextlib
-        for answers in ([False],[True,False]):
-            with self.subTest(answers),contextlib.ExitStack() as stack:
-                for p in self.daily_ready(): stack.enter_context(p)
-                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
-                stack.enter_context(patch.object(m,'quiet',side_effect=answers))
-                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
-                stack.enter_context(patch.object(m,'export_release'))
-                execute=stack.enter_context(patch.object(m,'run'))
-                record=stack.enter_context(patch.object(m,'record'))
-                self.assertEqual(m.daily(self.policy),0)
-                execute.assert_not_called();record.assert_called_once()
-                notice=record.call_args[0][0]['scheduler']
-                self.assertEqual(notice['status'],'waiting')
-                self.assertAlmostEqual(notice['retry_at'],m.time.time()+3600,delta=5)
-
-    def test_manual_upgrade_dispatches_without_activity_checks(self):
-        import contextlib
+        self.assertFalse(hasattr(m,'quiet'))
         with contextlib.ExitStack() as stack:
             for context in self.daily_ready():
                 stack.enter_context(context)
             stack.enter_context(patch.object(m, 'refresh_rollout_local_addresses'))
-            quiet = stack.enter_context(patch.object(m, 'quiet', return_value=False))
             stack.enter_context(patch.object(m, 'collab_freeze', return_value=False))
             stack.enter_context(patch.object(m, 'export_release'))
             execute = stack.enter_context(patch.object(m, 'run', return_value=Mock(stdout='', stderr='')))
-            self.assertEqual(m.daily(self.policy, manual=True), 0)
-            quiet.assert_not_called()
+            self.assertEqual(m.daily(self.policy), 0)
             execute.assert_called_once()
             self.assertEqual(m.gate.call_count, 2)
+
+    def test_manual_and_daily_commands_run_the_same_checks(self):
+        for command in ('daily','manual'):
+            with self.subTest(command),patch.object(m.os,'geteuid',return_value=0),patch.object(m,'private_json',return_value={'enabled':True}),\
+                    patch.object(m,'STATE',self.root/'state.json'),patch.object(m,'daily',return_value=0) as daily:
+                self.assertEqual(m.main([command]),0)
+                daily.assert_called_once_with({'enabled':True})
 
     def test_taken_lock_is_busy_not_a_failed_release(self):
         import fcntl
@@ -277,7 +267,7 @@ class ManagedTests(unittest.TestCase):
     def test_pause_after_download_prevents_execution(self):
         first=dict(allowed=True,target_revision='a'*40,generation=1,cohort='canary')
         git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
-        with patch.object(m,'STATE',self.root/'missing.json'),patch.object(m,'git',side_effect=git),patch.object(m,'gate',side_effect=[first,dict(allowed=False,reason='Paused')]),patch.object(m,'quiet',return_value=True),patch.object(m,'collab_freeze',return_value=False),patch.object(m,'export_release'),patch.object(m,'scheduler_notice'),patch.object(m,'run') as execute:
+        with patch.object(m,'STATE',self.root/'missing.json'),patch.object(m,'git',side_effect=git),patch.object(m,'gate',side_effect=[first,dict(allowed=False,reason='Paused')]),patch.object(m,'collab_freeze',return_value=False),patch.object(m,'export_release'),patch.object(m,'scheduler_notice'),patch.object(m,'run') as execute:
             self.assertEqual(m.daily(self.policy),0)
             execute.assert_not_called()
 
@@ -289,7 +279,7 @@ class ManagedTests(unittest.TestCase):
         allowed=dict(allowed=True,target_revision='a'*40,generation=1,cohort='canary')
         git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
         return [patch.object(m,'STATE',self.root/'missing.json'),patch.object(m,'git',side_effect=git),
-                patch.object(m,'gate',return_value=allowed),patch.object(m,'quiet',return_value=True)]
+                patch.object(m,'gate',return_value=allowed)]
 
     def test_open_freeze_holds_daily_upgrade_before_download(self):
         import contextlib
