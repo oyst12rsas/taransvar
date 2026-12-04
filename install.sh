@@ -103,7 +103,7 @@ service cron reload
 
 echo "Database created. Copying files/"
 mkdir -p /root/taransvar/perl
-rsync -a --exclude '.git' misc/ /root/taransvar/perl/ || exit 1
+rsync -a --chown=root:root --exclude '.git' misc/ /root/taransvar/perl/ || exit 1
 
 echo "Copying (rsync) html files..."
 rsync -a --exclude '.git' html/ /var/www/html/ || exit 1
@@ -148,6 +148,10 @@ systemctl is-active --quiet taralink.service || exit 1
     cd misc
     perl startup.pl
 ) || exit 1
+
+# New gateways use the shared firewall; all settings come from /etc/tarasecfw.conf.
+bash /root/taransvar/perl/install_gateway_firewall.sh install ||
+    echo 'Gateway firewall setup did not finish; see the message above.' >&2
 
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" --sync || exit 1
