@@ -51,14 +51,21 @@ try {
     // Status is a control-plane message. Only known routers may create/update status.
     // Fetch the current JSON as well so small subsystem reports can be merged without
     // replacing the normal full gateway status sent by crontasks.pl.
-    $stmt = $conn->prepare('SELECT status FROM partnerRouter WHERE ip = INET_ATON(?) LIMIT 1 FOR UPDATE');
-    $stmt->bind_param('s', $sender);
-    $stmt->execute();
-    $routerRow = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
-
+    $routerRow = null;
     $selfRegisteredPeer = null;
-    if (!$routerRow) {
+    if ((string)($_SERVER['SERVER_PORT'] ?? '') !== '8091') {
+        $stmt = $conn->prepare('SELECT status FROM partnerRouter WHERE ip = INET_ATON(?) LIMIT 1 FOR UPDATE');
+        $stmt->bind_param('s', $sender);
+        $stmt->execute();
+        $routerRow = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        if (!$routerRow) {
+            $conn->rollback();
+            http_response_code(403);
+            exit('unregistered router');
+        }
+    } else {
         $conn->rollback();
         if (!str_starts_with($sender, '100.68.')) {
             http_response_code(403);
@@ -67,7 +74,7 @@ try {
 
         require_once __DIR__.'/hotspotRegistrationIdentity.php';
         try {
-            [$peerId, $peerIp] = hotspotRegistrationIdentity();
+            $peerIp = hotspotRegistrationIdentity();
         } catch (RuntimeException $error) {
             http_response_code($error->getCode());
             exit($error->getMessage());
@@ -75,9 +82,9 @@ try {
 
         $conn->begin_transaction();
         $stmt = $conn->prepare(
-            'SELECT status FROM hotspotRegistration WHERE netbirdPeerId=? AND overlayIp=INET_ATON(?) FOR UPDATE'
+            'SELECT status FROM hotspotRegistration WHERE overlayIp=INET_ATON(?) FOR UPDATE'
         );
-        $stmt->bind_param('ss', $peerId, $peerIp);
+        $stmt->bind_param('s', $peerIp);
         $stmt->execute();
         $routerRow = $stmt->get_result()->fetch_assoc();
         $stmt->close();
@@ -86,7 +93,7 @@ try {
             http_response_code(403);
             exit('unregistered hotspot');
         }
-        $selfRegisteredPeer = $peerId;
+        $selfRegisteredPeer = $peerIp;
     }
 
     $issueAck = storeOperationsIssues($conn, $sender, $incoming['operationsAgent'] ?? null);
@@ -124,8 +131,8 @@ try {
 
     if ($selfRegisteredPeer !== null) {
         $sql = $partialStatus
-            ? 'UPDATE hotspotRegistration SET status=? WHERE netbirdPeerId=?'
-            : 'UPDATE hotspotRegistration SET status=?, lastHeartbeatAt=NOW() WHERE netbirdPeerId=?';
+            ? 'UPDATE hotspotRegistration SET status=? WHERE overlayIp=INET_ATON(?)'
+            : 'UPDATE hotspotRegistration SET status=?, lastHeartbeatAt=NOW() WHERE overlayIp=INET_ATON(?)';
         $stmt = $conn->prepare($sql);
         $stmt->bind_param('ss', $status, $selfRegisteredPeer);
         $stmt->execute();
