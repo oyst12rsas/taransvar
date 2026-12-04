@@ -10,6 +10,7 @@ fi
 mkdir -p /root/setup/log
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+bash "$SCRIPT_DIR/misc/install_deployment_mode.sh" /etc/tarasec-deployment-mode "$@" || exit 1
 echo $SCRIPT_DIR
 cd $SCRIPT_DIR
 printf "\nInstalling Taransvar Cyber Solution\n"
