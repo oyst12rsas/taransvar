@@ -208,12 +208,12 @@ sub logDmesg {
 	#system($szCmd);
 	#print "Script started: $szCmd\n";
 
-	#Delete old messages. 
-	#$stmt = $dbh->prepare("delete from dmesg where dmesgId < ?");
-	my $stmt = $dbh->prepare("delete from dmesg where dmesgId < (select max(dmesgId) from dmesg) - 1000");
-	#my $nDelete = $nMaxId - 1000;
-	#$stmt->execute($nDelete) or die "execution failed: $dbh->errstr()";	
-	$stmt->execute() or die "execution failed: $dbh->errstr()";	
+	# MySQL rejects deleting from a table also read by a scalar subquery.
+	my $stmt = $dbh->prepare(
+		"DELETE old FROM dmesg old JOIN (SELECT MAX(dmesgId) AS latest FROM dmesg) bounds
+		 ON old.dmesgId < bounds.latest - 1000"
+	);
+	$stmt->execute() or die "execution failed: $dbh->errstr()";
 	print "Deleted all except last 1000 records from dmesg\n";
 
 #	#************ Capture tarakernel records from dmesg and store in setup->dmesg field

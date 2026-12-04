@@ -30,7 +30,7 @@ apt-get install -y apache2 perl libdbd-mysql-perl libmariadb-dev libmnl-dev
 apt-get install -y php libapache2-mod-php php-mysql php-curl php-mbstring
 apt-get install -y gcc make pkg-config curl libcurl4-openssl-dev libcjson-dev dhcpdump net-tools conntrack
 apt-get install -y libdbi-perl libdbd-mysql-perl libjson-perl conntrack dhcpdump isc-dhcp-server
-apt-get install -y whois iptables ipset python3 logrotate
+apt-get install -y whois iptables ipset python3 logrotate cron
 python3 "$SCRIPT_DIR/misc/configure_log_retention.py"
 
 echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections
@@ -89,21 +89,10 @@ else
     echo ""
 fi
 
-mkdir -p /var/spool/cron/crontabs
-touch /var/spool/cron/crontabs/root
-if ! grep -q crontasks "/var/spool/cron/crontabs/root" ; then
-  echo "* * * * * /bin/perl /root/taransvar/perl/crontasks.pl cron" >> /var/spool/cron/crontabs/root
-fi
-
-if ! grep -q startup.pl "/var/spool/cron/crontabs/root" ; then
-  echo "@reboot /bin/perl /root/taransvar/perl/startup.pl > /root/wifi/log/startup.txt" >> /var/spool/cron/crontabs/root
-fi
-service cron reload
-
-
 echo "Database created. Copying files/"
 mkdir -p /root/taransvar/perl
 rsync -a --exclude '.git' misc/ /root/taransvar/perl/ || exit 1
+python3 "$SCRIPT_DIR/misc/install_cron_entries.py" core || exit 1
 
 echo "Copying (rsync) html files..."
 rsync -a --exclude '.git' html/ /var/www/html/ || exit 1
