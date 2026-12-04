@@ -308,7 +308,7 @@ else
 fi
 
 if ! bash "$REPO_ROOT/misc/register_hotspot_gateway.sh"; then
-    echo 'Hotspot Wi-Fi setup will continue. After central setup and peer approval, retry with:'
+    echo 'Hotspot Wi-Fi setup will continue. After central setup, retry gateway self-registration with:'
     printf '  sudo bash %q\n' "$REPO_ROOT/misc/register_hotspot_gateway.sh"
 fi
 
