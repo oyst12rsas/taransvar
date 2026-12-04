@@ -1,9 +1,8 @@
 CREATE TABLE IF NOT EXISTS hotspotRegistration (
-    netbirdPeerId VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     overlayIp INT UNSIGNED NOT NULL,
     firstRegisteredAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     lastRegisteredAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     status MEDIUMTEXT NULL,
     lastHeartbeatAt TIMESTAMP NULL DEFAULT NULL,
-    PRIMARY KEY (netbirdPeerId)
+    PRIMARY KEY (overlayIp)
 ) ENGINE=InnoDB;
