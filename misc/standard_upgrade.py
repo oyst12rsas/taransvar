@@ -1112,6 +1112,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         from install_operations_reporter_bridge import patched_source
         reporter = target / 'crontasks.pl'
         atomic(reporter, patched_source(reporter.read_text()), 0o644)
+        run(['python3', REPO / 'misc/install_cron_entries.py', 'normalize'])
         run(['bash', REPO / 'misc/install_upgrade_monitor.sh'])
         # A cleanup problem must be visible but must not stop the rest of the upgrade.
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
