@@ -7,17 +7,19 @@ function unitActivityIsAdmin()
 
 function unitActivityHotspotReports($conn): array
 {
-    if (!unitActivityIsAdmin()) return [];
     $schema = $conn->query("SHOW TABLES LIKE 'hotspotRegistration'");
     if (!$schema) return [];
     $installed = $schema->num_rows > 0;
     $schema->free();
     if (!$installed) return [];
 
+    $statusColumn = unitActivityIsAdmin() ? 'H.status' : 'NULL AS status';
+    $visibility = unitActivityIsAdmin() ? '' :
+        "WHERE EXISTS (SELECT 1 FROM partnerRouter R WHERE R.ip=H.overlayIp AND R.showToAdminsOnly=b'0')";
     $result = $conn->query(
-        'SELECT INET_NTOA(overlayIp) AS ip, status, lastHeartbeatAt AS reportedAt,
-                TIMESTAMPDIFF(SECOND,lastHeartbeatAt,NOW()) AS age
-         FROM hotspotRegistration ORDER BY overlayIp'
+        "SELECT INET_NTOA(H.overlayIp) AS ip, $statusColumn, H.lastHeartbeatAt AS reportedAt,
+                TIMESTAMPDIFF(SECOND,H.lastHeartbeatAt,NOW()) AS age
+         FROM hotspotRegistration H $visibility ORDER BY H.overlayIp"
     );
     $reports = [];
     while ($row = $result->fetch_assoc()) {
