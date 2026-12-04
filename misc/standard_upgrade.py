@@ -1225,7 +1225,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         raise PendingVerification('SSH staged with rollback armed. Verify a NEW login and complete the printed recovery checks; upgrade does not cancel rollback')
 
 
-def refresh_installed_units(directory, units=Path('/etc/systemd/system')):
+def refresh_installed_units(directory, units=Path('/etc/systemd/system'), sbin=Path('/usr/local/sbin')):
     # Update only services this node already has; never install, enable or start one.
     migrate = units / 'tarasec-db-migrate.service'
     if migrate.exists():
@@ -1237,6 +1237,10 @@ def refresh_installed_units(directory, units=Path('/etc/systemd/system')):
         backup(demo4, directory)
         atomic(demo4, (REPO / 'misc/tarasec-demo4-hotspot.service').read_text(), 0o644)
         run(['systemctl', 'daemon-reload'])
+    helper = sbin / 'tarasec-demo4-hotspot'
+    if helper.is_file() and not helper.is_symlink():
+        backup(helper, directory)
+        atomic(helper, (REPO / 'misc/demo4_wireguard_hotspot.sh').read_text(), 0o755)
     # Gateways already on the shared firewall stay current. A hand-made one changes
     # only through install_gateway_firewall.sh, which has a timed rollback.
     gateway = units / 'tarasec-gateway.service'

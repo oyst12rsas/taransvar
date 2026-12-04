@@ -52,15 +52,17 @@ if [[ "$next_kernel" != "$kernel" ]]; then
     depmod -a "$next_kernel"
 fi
 
+# Installs the root-owned copies the drop-in below runs.
+bash "$repo_root/misc/install_db_migrations.sh"
+
 # The check is diagnostic: a remote DB outage or schema mismatch cannot
 # prevent the kernel module and its reporting service from starting.
 if systemctl cat taralink.service >/dev/null 2>&1; then
     dropin=/etc/systemd/system/taralink.service.d
     install -d "$dropin"
-    printf '[Service]\nExecStartPre=-/usr/bin/perl %s/misc/check_db_version.pl\n' "$repo_root" > "$dropin/20-db-version-check.conf"
+    printf '[Service]\nExecStartPre=-/usr/bin/perl %s/check_db_version.pl\n' /usr/local/lib/tarasec-db-migrate > "$dropin/20-db-version-check.conf"
     systemctl daemon-reload
 fi
 
-bash "$repo_root/misc/install_db_migrations.sh"
 echo "DKMS module installed for $kernel and selected next kernel $next_kernel."
 echo "Current running module was not replaced. Verify: dkms status -m tarakernel; modinfo -n tarakernel"

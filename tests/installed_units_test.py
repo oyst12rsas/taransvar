@@ -26,7 +26,7 @@ class InstalledUnitsTests(unittest.TestCase):
 
     def refresh(self):
         with patch.object(u, 'run') as run:
-            u.refresh_installed_units(self.root / 'backup', self.units)
+            u.refresh_installed_units(self.root / 'backup', self.units, self.root / 'sbin')
         return [[str(a) for a in call.args[0]] for call in run.call_args_list]
 
     def test_absent_units_are_not_installed(self):
@@ -52,6 +52,20 @@ class InstalledUnitsTests(unittest.TestCase):
         self.assertEqual(self.refresh(), [['systemctl', 'daemon-reload']])
         self.assertEqual(unit.read_text(), (ROOT / 'misc/tarasec-gateway.service').read_text())
 
+    def test_installed_demo4_script_is_refreshed_executable(self):
+        helper = self.root / 'sbin' / 'tarasec-demo4-hotspot'
+        self.assertEqual(self.refresh(), [])
+        self.assertFalse(helper.exists())  # never installs Demo 4
+        helper.parent.mkdir(); helper.write_text('old')
+        self.refresh()
+        self.assertEqual(helper.read_text(), (ROOT / 'misc/demo4_wireguard_hotspot.sh').read_text())
+        self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
+
+    def test_demo4_waits_for_netbird_before_marking(self):
+        script = (ROOT / 'misc/demo4_wireguard_hotspot.sh').read_text()
+        setup = script.split('setup() {', 1)[1]
+        self.assertLess(setup.index('wait_for_netbird'), setup.index('ensure_chain'))
+
     def test_demo4_limits_are_in_unit_section(self):
         head, service = (ROOT / 'misc/tarasec-demo4-hotspot.service').read_text().split('[Service]')
         self.assertIn('StartLimitBurst=', head)
@@ -60,6 +74,9 @@ class InstalledUnitsTests(unittest.TestCase):
     @unittest.skipUnless(os.geteuid() == 0, 'installer requires root')
     def test_installer_copies_files_out_of_checkout(self):
         (self.units / 'tarasec-db-migrate.service').write_text('old')
+        (self.units / 'taralink.service.d').mkdir()
+        dropin = self.units / 'taralink.service.d/20-db-version-check.conf'
+        dropin.write_text('[Service]\nExecStartPre=-/usr/bin/perl /home/u/co/misc/check_db_version.pl\n')
         lib, bin_dir = self.root / 'lib', self.root / 'bin'
         bin_dir.mkdir()
         (bin_dir / 'systemctl').write_text('#!/bin/sh\necho "$@" >> "$LOG"\n')
@@ -70,7 +87,8 @@ class InstalledUnitsTests(unittest.TestCase):
         unit = (self.units / 'tarasec-db-migrate.service').read_text()
         self.assertIn(f'{lib}/upgrade_db.pl', unit)
         self.assertNotIn(str(ROOT), unit)
-        for name in ('upgrade_db.pl', 'upgrade_policy.pm', 'install.sql'):
+        self.assertEqual(dropin.read_text(), f'[Service]\nExecStartPre=-/usr/bin/perl {lib}/check_db_version.pl\n')
+        for name in ('upgrade_db.pl', 'upgrade_policy.pm', 'install.sql', 'check_db_version.pl', 'func.pm'):
             self.assertEqual((lib / name).read_bytes(), (ROOT / 'misc' / name).read_bytes())
         self.assertEqual((self.root / 'log').read_text().split(), ['daemon-reload'])
 

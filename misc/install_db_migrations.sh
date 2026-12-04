@@ -24,7 +24,7 @@ test -f "$repo_root/misc/upgrade_policy.pm"
 # Run a root-owned copy. A service pointing into a checkout would run whatever
 # branch is checked out there, as root, against the live database.
 install -d -m 0755 "$lib_dir"
-for file in upgrade_policy.pm install.sql upgrade_db.pl; do
+for file in upgrade_policy.pm install.sql upgrade_db.pl check_db_version.pl func.pm; do
     install -m 0644 "$repo_root/misc/$file" "$lib_dir/.$file.new"
     mv -f "$lib_dir/.$file.new" "$lib_dir/$file"
 done
@@ -38,6 +38,12 @@ After=mariadb.service mysql.service
 Type=oneshot
 ExecStart=/usr/bin/perl $lib_dir/upgrade_db.pl
 EOF
+
+# taralink's diagnostic version check ran from the checkout too; use the same copy.
+dropin="$unit_dir/taralink.service.d/20-db-version-check.conf"
+if [[ -f "$dropin" && ! -L "$dropin" ]]; then
+    printf '[Service]\nExecStartPre=-/usr/bin/perl %s/check_db_version.pl\n' "$lib_dir" > "$dropin"
+fi
 
 cat > "$unit_dir"/tarasec-db-migrate.timer <<'EOF'
 [Unit]
