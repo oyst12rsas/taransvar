@@ -226,6 +226,7 @@ sub agentStatusForReport {
 }
 
 sub statusDeploymentMode {
+	no autodie qw(open);
 	my ($szPath) = @_;
 	$szPath //= "/etc/tarasec-deployment-mode";
 	open(my $fh, "<", $szPath) or return "";
@@ -236,6 +237,7 @@ sub statusDeploymentMode {
 }
 
 sub configuredNodeGatewayRole {
+	no autodie qw(open);
 	my ($szConfig) = @_;
 	$szConfig //= "/etc/tarasecfw.conf";
 	open(my $fh, "<", $szConfig) or return undef;
@@ -248,6 +250,7 @@ sub configuredNodeGatewayRole {
 }
 
 sub hotspotStatusServer {
+	no autodie qw(open);
 	my ($config) = @_;
 	open(my $fh, '<', $config) or return;
 	while (my $line = <$fh>) {
