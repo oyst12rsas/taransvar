@@ -510,10 +510,14 @@ def daily(policy, *, manual=False):
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         return 0
-    if not manual and not daily_step('Local activity evidence',quiet,policy):
+    # Test units run in the nightly window no matter what: no activity, session or freeze blockers.
+    # Fleet units keep them; they only get releases that test units have already run.
+    test_unit = decision.get('cohort') == 'canary'
+    unblocked = manual or test_unit
+    if not unblocked and not daily_step('Local activity evidence',quiet,policy):
         busy_notice('Waiting for quiet activity and inactive sessions')
         return 0
-    if collab_frozen(policy):
+    if not test_unit and collab_frozen(policy):
         scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
         print('Daily upgrade waiting: AI collaboration freeze open or freeze status unavailable.')
         return 0
@@ -523,10 +527,10 @@ def daily(policy, *, manual=False):
         # Recheck pause/generation and activity after download/export, immediately before dispatch.
         latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
         if (latest.get('allowed') is not True or latest.get('target_revision')!=target or latest.get('generation')!=generation or latest.get('cohort')!=decision.get('cohort')
-                or collab_frozen(policy)):
+                or (not test_unit and collab_frozen(policy))):
             scheduler_notice('waiting','Rollout or freeze changed before dispatch')
             return 0
-        if not manual and not daily_step('Local activity recheck',quiet,policy):
+        if not unblocked and not daily_step('Local activity recheck',quiet,policy):
             busy_notice('Activity started before dispatch')
             return 0
         # Execute only a controller from a revision which has passed this unit's central gate.
