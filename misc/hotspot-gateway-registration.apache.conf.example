@@ -1,0 +1,9 @@
+# Set the address here and in hotspot-gateway-registration.php to the central
+# server's NetBird IP. Allow only the hotspot group to reach TCP 8091 via NetBird.
+Listen 100.68.126.0:8091
+<VirtualHost 100.68.126.0:8091>
+    DocumentRoot /var/www/html
+    <Location "/">
+        Require expr "%{REQUEST_URI} =~ m#^/script/(hotspotGatewayRegister|statusReport)[.]php$#"
+    </Location>
+</VirtualHost>
