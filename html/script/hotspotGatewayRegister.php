@@ -20,16 +20,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 }
 
 try {
-    [$peerId, $peer] = hotspotRegistrationIdentity();
+    $peer = hotspotRegistrationIdentity();
     mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
     require_once __DIR__ . '/../dbfunc.php';
     $db = getConnection();
     $stmt = $db->prepare(
-        'INSERT INTO hotspotRegistration (netbirdPeerId, overlayIp)
-         VALUES (?, INET_ATON(?))
-         ON DUPLICATE KEY UPDATE overlayIp=VALUES(overlayIp), lastRegisteredAt=CURRENT_TIMESTAMP'
+        'INSERT INTO hotspotRegistration (overlayIp) VALUES (INET_ATON(?))
+         ON DUPLICATE KEY UPDATE lastRegisteredAt=CURRENT_TIMESTAMP'
     );
-    $stmt->bind_param('ss', $peerId, $peer);
+    $stmt->bind_param('s', $peer);
     $stmt->execute();
     hotspotRegistrationReply(200, 'self_registered');
 } catch (Throwable $error) {
