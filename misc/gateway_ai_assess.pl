@@ -89,6 +89,16 @@ sub validate_unit_identities {
     }
 }
 
+# The central service answers HTTP 429 daily_quota_exhausted once this unit has
+# used its sponsored calls for the day. That is an expected skip, not a failure:
+# the hourly timer would otherwise mark the service failed every day.
+sub quota_exhausted {
+    my ($res) = @_;
+    return 0 unless ref($res) eq 'HASH' && ($res->{status} // 0) == 429;
+    my $body = eval { decode_json($res->{content} // '') };
+    return ref($body) eq 'HASH' && ($body->{error} // '') eq 'daily_quota_exhausted' ? 1 : 0;
+}
+
 my $cfg = read_tarasec_config();
 my $dbh = getConnection();
 
@@ -222,6 +232,11 @@ $question .= "\nREQUIRED OUTPUT CONTRACT:\n".
 
 my $started = time();
 my $assessRes = post_json($http, "$base/aiGatewayAssess.php", {question=>$question});
+if (quota_exhausted($assessRes)) {
+    print "Sponsored gateway AI daily quota is used up; skipped until it resets.\n";
+    $dbh->disconnect();
+    exit 0;
+}
 die "Sponsored gateway AI call failed: ".response_detail($assessRes)."\n"
     unless $assessRes->{success};
 my $reply = eval { decode_json($assessRes->{content}//'') };
