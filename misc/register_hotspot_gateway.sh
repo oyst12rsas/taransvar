@@ -21,7 +21,7 @@ if [[ ! "$route" =~ [[:space:]]dev[[:space:]](wt[0-9]+)[[:space:]] ]]; then
 fi
 device=${BASH_REMATCH[1]}
 response=$(curl --silent --show-error --max-time 15 --noproxy '*' \
-    --interface "$device" --request POST "http://$server/script/hotspotGatewayRegister.php")
+    --interface "$device" --request POST "http://$server:8091/script/hotspotGatewayRegister.php")
 python3 -c '
 import json, sys
 try:
