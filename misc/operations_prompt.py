@@ -210,6 +210,27 @@ the running minute reporter. Preserve local owner policy when planning deploymen
         + ' Return JSON only.')
 
 
+def compact_prompt(policy, snapshot, results, procedures, diagnostics):
+    """Keep focused evidence and the worker contract while shedding bulk fields."""
+    focus = snapshot.get('focus_issue_key')
+    compact = {key: snapshot[key] for key in (
+        'focus_issue_key', 'resource_pressure', 'reboot', 'activity',
+        'activity_observer', 'worker_feedback') if key in snapshot}
+    compact['issues'] = [
+        {key: item[key] for key in ('key', 'description', 'status') if key in item}
+        for item in snapshot.get('issues', []) if item.get('key') == focus
+    ]
+    compact['evidence_note'] = 'Oversized request: bulk observations and history omitted.'
+    short_results = {}
+    for name, result in results.items():
+        encoded = json.dumps(result)
+        if len(json.dumps(short_results)) + len(encoded) <= 3000:
+            short_results[name] = result
+        else:
+            short_results[name] = {'omitted': 'Diagnostic result exceeded compact evidence budget.'}
+    return build_prompt(policy, compact, short_results, {}, procedures, diagnostics)
+
+
 def progress_feedback(decision, policy, results, snapshot=None):
     """Challenge an empty report about the known startup failure; never authorize actions."""
     if decision['action'] != 'report':
