@@ -629,7 +629,7 @@ sub reportStatus {
 	# Hotspot registration and its heartbeat use the same central NetBird address.
 	if (!$isGlobalDbServer && ($cSetup->{"hotspot"} // 0) == 1) {
 		my $central = hotspotStatusServer('/etc/tarasecfw.conf');
-		$cSetup->{"Db1"} = $central if defined $central;
+		$cSetup->{"Db1"} = "$central:8091" if defined $central;
 	}
 
 	for my $i (1 .. 3)
