@@ -33,6 +33,8 @@ class UpgradeTests(unittest.TestCase):
         self.installed = patch.object(u, 'operations_installed', return_value=True)
         self.installed.start()
         self.state.start(); self.mode.start()
+        # No test may read or rewrite this host's real systemd units.
+        units=patch.object(u, 'SYSTEMD_DIR', self.root / 'systemd'); units.start(); self.addCleanup(units.stop)
 
     def tearDown(self):
         self.installed.stop()
@@ -947,6 +949,28 @@ class UpgradeTests(unittest.TestCase):
                 u.apply_feature('runtime',self.root/'backup')
             launcher=['bash',repo/'misc/setup_upgrade_source.sh',repo]
             self.assertEqual(launcher in [c.args[0] for c in run.call_args_list], checkout)
+
+    def test_checkout_units_are_repointed_to_the_deployed_runtime(self):
+        units=self.root/'systemd';deployed=self.root/'perl';deployed.mkdir()
+        (units/'taralink.service.d').mkdir(parents=True)
+        for name in ('upgrade_db.pl','check_db_version.pl'): (deployed/name).write_text('')
+        migrate=units/'tarasec-db-migrate.service';dropin=units/'taralink.service.d/20-db-version-check.conf'
+        migrate.write_text('[Service]\nType=oneshot\nExecStart=/usr/bin/perl /home/ubuntu/taransvar/misc/upgrade_db.pl\n')
+        dropin.write_text('[Service]\nExecStartPre=-/usr/bin/perl /home/ubuntu/taransvar/misc/check_db_version.pl\n')
+        with patch.object(u,'SYSTEMD_DIR',units),patch.object(u,'run') as run,patch.object(u.subprocess,'run'):
+            self.assertEqual(sorted(u.repoint_checkout_units(deployed)),['20-db-version-check.conf','tarasec-db-migrate.service'])
+            run.assert_called_once_with(['systemctl','daemon-reload'])
+            self.assertIn('ExecStart=/usr/bin/perl '+str(deployed/'upgrade_db.pl')+'\n',migrate.read_text())
+            self.assertIn('ExecStartPre=-/usr/bin/perl '+str(deployed/'check_db_version.pl')+'\n',dropin.read_text())
+            run.reset_mock()
+            self.assertEqual(u.repoint_checkout_units(deployed),[]);run.assert_not_called()
+
+    def test_checkout_units_untouched_without_deployed_script(self):
+        units=self.root/'systemd';units.mkdir()
+        migrate=units/'tarasec-db-migrate.service';original='ExecStart=/usr/bin/perl /srv/co/misc/upgrade_db.pl\n';migrate.write_text(original)
+        with patch.object(u,'SYSTEMD_DIR',units),patch.object(u,'run') as run:
+            self.assertEqual(u.repoint_checkout_units(self.root/'missing'),[]);run.assert_not_called()
+        self.assertEqual(migrate.read_text(),original)
 
     def test_existing_honeypot_uses_refresh_only_without_confirmation_or_policy_write(self):
         with patch.object(u,'settings',return_value={'SSH_PORT':'5822'}),patch.object(u,'existing_honeypot_setup',return_value=True),patch('builtins.input',side_effect=AssertionError('Refresh must not prompt for migration')),patch.object(u,'run') as run,patch.object(u,'set_setting') as write,patch('sys.stdout',new=io.StringIO()):

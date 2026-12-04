@@ -15,6 +15,15 @@ fi
 test -f "$repo_root/misc/install.sql"
 test -f "$repo_root/misc/upgrade_db.pl"
 
+# Root must never run scripts from the checkout this installer ran from: it may
+# be user-writable, and upgrades do not refresh it, so its schema falls behind
+# the database. Run the root-owned runtime copy, which every upgrade refreshes.
+runtime=/root/taransvar/perl
+install -d -m 0755 "$runtime"
+for name in upgrade_db.pl upgrade_policy.pm check_db_version.pl func.pm install.sql; do
+    install -m 0644 "$repo_root/misc/$name" "$runtime/$name"
+done
+
 cat > /etc/systemd/system/tarasec-db-migrate.service <<EOF
 [Unit]
 Description=Apply reviewed TaraSec local database migrations
@@ -22,7 +31,7 @@ After=mariadb.service mysql.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/perl $repo_root/misc/upgrade_db.pl
+ExecStart=/usr/bin/perl $runtime/upgrade_db.pl
 EOF
 
 cat > /etc/systemd/system/tarasec-db-migrate.timer <<'EOF'

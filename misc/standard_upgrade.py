@@ -1113,6 +1113,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         reporter = target / 'crontasks.pl'
         atomic(reporter, patched_source(reporter.read_text()), 0o644)
         run(['bash', REPO / 'misc/install_upgrade_monitor.sh'])
+        repoint_checkout_units(target)
         # A cleanup problem must be visible but must not stop the rest of the upgrade.
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
         if cleanup.returncode:
@@ -1222,6 +1223,35 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         if not armed:
             return {'administrator_ssh': 'unchanged', 'honeypot': 'updated'}
         raise PendingVerification('SSH staged with rollback armed. Verify a NEW login and complete the printed recovery checks; upgrade does not cancel rollback')
+
+
+SYSTEMD_DIR = Path('/etc/systemd/system')
+DEPLOYED_RUNTIME = Path('/root/taransvar/perl')
+
+
+def repoint_checkout_units(deployed=DEPLOYED_RUNTIME):
+    """Older installers wrote the path of the checkout they ran from into units
+    that root runs: often a user-writable development checkout that upgrades
+    never refresh. Its schema then falls behind the database and the migration
+    timer fails every five minutes. Point them at the root-owned runtime copy,
+    which every upgrade refreshes."""
+    rules = ((SYSTEMD_DIR / 'tarasec-db-migrate.service', 'upgrade_db.pl'),
+             (SYSTEMD_DIR / 'taralink.service.d/20-db-version-check.conf', 'check_db_version.pl'))
+    changed = []
+    for unit, script in rules:
+        if not unit.is_file() or unit.is_symlink() or not (deployed / script).is_file():
+            continue
+        text = unit.read_text()
+        new = re.sub(r'^(ExecStart(?:Pre)?=-?/usr/bin/perl )\S*/' + re.escape(script) + r'$',
+                     lambda m: m.group(1) + str(deployed / script), text, flags=re.M)
+        if new != text:
+            atomic(unit, new, 0o644)
+            changed.append(unit.name)
+    if changed:
+        run(['systemctl', 'daemon-reload'])
+        subprocess.run(['systemctl', 'reset-failed', 'tarasec-db-migrate.service'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return changed
 
 
 def disable_production_migration_timer():
