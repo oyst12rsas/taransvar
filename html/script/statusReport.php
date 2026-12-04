@@ -57,11 +57,36 @@ try {
     $routerRow = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
+    $selfRegisteredPeer = null;
     if (!$routerRow) {
         $conn->rollback();
-        http_response_code(403);
-        echo 'unregistered router';
-        return;
+        if (!str_starts_with($sender, '100.68.')) {
+            http_response_code(403);
+            exit('unregistered router');
+        }
+
+        require_once __DIR__.'/hotspotRegistrationIdentity.php';
+        try {
+            [$peerId, $peerIp] = hotspotRegistrationIdentity();
+        } catch (RuntimeException $error) {
+            http_response_code($error->getCode());
+            exit($error->getMessage());
+        }
+
+        $conn->begin_transaction();
+        $stmt = $conn->prepare(
+            'SELECT status FROM hotspotRegistration WHERE netbirdPeerId=? AND overlayIp=INET_ATON(?) FOR UPDATE'
+        );
+        $stmt->bind_param('ss', $peerId, $peerIp);
+        $stmt->execute();
+        $routerRow = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!$routerRow) {
+            $conn->rollback();
+            http_response_code(403);
+            exit('unregistered hotspot');
+        }
+        $selfRegisteredPeer = $peerId;
     }
 
     $issueAck = storeOperationsIssues($conn, $sender, $incoming['operationsAgent'] ?? null);
@@ -88,13 +113,24 @@ try {
     }
 
     // Receiver computes the notice; a unit cannot submit its own upgrade clearance.
-    $incoming['upgradeNotice'] = taraSecUpgradeAssessment($incoming);
+    unset($incoming['upgradeNotice']);
+    if ($selfRegisteredPeer === null) {
+        $incoming['upgradeNotice'] = taraSecUpgradeAssessment($incoming);
+    }
     $status = json_encode($incoming, JSON_UNESCAPED_SLASHES);
     if ($status === false) {
         throw new RuntimeException('Unable to encode merged status JSON');
     }
 
-    if ($partialStatus) {
+    if ($selfRegisteredPeer !== null) {
+        $sql = $partialStatus
+            ? 'UPDATE hotspotRegistration SET status=? WHERE netbirdPeerId=?'
+            : 'UPDATE hotspotRegistration SET status=?, lastHeartbeatAt=NOW() WHERE netbirdPeerId=?';
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('ss', $status, $selfRegisteredPeer);
+        $stmt->execute();
+        $stmt->close();
+    } elseif ($partialStatus) {
         // Do not advance partnerStatusReceived for partial subsystem reports. The
         // timestamp must continue to mean "last complete crontasks.pl heartbeat".
         $sql = '
@@ -132,7 +168,9 @@ try {
 
     $conn->commit();
     if ($issueAck) header('X-Tarasec-Issue-Ack: '.json_encode($issueAck));
-    header('X-Tarasec-Upgrade: '.base64_encode(json_encode($incoming['upgradeNotice'], JSON_UNESCAPED_SLASHES)));
+    if (isset($incoming['upgradeNotice'])) {
+        header('X-Tarasec-Upgrade: '.base64_encode(json_encode($incoming['upgradeNotice'], JSON_UNESCAPED_SLASHES)));
+    }
     header('Content-Type: text/plain; charset=utf-8');
     echo 'ok';
 
