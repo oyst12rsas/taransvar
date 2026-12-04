@@ -483,7 +483,9 @@ Pending setup, missing/stale reports, stale health samples or wrong-generation
 receipts cannot promote a candidate. A test failure holds the
 fleet only. Test units keep running: they retry the candidate at each daily run,
 report every failure (unit, version, part and reason, listed on the Upgrade rollout
-page), and may nominate a newer revision that fixes it. The fleet continues only
+page), and may nominate a newer revision that fixes it. They may also nominate a
+newer revision when a test unit's setup stays pending and too few test units are
+healthy, so a candidate that cannot finish never blocks its own fix. The fleet continues only
 after each failing unit reports fresh healthy evidence and a new full observation
 period passes. A failure that recovers between two reports also restarts that period.
 Health failures are rechecked every minute; a failed installation clears only through
