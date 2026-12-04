@@ -5,8 +5,7 @@ return [
     'server_ip' => '100.68.126.0',
     'netbird_api' => 'https://netbird.example.org',
     'netbird_token' => '',
-    // Use a dedicated group for approved hotspots owned by the configured partner.
+    // Optional group for hotspots that have already left bootstrap.
     'approved_group' => '',
     'bootstrap_group' => '',
-    'partner_id' => 0,
 ];
