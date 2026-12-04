@@ -226,6 +226,7 @@ sub agentStatusForReport {
 }
 
 sub statusDeploymentMode {
+	no autodie qw(open);
 	my ($szPath) = @_;
 	$szPath //= "/etc/tarasec-deployment-mode";
 	open(my $fh, "<", $szPath) or return "";
@@ -236,6 +237,7 @@ sub statusDeploymentMode {
 }
 
 sub configuredNodeGatewayRole {
+	no autodie qw(open);
 	my ($szConfig) = @_;
 	$szConfig //= "/etc/tarasecfw.conf";
 	open(my $fh, "<", $szConfig) or return undef;
@@ -245,6 +247,18 @@ sub configuredNodeGatewayRole {
 	}
 	close($fh);
 	return $role;
+}
+
+sub hotspotStatusServer {
+	no autodie qw(open);
+	my ($config) = @_;
+	open(my $fh, '<', $config) or return;
+	while (my $line = <$fh>) {
+		next unless $line =~ /^\s*DBSERVER\s*=\s*["']?(100[.]68[.](\d{1,3})[.](\d{1,3}))["']?\s*(?:#.*)?$/;
+		my ($ip, $third, $fourth) = ($1, $2, $3);
+		return $ip if $third <= 255 && $fourth <= 255;
+	}
+	return;
 }
 
 sub reportStatus {
@@ -614,6 +628,12 @@ sub reportStatus {
 	my $cJson = encode_json(\%json);
 	print "Status: $cJson\n";
 	my $szReply;
+
+	# Hotspot registration and its heartbeat use the same central NetBird address.
+	if (!$isGlobalDbServer && ($cSetup->{"hotspot"} // 0) == 1) {
+		my $central = hotspotStatusServer('/etc/tarasecfw.conf');
+		$cSetup->{"Db1"} = "$central:8091" if defined $central;
+	}
 
 	for my $i (1 .. 3)
 	{
