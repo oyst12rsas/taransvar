@@ -364,9 +364,9 @@ function units_partners()
 {
 
 	$conn=getConnection();
+	$hotspots = unitActivityHotspotReports($conn);
 	if (unitActivityIsAdmin()) {
-		require_once __DIR__.'/../func/unitActivity.php';
-		CXmlCommand::setInnerHTML("unitActivityOverview", "", unitActivityOverview($conn));
+		CXmlCommand::setInnerHTML("unitActivityOverview", "", unitActivityOverview($conn, $hotspots));
 	}
 
 	$setupRow = getNetworkStatusThisComputer($conn);
@@ -376,7 +376,7 @@ function units_partners()
     CXmlCommand::setInnerHTML("s0", "", $status);//, $cMoreParamsArr = array())
 	//CXmlCommand::alert("Er her nå");
 
-	$szWhere = "";//!isAdmin()?"where showToAdminsOnly = b'0'":"";
+	$szWhere = unitActivityIsAdmin() ? "" : "WHERE R.showToAdminsOnly = b'0'";
 	$szSQL = "select routerId, name, inet_ntoa(ip) as ip, partnerStatusReceived, status, TIMESTAMPDIFF(SECOND, partnerStatusReceived, NOW()) AS seconds_since from partnerRouter R join partner P on P.partnerId = R.partnerId $szWhere";
 	//print "<br>$szSQL<br>";
 	$conn->query($szSQL) or die(mysql_error());
@@ -386,7 +386,12 @@ function units_partners()
 	{
 		while($row = $result->fetch_assoc()) 
 		{
-			$szDots = getServerStatus($row["seconds_since"], $row["status"], $row["routerId"]);
+			[$status, $reportedAt, $age, $isHotspot] = unitActivityLatestReport(
+				$row["status"], $row["partnerStatusReceived"], $row["seconds_since"], $hotspots[$row["ip"]] ?? null
+			);
+			$szDots = $isHotspot
+				? 'Last report: '.htmlspecialchars($reportedAt, ENT_QUOTES, 'UTF-8')
+				: getServerStatus($age, $status, $row["routerId"]);
 		    CXmlCommand::setInnerHTML("s".$row["routerId"], "", $szDots);//, $cMoreParamsArr = array())
 
 		}
