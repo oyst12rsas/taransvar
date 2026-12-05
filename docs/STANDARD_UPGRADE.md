@@ -155,10 +155,12 @@ safe verified upgrade adapters. Production disables the legacy independent DB-mi
 schema migrator also requires confirmation in Production; unattended timer calls
 cannot bypass it. Other system package-maintenance policies are unchanged.
 
-The runtime component also installs the kernel-log and conntrack collector
-scripts and their systemd services on non-central nodes. It checks the local
-`setup.isGlobalDbServer` value before enabling them, and managed-release health
-requires both services to be active. The central database server skips these
+The managed rollout has a separate low risk telemetry task before database
+migrations. It installs the kernel-log and conntrack collector scripts and
+their systemd services on non-central nodes, even when a later database task
+fails. The runtime installer also refreshes these files. Both paths check the
+local `setup.isGlobalDbServer` value before enabling the workers, and repeated
+healthy installs do not restart them. The central database server skips these
 packet collectors. Verify a node with:
 
 ```sh

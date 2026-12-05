@@ -65,17 +65,30 @@ def install(root=Path('/'), runner=run, central=None):
     systemd = root / SYSTEMD.relative_to('/')
     runtime.mkdir(parents=True, exist_ok=True)
     systemd.mkdir(parents=True, exist_ok=True)
+    changed = set()
     for name in WORKERS:
         source = ROOT / (name + '.pl')
-        runner(['install', '-o', 'root', '-g', 'root', '-m', '0755', source,
-                runtime / (name + '.pl')])
-        runner(['install', '-o', 'root', '-g', 'root', '-m', '0644',
-                ROOT / 'systemd' / (name + '.service'), systemd / (name + '.service')])
-    runner(['systemctl', 'daemon-reload'])
+        worker_path = runtime / (name + '.pl')
+        unit_source = ROOT / 'systemd' / (name + '.service')
+        unit_path = systemd / (name + '.service')
+        try:
+            current_worker, current_unit = worker_path.read_bytes(), unit_path.read_bytes()
+        except OSError:
+            current_worker, current_unit = None, None
+        worker_bytes, unit_bytes = source.read_bytes(), unit_source.read_bytes()
+        if current_worker != worker_bytes:
+            runner(['install', '-o', 'root', '-g', 'root', '-m', '0755', source, worker_path])
+            changed.add(name)
+        if current_unit != unit_bytes:
+            runner(['install', '-o', 'root', '-g', 'root', '-m', '0644', unit_source, unit_path])
+            changed.add(name)
+    if changed:
+        runner(['systemctl', 'daemon-reload'])
     for name in WORKERS:
         unit = name + '.service'
         runner(['systemctl', 'enable', '--now', unit])
-        runner(['systemctl', 'restart', unit])
+        if name in changed or runner(['systemctl', 'is-active', '--quiet', unit], check=False).returncode != 0:
+            runner(['systemctl', 'restart', unit])
         runner(['systemctl', 'is-active', '--quiet', unit])
     if not check(root, runner, central=False):
         raise RuntimeError('Telemetry worker installation did not pass its health check')

@@ -22,11 +22,14 @@ import urllib.request
 POLICY = Path('/etc/tarasec/managed-upgrade.json')
 STATE = Path('/var/lib/tarasec/upgrade/state.json')
 INSTALL = Path('/usr/local/lib/tarasec-upgrade')
-CORE = ('tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
+CORE = ('telemetry', 'tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
         'ssh-key', 'ssh-auth', 'ssh-window', 'honeypot')
 SHA = re.compile(r'[a-f0-9]{40}')
 HEALTH_FAILED = 'Post-deployment health failed'
-PATHS = {'database': ('misc/install.sql',), 'runtime': ('misc/',),
+PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dmesg.pl',
+                       'misc/worker_conntrack.pl', 'misc/systemd/worker_read_dmesg.service',
+                       'misc/systemd/worker_conntrack.service'),
+         'database': ('misc/install.sql',), 'runtime': ('misc/',),
          'taralink': ('taralink/',), 'gatekeeper': ('html/',),
          'google': ('misc/install_agent_approvals.sh', 'misc/ssh_port_setup.py', 'misc/ssh_honeypot_route.py', 'misc/agent_approval_worker.py', 'misc/ssh_device_enrollment.py', 'misc/ssh_enrollment_source.py',
                     'misc/ssh_google_window.py', 'misc/ssh_approval_poll.py',
@@ -224,6 +227,12 @@ def active(*units):
 
 def healthy(name, u, policy):
     if name == 'tarakernel': return Path('/sys/module/tarakernel').is_dir()
+    if name == 'telemetry':
+        try:
+            result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
+                         capture_output=True, timeout=30)
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError): return False
     if name == 'runtime':
         if not Path('/root/taransvar/perl/crontasks.pl').is_file(): return False
         try:
@@ -278,6 +287,9 @@ class Prerequisite(Exception): pass
 def apply_component(name, u, policy, backup):
     # All adapters are noninteractive. A missing real prerequisite is an issue, not an input prompt.
     if name == 'tarakernel': raise Prerequisite('Experimental kernel adapter requires a deployment-tested procedure')
+    if name == 'telemetry':
+        run(['python3', u.REPO/'misc/install_telemetry_workers.py'])
+        return {'collectors': 'installed_and_active'}
     if name == 'google' and (not Path('/etc/tarasec/agent-enrollment.json').is_file() or not u.existing_google_setup()):
         from enroll_google_manager import enroll
         from local_manager_policy import manager_hashes
