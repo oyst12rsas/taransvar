@@ -28,6 +28,7 @@ def local_report(state, now=None):
         'reboot': state.get('reboot'),
         'activity_observer': state.get('activity_observer'),
         'upgrade': state.get('upgrade'),
+        'issue_catalog': state.get('issue_catalog'),
         'boot_id': state.get('boot_id'),
         'engine': 'operations_worker', 'status': state.get('status', 'unknown'),
         'error_stage': state.get('error_stage'),
