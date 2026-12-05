@@ -24,13 +24,19 @@ try {
     mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
     require_once __DIR__ . '/../dbfunc.php';
     $db = getConnection();
+    $db->begin_transaction();
+    // The registration row lock serialises concurrent registrations of one peer,
+    // so it cannot get two "Auto registered" partners.
     $stmt = $db->prepare(
         'INSERT INTO hotspotRegistration (overlayIp) VALUES (INET_ATON(?))
          ON DUPLICATE KEY UPDATE lastRegisteredAt=CURRENT_TIMESTAMP'
     );
     $stmt->bind_param('s', $peer);
     $stmt->execute();
-    hotspotRegistrationReply(200, 'self_registered');
+    $stmt->close();
+    $created = hotspotEnsurePartnerRouter($db, $peer);
+    $db->commit();
+    hotspotRegistrationReply(200, $created ? 'auto_registered_partner' : 'self_registered');
 } catch (Throwable $error) {
     if (in_array($error->getCode(), [403, 503], true)) {
         hotspotRegistrationReply($error->getCode(), $error->getMessage());

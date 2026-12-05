@@ -52,7 +52,6 @@ try {
     // Fetch the current JSON as well so small subsystem reports can be merged without
     // replacing the normal full gateway status sent by crontasks.pl.
     $routerRow = null;
-    $selfRegisteredPeer = null;
     if ((string)($_SERVER['SERVER_PORT'] ?? '') !== '8091') {
         $stmt = $conn->prepare('SELECT status FROM partnerRouter WHERE ip = INET_ATON(?) LIMIT 1 FOR UPDATE');
         $stmt->bind_param('s', $sender);
@@ -81,9 +80,20 @@ try {
         }
 
         $conn->begin_transaction();
-        $stmt = $conn->prepare(
-            'SELECT status FROM hotspotRegistration WHERE overlayIp=INET_ATON(?) FOR UPDATE'
-        );
+        // Hotspots tag traffic, so their heartbeat belongs in partnerRouter like
+        // any other router (Gatekeeper units and tagging read it). A hotspot that
+        // self-registered before partner records were created at registration
+        // gets its "Auto registered" partner and administrative row here.
+        $stmt = $conn->prepare('SELECT 1 FROM hotspotRegistration WHERE overlayIp=INET_ATON(?) FOR UPDATE');
+        $stmt->bind_param('s', $peerIp);
+        $stmt->execute();
+        $selfRegistered = (bool)$stmt->get_result()->fetch_row();
+        $stmt->close();
+        if ($selfRegistered) {
+            hotspotEnsurePartnerRouter($conn, $peerIp);
+        }
+
+        $stmt = $conn->prepare('SELECT status FROM partnerRouter WHERE ip = INET_ATON(?) LIMIT 1 FOR UPDATE');
         $stmt->bind_param('s', $peerIp);
         $stmt->execute();
         $routerRow = $stmt->get_result()->fetch_assoc();
@@ -93,7 +103,6 @@ try {
             http_response_code(403);
             exit('unregistered hotspot');
         }
-        $selfRegisteredPeer = $peerIp;
     }
 
     $issueAck = storeOperationsIssues($conn, $sender, $incoming['operationsAgent'] ?? null);
@@ -121,23 +130,13 @@ try {
 
     // Receiver computes the notice; a unit cannot submit its own upgrade clearance.
     unset($incoming['upgradeNotice']);
-    if ($selfRegisteredPeer === null) {
-        $incoming['upgradeNotice'] = taraSecUpgradeAssessment($incoming);
-    }
+    $incoming['upgradeNotice'] = taraSecUpgradeAssessment($incoming);
     $status = json_encode($incoming, JSON_UNESCAPED_SLASHES);
     if ($status === false) {
         throw new RuntimeException('Unable to encode merged status JSON');
     }
 
-    if ($selfRegisteredPeer !== null) {
-        $sql = $partialStatus
-            ? 'UPDATE hotspotRegistration SET status=? WHERE overlayIp=INET_ATON(?)'
-            : 'UPDATE hotspotRegistration SET status=?, lastHeartbeatAt=NOW() WHERE overlayIp=INET_ATON(?)';
-        $stmt = $conn->prepare($sql);
-        $stmt->bind_param('ss', $status, $selfRegisteredPeer);
-        $stmt->execute();
-        $stmt->close();
-    } elseif ($partialStatus) {
+    if ($partialStatus) {
         // Do not advance partnerStatusReceived for partial subsystem reports. The
         // timestamp must continue to mean "last complete crontasks.pl heartbeat".
         $sql = '
