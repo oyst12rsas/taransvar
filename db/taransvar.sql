@@ -424,6 +424,7 @@ CREATE TABLE `partnerRouter` (
   `partnerId` int(11) NOT NULL,
   `ip` int(10) unsigned NOT NULL,
   `nettmask` int(10) unsigned NOT NULL,
+  `ipCategory` enum('public','administrative') NOT NULL DEFAULT 'public',
   `taggedTrafficRoute` int(10) unsigned DEFAULT NULL,
   `taggedTrafficRouteUpdated` timestamp NULL DEFAULT NULL,
   `handled` bit(1) DEFAULT NULL,

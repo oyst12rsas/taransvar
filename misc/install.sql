@@ -742,8 +742,16 @@ CREATE TABLE IF NOT EXISTS demo4BulkAssessment (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 102;
 
+#version 103 (261204)
+# Category of a partner router's registered address range. 'public' ranges are
+# the partner's Internet-facing addresses; 'administrative' ranges are used for
+# communication with other routers, AI, DB servers and more (for example a
+# hotspot's NetBird address). Prefer administrative and fall back to public.
+ALTER TABLE partnerRouter ADD COLUMN IF NOT EXISTS ipCategory ENUM('public','administrative') NOT NULL DEFAULT 'public' AFTER nettmask;
+UPDATE setup SET dbVersion = 103;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 103;
+#update setup set dbVersion = 104;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
