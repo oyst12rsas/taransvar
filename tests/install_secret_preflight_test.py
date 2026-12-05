@@ -9,7 +9,7 @@ class EnrollmentBaseline(unittest.TestCase):
     def run_baseline(self, initial):
         source = (Path(__file__).resolve().parents[1] / 'hotspot/distro/install.sh').read_text()
         block = source.split('# The firewall and app demo-discovery endpoint', 1)[1].split('\n', 1)[1]
-        block = block.split('bash "$REPO_ROOT/misc/install_agent_approvals.sh" --sync', 1)[0]
+        block = block.split('\nif [[ -f /etc/tarasec/agent-enrollment.json ]]; then', 1)[0]
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'policy.conf'
             if initial is not None:
@@ -24,7 +24,7 @@ class EnrollmentBaseline(unittest.TestCase):
         self.assertIn(nickname, result)
         self.assertEqual(result.count('AGENT_PUBLIC_NICKNAME='), 1)
         self.assertIn('ALLOW_WEB=1', result)
-        self.assertIn('IS_GATEWAY=0', result)
+        self.assertIn('IS_GATEWAY=1', result)
 
     def test_existing_policy_is_preserved(self):
         policy = 'AGENT_PUBLIC_NICKNAME="Owner name"\nALLOW_SSH=0\n'

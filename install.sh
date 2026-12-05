@@ -149,6 +149,11 @@ systemctl is-active --quiet taralink.service || exit 1
     perl startup.pl
 ) || exit 1
 
+# The status reporter checks these collectors on every non-central node. Install
+# them only after the local database and TaraSec runtime are ready so the helper
+# can verify the central-server role before starting either service.
+python3 "$SCRIPT_DIR/misc/install_telemetry_workers.py" || exit 1
+
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" --sync || exit 1
 else

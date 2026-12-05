@@ -17,7 +17,8 @@ from operations_actions import validate_command, pressure, validate_resource, pe
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
-from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, security_check_findings
+from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, event as issue_event, security_check_findings
+import operations_issue_catalog as issue_catalog
 from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
@@ -474,6 +475,18 @@ def main():
         elif reboot.get('required') is False and state['reboot'].get('status') not in ('verification_pending', 'failed', 'awaiting_boot'):
             observe_issues(state, 'reboot', {}, now)
         snapshot['resource_pressure']['reboot_required'] = reboot['required']
+        # The issue catalog decides which issues the model may work on.
+        state['current_stage'] = 'issue_catalog'
+        catalog = issue_catalog.load(trust=trusted)
+        problem = catalog['meta'].get('local_error')
+        observe_issues(state, 'issue_catalog', {'local_overlay_invalid': 'Local issue catalog ignored: ' + problem}
+                       if problem else {}, now)
+        roles = issue_catalog.node_roles(catalog, trust=trusted)
+        issue_catalog.annotate(state, catalog, roles)
+        if maintenance_enabled(policy):
+            issue_catalog.run_local_handler(state, catalog, roles, now, run, trusted, record, issue_event)
+            issue_catalog.annotate(state, catalog, roles)
+        save(path, state)
         state['continuation_ready'] = False
         if state.get('last_assessment_status') == 'deferred_activity_or_unknown':
             observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
@@ -535,6 +548,9 @@ def main():
             snapshot['activity'] = json.loads(observed['output']) if observed['exit_code'] == 0 else {'complete': False}
             state['activity'] = snapshot['activity']
             snapshot['focus_issue_key'] = state.get('active_issue_key')
+            if snapshot['focus_issue_key']:
+                guidance = issue_catalog.resolve(catalog, snapshot['focus_issue_key'], roles)
+                snapshot['focus_issue_handling'] = guidance['handling'] or None
             snapshot['issues'] = prompt_issues(issue_report(state), snapshot['focus_issue_key'])
             snapshot['action_history'] = state.get('action_history', [])[-6:]
             snapshot['boot_id'] = state.get('boot_id')

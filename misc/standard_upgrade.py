@@ -1064,6 +1064,21 @@ def dump_can_skip_table_data(dump):
     return result.returncode == 0 and '--ignore-table-data' in result.stdout
 
 
+class DatabaseStepError(ValueError):
+    def __init__(self, stage, error):
+        code = getattr(error, 'returncode', None)
+        self.safe_reason = stage + ' failed' + (' (exit ' + str(code) + ')' if type(code) is int else '')
+        super().__init__(self.safe_reason)
+
+
+def database_run(stage, argv, **kwargs):
+    try:
+        return run(argv, **kwargs)
+    except subprocess.CalledProcessError as error:
+        # Keep the central status free of raw command output and database values.
+        raise DatabaseStepError(stage, error) from None
+
+
 def apply_feature(name, directory, allow_enrollment=False, configure_activity=False):
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     if name == 'database':
@@ -1072,7 +1087,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         versions = re.findall(r'^#version\s+(\d+)\b', (REPO / 'misc/install.sql').read_text(), re.M)
         if not versions: raise ValueError('No database migrations found')
         latest = max(map(int, versions))
-        current_text = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
+        current_text = database_run('Schema version query', [client, '--batch', '--skip-column-names', 'taransvar', '-e',
                             'SELECT dbVersion FROM setup'], capture_output=True, text=True).stdout.strip()
         if not current_text.isdigit(): raise ValueError('Expected one database schema version')
         current = int(current_text)
@@ -1087,7 +1102,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # recoverable from their archives/source logs, not from this backup.
         skip_rows = BULK_TELEMETRY_TABLES if dump_can_skip_table_data(dump) else ()
         excluded = ''.join(f" AND table_name<>'{table}'" for table in skip_rows)
-        size = run([client, '--batch', '--skip-column-names', '-e',
+        size = database_run('Database backup size query', [client, '--batch', '--skip-column-names', '-e',
                     "SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema='taransvar'" + excluded],
                    capture_output=True, text=True).stdout.strip()
         if not size.isdigit(): raise ValueError('Could not estimate database backup size')
@@ -1101,18 +1116,19 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
                 created = True
                 if skip_rows:
                     print('Database backup keeps the table definitions but not the rows of ' + ', '.join(skip_rows) + '; restore those rows from their archives if ever needed.')
-                run([dump, '--single-transaction', '--routines', '--events', '--triggers',
+                database_run('Database backup', [dump, '--single-transaction', '--routines', '--events', '--triggers',
                      *[f'--ignore-table-data=taransvar.{table}' for table in skip_rows], 'taransvar'], stdout=out)
                 out.flush(); os.fsync(out.fileno())
             partial.replace(directory / 'taransvar.sql')
         except BaseException:
             if created: partial.unlink(missing_ok=True)
             raise
-        run(['perl', REPO / 'misc/upgrade_db.pl', '--confirmed'])
+        database_run('Schema migration', ['perl', REPO / 'misc/upgrade_db.pl', '--confirmed'])
     elif name == 'runtime':
         target = Path('/root/taransvar/perl')
         backup(target, directory)
         copy_tree(REPO / 'misc', target, ('dbfunc.php',))
+        run(['python3', REPO / 'misc/install_telemetry_workers.py'])
         # Runtime replacement must preserve operations reporting/receipt integration.
         from install_operations_reporter_bridge import patched_source
         reporter = target / 'crontasks.pl'

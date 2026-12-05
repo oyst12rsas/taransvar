@@ -680,6 +680,22 @@ Gatekeeper unit details show status, discovery, blockers, next action and the mo
 recent 16 centrally received lifecycle events. Complete history can be queried
 from `issueReport` ordered by `reportId`.
 
+### Issue catalog: ignore, handle locally or send to the AI
+
+`misc/operations_issue_catalog.json` gives each issue key an action: `ignore`
+(shown, not worked on), `handle_locally` (a named local handler, no AI) or
+`send_inhouse_ai` (the AI this unit is configured to use). Each entry also says
+how to fix the issue by hand; the model gets that text for its focus issue.
+Keys without an entry go to the AI. The shipped defaults send every issue to the
+AI except `being_tested` upgrade tasks, so behaviour only changes when a unit
+adds a local catalog in `/etc/tarasec/operations-issue-catalog.json`. That file
+can override actions per key or per role, add keys and define handlers, which
+are fixed root-owned commands. A failed handler escalates to the AI after
+`escalate_after` attempts. Issues close only on a fresh check, as before. Each
+issue's `action` and the local catalog's entry and handler names are reported;
+handler commands stay on the unit. Upgrade tasks withheld by the daily upgrade
+now become `upgrade_task:<task>` issues. All entries: `docs/ISSUES.md`.
+
 ### Deployment order
 
 1. Update the DB checkout and apply the additive migration using

@@ -26,6 +26,7 @@ class UpgradeTests(unittest.TestCase):
         self.quiet = Mock(return_value=True)
         self.saved, self.audit = Mock(), Mock()
         self.patches = [patch.object(upgrade, 'NOTICE', self.notice), patch.object(upgrade, 'SOFTWARE', self.software), patch.object(upgrade, 'MODE', self.mode),
+                        patch.object(upgrade, 'MANAGED', self.root / 'no-managed-upgrade.json'),
                         patch.object(upgrade, 'session_activity', return_value={'blockers':[]})]
         for p in self.patches: p.start()
 

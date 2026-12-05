@@ -22,11 +22,14 @@ import urllib.request
 POLICY = Path('/etc/tarasec/managed-upgrade.json')
 STATE = Path('/var/lib/tarasec/upgrade/state.json')
 INSTALL = Path('/usr/local/lib/tarasec-upgrade')
-CORE = ('tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
+CORE = ('telemetry', 'tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
         'ssh-key', 'ssh-auth', 'ssh-window', 'honeypot')
 SHA = re.compile(r'[a-f0-9]{40}')
 HEALTH_FAILED = 'Post-deployment health failed'
-PATHS = {'database': ('misc/install.sql',), 'runtime': ('misc/',),
+PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dmesg.pl',
+                       'misc/worker_conntrack.pl', 'misc/systemd/worker_read_dmesg.service',
+                       'misc/systemd/worker_conntrack.service'),
+         'database': ('misc/install.sql',), 'runtime': ('misc/',),
          'taralink': ('taralink/',), 'gatekeeper': ('html/',),
          'google': ('misc/install_agent_approvals.sh', 'misc/ssh_port_setup.py', 'misc/ssh_honeypot_route.py', 'misc/agent_approval_worker.py', 'misc/ssh_device_enrollment.py', 'misc/ssh_enrollment_source.py',
                     'misc/ssh_google_window.py', 'misc/ssh_approval_poll.py',
@@ -224,7 +227,19 @@ def active(*units):
 
 def healthy(name, u, policy):
     if name == 'tarakernel': return Path('/sys/module/tarakernel').is_dir()
-    if name == 'runtime': return Path('/root/taransvar/perl/crontasks.pl').is_file()
+    if name == 'telemetry':
+        try:
+            result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
+                         capture_output=True, timeout=30)
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError): return False
+    if name == 'runtime':
+        if not Path('/root/taransvar/perl/crontasks.pl').is_file(): return False
+        try:
+            result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
+                         capture_output=True, timeout=30)
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError): return False
     if name == 'database':
         try:
             client = shutil.which('mariadb') or shutil.which('mysql')
@@ -272,6 +287,9 @@ class Prerequisite(Exception): pass
 def apply_component(name, u, policy, backup):
     # All adapters are noninteractive. A missing real prerequisite is an issue, not an input prompt.
     if name == 'tarakernel': raise Prerequisite('Experimental kernel adapter requires a deployment-tested procedure')
+    if name == 'telemetry':
+        run(['python3', u.REPO/'misc/install_telemetry_workers.py'])
+        return {'collectors': 'installed_and_active'}
     if name == 'google' and (not Path('/etc/tarasec/agent-enrollment.json').is_file() or not u.existing_google_setup()):
         from enroll_google_manager import enroll
         from local_manager_policy import manager_hashes
@@ -385,7 +403,8 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 # Stop dependents after a missing core dependency; never run against a guessed schema.
                 if name in ('database', 'runtime', 'google'): break
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                result['failed'].append({'component':name, 'reason':type(error).__name__})
+                result['failed'].append({'component':name,
+                    'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]})
                 break
         result.update(status='failed' if result['failed'] else 'pending' if result['pending'] else 'verified', checked_at=time.time())
         if result['status'] == 'verified':
@@ -405,6 +424,12 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
             health_source=INSTALL/'health-source'/'misc'
             health_source.mkdir(parents=True,exist_ok=True)
             for source in (repo/'misc').glob('*.py'): shutil.copyfile(source,health_source/source.name)
+            for relative in ('worker_read_dmesg.pl', 'worker_conntrack.pl',
+                             'systemd/worker_read_dmesg.service', 'systemd/worker_conntrack.service'):
+                source=repo/'misc'/relative
+                destination=health_source/relative
+                destination.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(source,destination)
             shutil.copyfile(repo/'misc/install.sql',health_source/'install.sql')
             atomic(INSTALL/'health-target.json',dict(revision=revision,generation=generation,features=selected))
     return result
@@ -554,6 +579,16 @@ def daily(policy, *, manual=False):
                 record(failure)
             raise DailyBlocked('Pinned release execution',error) from None
         print(result.stdout)
+        exit_code = result.returncode if type(getattr(result, 'returncode', 0)) is int else 0
+        if exit_code:
+            def diagnostic(value):
+                if isinstance(value,bytes):value=value.decode('utf-8','replace')
+                return str(value or '')[-32768:]
+            atomic(STATE.parent/'last-daily-error.json',dict(error='component rollout failed',
+                exit_code=exit_code, stdout=diagnostic(result.stdout),
+                stderr=diagnostic(result.stderr)))
+            print('Upgrade details saved locally in /var/lib/tarasec/upgrade/last-daily-error.json.')
+            return exit_code
         if result.stderr: print('See component service journals for additional diagnostics.')
     return 0
 

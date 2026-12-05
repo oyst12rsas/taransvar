@@ -1,5 +1,6 @@
 """Local cheap trigger selection and durable per-call budgets for paid model providers."""
 import time
+from operations_issues import ai_eligible
 
 DEFAULTS = dict(periodic_review_seconds=0, cooldown_seconds=900,
                 worsening_cooldown_seconds=300, max_calls_per_hour=8,
@@ -45,7 +46,7 @@ def choose_trigger(state, policy, evidence, failed_services, now, requested=Fals
         reason = 'verify_completed_action'
     elif evidence.get('triggered') and elapsed >= max(60, cfg['resource_retry_seconds']):
         reason = 'persistent_resource_pressure'
-    elif any(item.get('status') != 'solved' and isinstance(item.get('next_action_at'), (int, float))
+    elif any(item.get('status') != 'solved' and ai_eligible(item) and isinstance(item.get('next_action_at'), (int, float))
              and now >= item['next_action_at'] for item in state.get('issues', {}).values()):
         reason = 'pending_issue'
     elif cfg['periodic_review_seconds'] and elapsed >= cfg['periodic_review_seconds']:
@@ -95,8 +96,9 @@ def escalation_policy(policy):
 
 def choose_issue(state, now, requested=False):
     """Rotate due work by last assessment; discovery order only breaks ties."""
+    # Ignored and locally handled issues never reach the model.
     pending = [item for item in state.get('issues', {}).values()
-               if item.get('status') != 'solved']
+               if item.get('status') != 'solved' and ai_eligible(item)]
     due = [item for item in pending if isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
     candidates = due or (pending if requested else [])

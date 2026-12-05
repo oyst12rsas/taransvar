@@ -8,6 +8,12 @@ from pathlib import Path
 
 
 HISTORY_LIMIT = 200
+AI_ACTION = 'send_inhouse_ai'
+
+
+def ai_eligible(item):
+    """Issues the issue catalog leaves to the AI; issues from before the catalog count too."""
+    return item.get('action', AI_ACTION) == AI_ACTION
 
 
 def event(issue, kind, now, detail):
@@ -88,7 +94,7 @@ def progress(state, now=None):
               'next_check': 'Continue repair or verify with fresh ' + ', '.join(sorted({i.get('verification', '') for i in state.get('issues', {}).values() if i['status'] != 'solved'}))}
     digest = hashlib.sha256(json.dumps(detail, sort_keys=True).encode()).hexdigest()
     for item in state.get('issues', {}).values():
-        if item['status'] == 'solved' or item.get('progress_fingerprint') == digest:
+        if item['status'] == 'solved' or item.get('progress_fingerprint') == digest or not ai_eligible(item):
             continue
         selected = state.get('active_issue_key') in (None, item['key'])
         item['progress_fingerprint'] = digest
@@ -138,7 +144,9 @@ def report(state, acknowledgements=None):
             'reboot': 'Complete an authorized reboot and pass the post-boot checks.',
             'deployment': 'Repeat deployment inventory and confirm this component is present and correctly configured.',
             'resource': 'Measure resources again and confirm the configured pressure threshold is clear.',
-            'security_check': 'Wait for the next server manager assessment and confirm it no longer reports the finding.'}.get(item.get('verification'), 'Repeat the original check.')
+            'security_check': 'Wait for the next server manager assessment and confirm it no longer reports the finding.',
+            'upgrade_task': 'Wait for the next daily upgrade run and confirm it no longer withholds the task.',
+            'issue_catalog': 'Fix the local issue catalog and confirm the next agent run loads it.'}.get(item.get('verification'), 'Repeat the original check.')
         if item.get('verification') == 'manual':
             public['verification_needed'] = 'A server administrator must repeat the reported check and record the observed result in Gatekeeper → Report an issue.'
         if item.get('verification') == 'reboot':

@@ -1,0 +1,15 @@
+[Unit]
+Description=TaraSec connection tracking collector
+After=network-online.target mysql.service mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/perl /root/taransvar/perl/worker_conntrack.pl
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
