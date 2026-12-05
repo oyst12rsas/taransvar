@@ -606,8 +606,9 @@ class UpgradeTests(unittest.TestCase):
                 raise error
             return Mock(stdout='99' if 'taransvar' in argv else '1024')
         with patch.object(u.shutil, 'which', side_effect=lambda name:name), patch.object(u.shutil,'disk_usage',return_value=Mock(free=1024**3)), patch.object(u, 'run', side_effect=execute) as run:
-            with self.assertRaises(u.subprocess.CalledProcessError):
+            with self.assertRaises(u.DatabaseStepError) as caught:
                 u.apply_feature('database', self.root / 'backup')
+        self.assertEqual(caught.exception.safe_reason, 'Database backup failed (exit 1)')
         self.assertEqual(run.call_count, 3)
         self.assertEqual(run.call_args.args[0][0], 'mariadb-dump')
         self.assertFalse((self.root/'backup/taransvar.sql.partial').exists())

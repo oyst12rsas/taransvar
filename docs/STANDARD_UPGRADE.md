@@ -155,6 +155,21 @@ safe verified upgrade adapters. Production disables the legacy independent DB-mi
 schema migrator also requires confirmation in Production; unattended timer calls
 cannot bypass it. Other system package-maintenance policies are unchanged.
 
+The runtime component also installs the kernel-log and conntrack collector
+scripts and their systemd services on non-central nodes. It checks the local
+`setup.isGlobalDbServer` value before enabling them, and managed-release health
+requires both services to be active. The central database server skips these
+packet collectors. Verify a node with:
+
+```sh
+sudo systemctl status worker_read_dmesg.service worker_conntrack.service --no-pager
+sudo journalctl -u worker_read_dmesg.service -u worker_conntrack.service -n 80 --no-pager
+```
+
+An upgrade does not rewrite the gateway firewall or remove broad VPN INPUT
+rules. Those changes can interrupt management access and require a reviewed
+firewall plan plus verified recovery access.
+
 ## Modes
 
 `/etc/tarasec-deployment-mode` is a root-owned, world-readable policy file with
@@ -187,6 +202,11 @@ logical database dump must succeed before the additive schema migration runs.
 Restore configuration files from the printed backup path after inspecting them;
 restore the SQL dump with a DBA's supervision. Restore is deliberately not
 performed automatically after partially applied DDL.
+
+Managed database failures identify the failing stage and exit code in the
+central status. Bounded subprocess output is retained locally, root-readable
+only, at `/var/lib/tarasec/upgrade/last-daily-error.json` for diagnosis; it is
+not sent to the central server.
 
 Local DB credentials in web `dbfunc.php` are preserved. Non-credential runtime
 and web files are overwritten from the reviewed checkout; local customizations
