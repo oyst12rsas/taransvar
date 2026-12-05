@@ -1122,6 +1122,10 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
         if cleanup.returncode:
             print('Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic')
+        # Same for the small-node memory baseline (no-op at 2 GiB RAM or more).
+        memory = subprocess.run(['python3', str(REPO / 'misc/configure_small_node_memory.py')])
+        if memory.returncode:
+            print('Small-node memory baseline incomplete. Check: sudo python3 misc/configure_small_node_memory.py --report')
         # The manager SSH timer runs a separate installed copy; refresh it when present.
         if Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php').exists():
             run(['bash', REPO / 'misc/setup_manager_ssh.sh', '--refresh-only'])
