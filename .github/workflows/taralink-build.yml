@@ -4,13 +4,17 @@ on:
   pull_request:
     paths:
       - 'taralink/**'
-      - 'tarakernel/module_globals.h'
+      - 'tarakernel/**'
+      - 'tests/taralink_static_partners_test.py'
+      - 'tests/tarakernel_logging_test.py'
       - '.github/workflows/taralink-build.yml'
   push:
     branches: [main]
     paths:
       - 'taralink/**'
-      - 'tarakernel/module_globals.h'
+      - 'tarakernel/**'
+      - 'tests/taralink_static_partners_test.py'
+      - 'tests/tarakernel_logging_test.py'
       - '.github/workflows/taralink-build.yml'
 
 jobs:
@@ -26,3 +30,9 @@ jobs:
         run: |
           cd taralink
           gcc -g taralink.c -o taralink $(mariadb_config --cflags --libs) -lcurl -lcjson
+      - name: Taralink and tarakernel unit checks
+        run: python3 -m unittest tests/taralink_static_partners_test.py tests/tarakernel_logging_test.py
+      - name: Build tarakernel against the runner kernel
+        run: |
+          sudo apt-get install -y "linux-headers-$(uname -r)"
+          make -C tarakernel
