@@ -1420,6 +1420,8 @@ def main(argv=None):
                         help='Enable Google-controlled SSH access only, from the console')
     parser.add_argument('--configure-operations', action='store_true', help='Resume model/activity setup and activation of the existing operations agent only')
     parser.add_argument('--configure-activity', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--confirm-tested', metavar='TASK', choices=('tarakernel',),
+                        help='Record that you tested the loaded tarakernel against the current release')
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
     parser.add_argument('--plan', action='store_true', help='Show applicable features without changing anything')
     args = parser.parse_args(argv)
@@ -1464,6 +1466,11 @@ def main(argv=None):
             parser.error('Run --configure-operations with sudo in an interactive terminal')
         return resume_operations(state)
     from managed_upgrade import POLICY as managed_policy
+    if args.confirm_tested:
+        if os.geteuid() != 0: parser.error('Run --confirm-tested with sudo')
+        if not managed_policy.exists(): parser.error('--confirm-tested needs daily maintenance (--enable-daily)')
+        return subprocess.run(['python3', str(REPO / 'misc/managed_upgrade.py'), 'confirm-tested',
+                               '--task', args.confirm_tested]).returncode
     if args.enable_daily:
         if os.geteuid() != 0: parser.error('Run daily enrollment with sudo')
         from managed_upgrade import enroll

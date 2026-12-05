@@ -117,7 +117,7 @@ the issue goes to the AI. Handlers do not run in inspection mode.
 
 - Action: `send_inhouse_ai`
 - Raised by: managed_upgrade.py: release.json managed_tasks.tarakernel
-- How to fix: The daily upgrade never installs tarakernel: release.json marks it requires_local_testing. Build and load it by hand as docs/TARAKERNEL_DKMS.md describes, then check that taralink runs and traffic is tagged. Known gap: the flag stays on even when the module is loaded, because the daily upgrade never records a locally tested module. Until that is fixed, a person confirms that the module is loaded (lsmod | grep tarakernel) and works.
+- How to fix: The daily upgrade never installs tarakernel: release.json marks it requires_local_testing. Install the release's kernel source with DKMS (docs/TARAKERNEL_DKMS.md), load it, and check that taralink runs and traffic is tagged. Then record the test with sudo tarasec upgrade --confirm-tested tarakernel. It refuses unless the loaded module is the installed DKMS build, taralink runs, and the DKMS source matches the release. The record lapses when another module is loaded or a release changes tarakernel/.
 - Solved when: The next daily upgrade run no longer withholds tarakernel.
 
 ### `upgrade_task:operations`

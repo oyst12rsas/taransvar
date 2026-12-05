@@ -496,6 +496,14 @@ and workload-specific integrations can be real prerequisites. They are flagged
 without terminal prompts. For example, an existing Cowrie listener is not replaced,
 and a ready taralink task cannot silently install an experimental kernel module.
 
+`tarakernel` is `requires_local_testing`: a loaded module alone does not clear it.
+After installing the release's kernel source with DKMS and testing it, record the
+test on that unit with `sudo tarasec upgrade --confirm-tested tarakernel`. The
+command refuses unless the loaded module is the installed DKMS build, taralink is
+running and `/usr/src/tarakernel-<version>` matches the `tarakernel/` files of the
+unit's last daily release. The daily upgrade then stops withholding tarakernel
+until another module is loaded or a release changes `tarakernel/`.
+
 The central service pins exact Git revisions. Only test units may nominate a new
 candidate. Fleet units receive the previous promoted revision until the new one
 has accumulated **23 continuous hours** (so a candidate that becomes healthy in

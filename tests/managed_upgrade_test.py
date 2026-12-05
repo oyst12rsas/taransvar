@@ -78,6 +78,62 @@ class ManagedTests(unittest.TestCase):
         self.write_release();u=self.fake_standard()
         with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'),patch.object(m,'INSTALL',self.root/'not-installed'),patch.object(m,'record'),patch.object(m,'healthy',side_effect=health),patch.object(m,'apply_component',side_effect=apply):
             return m.converge(self.policy,'a'*40,1,self.root,'canary')
+    def kernel_tree(self, root, text='module'):
+        (root/'tarakernel').mkdir(parents=True, exist_ok=True)
+        (root/'tarakernel/dkms.conf').write_text('PACKAGE_NAME="tarakernel"\nPACKAGE_VERSION="1.0"\n')
+        (root/'tarakernel/tarakernel.c').write_text(text)
+    def withheld(self, srcversion='ABC'):
+        self.release['managed_tasks']['tarakernel']='requires_local_testing'
+        with patch.object(m,'kernel_srcversion',return_value=srcversion):
+            result=self.execute(lambda name,*args:name in ('runtime','tarakernel'),Mock())
+        return [t['component'] for t in result['withheld_tasks']]
+    def test_loaded_tarakernel_stays_withheld_until_a_person_confirms_it(self):
+        self.kernel_tree(self.root)
+        self.assertIn('tarakernel',self.withheld())
+        self.state['features']['tarakernel']=dict(status='locally_tested',kernel_srcversion='ABC',
+            managed_fingerprint=m.fingerprint(self.root,'tarakernel'),installed_revision='b'*40)
+        self.assertNotIn('tarakernel',self.withheld())
+        self.assertIn('tarakernel',self.withheld(srcversion='OTHER'),'another module was loaded')
+        self.assertIn('tarakernel',self.withheld(srcversion=None),'module not loaded')
+        (self.root/'tarakernel/tarakernel.c').write_text('changed source')
+        with patch.object(m,'git',side_effect=OSError):
+            self.assertIn('tarakernel',self.withheld(),'release changed the kernel source')
+    def confirm(self, dkms_text='module', loaded='ABC', installed='ABC', taralink=True, task='tarakernel'):
+        self.kernel_tree(self.root)
+        (self.root/'release.json').write_text(json.dumps(dict(version=9)))
+        import shutil
+        dkms=self.root/'usr-src';shutil.rmtree(dkms,ignore_errors=True);self.kernel_tree(dkms,dkms_text)
+        (dkms/'tarakernel').rename(dkms/'tarakernel-1.0')
+        self.state['managed_upgrade']=dict(revision='c'*40,status='verified')
+        def export(policy,revision,destination):
+            self.assertEqual(revision,'c'*40)
+            shutil.copytree(self.root/'tarakernel',Path(destination)/'tarakernel')
+            shutil.copy(self.root/'release.json',Path(destination)/'release.json')
+        u=self.fake_standard()
+        with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'),\
+             patch.object(m,'DKMS_SOURCE',dkms),patch.object(m,'export_release',side_effect=export),\
+             patch.object(m,'kernel_srcversion',return_value=loaded),patch.object(m,'active',return_value=taralink),\
+             patch.object(m,'run',return_value=Mock(stdout=installed+'\n')):
+            return m.confirm_tested(self.policy,task,'admin')
+    def test_confirm_tested_records_the_loaded_module_for_the_release(self):
+        record=self.confirm()
+        self.assertEqual(self.state['features']['tarakernel'],record)
+        self.assertEqual((record['status'],record['installed_revision'],record['kernel_srcversion'],record['confirmed_by'],record['installed_version']),
+                         ('locally_tested','c'*40,'ABC','admin',9))
+        self.assertEqual(record['managed_fingerprint'],m.fingerprint(self.root,'tarakernel'))
+        self.assertTrue(m.locally_tested(record) is False)  # real /sys is not consulted in the record itself
+        with patch.object(m,'kernel_srcversion',return_value='ABC'): self.assertTrue(m.locally_tested(record))
+    def test_confirm_tested_refuses_without_evidence(self):
+        for kwargs,message in ((dict(task='ssh-auth'),'Only tarakernel'),(dict(loaded=None),'not loaded'),
+                               (dict(installed='OLD'),'not the installed DKMS module'),(dict(taralink=False),'taralink'),
+                               (dict(dkms_text='older module'),'differs: tarakernel.c')):
+            self.state=dict(roles=['node'],features={},history=[])
+            with self.assertRaisesRegex(ValueError,message): self.confirm(**kwargs)
+            self.assertNotIn('tarakernel',self.state['features'])
+        self.state['managed_upgrade']={}
+        u=self.fake_standard()
+        with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'):
+            with self.assertRaisesRegex(ValueError,'No daily upgrade'): m.confirm_tested(self.policy,'tarakernel','admin')
     def test_missing_ready_task_installs_once_then_working_task_is_left_alone(self):
         applied=[];installed=[False]
         def health(name,*args): return name=='runtime' and installed[0]

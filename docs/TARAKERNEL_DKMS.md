@@ -56,3 +56,18 @@ bump and installation of that version. Building a module for a new kernel does
 not fix a kernel bug in the module or a module-signing requirement such as
 Secure Boot. After reboot, check `systemctl status taralink`,
 `lsmod | grep tarakernel`, and `journalctl -u taralink -b`.
+
+## Recording a local test for the daily upgrade
+
+The daily upgrade never installs tarakernel and withholds it until a person
+records a local test. After the module from the release source is loaded and
+taralink tags traffic, run on that unit:
+
+```bash
+sudo tarasec upgrade --confirm-tested tarakernel
+```
+
+It compares the registered DKMS source with the `tarakernel/` files of the unit's
+last daily release and lists the files that differ. Version 1.0 is registered only
+once, so a unit installed before a later kernel source change keeps the old source
+and the command refuses until the newer source is installed with DKMS.

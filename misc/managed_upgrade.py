@@ -36,7 +36,10 @@ PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dm
                     'misc/ssh_security_evidence.py', 'misc/local_manager_policy.py',
                     'misc/enroll_google_manager.py', 'misc/enroll_gatekeeper_google.py'),
          'operations': ('misc/operations*.py', 'misc/install_operations*.py', 'misc/install_operations_agent.sh'),
-         'honeypot': ('misc/setup_ssh_honeypot.sh', 'misc/tarasec_ssh_honeypot.py')}
+         'honeypot': ('misc/setup_ssh_honeypot.sh', 'misc/tarasec_ssh_honeypot.py'),
+         'tarakernel': ('tarakernel/',)}
+KERNEL_MODULE = Path('/sys/module/tarakernel')
+DKMS_SOURCE = Path('/usr/src')
 
 
 def run(argv, **kwargs):
@@ -225,6 +228,72 @@ def active(*units):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 for unit in units)
 
 
+def kernel_srcversion():
+    """Source hash of the loaded tarakernel, or None when it is not loaded."""
+    try: return (KERNEL_MODULE/'srcversion').read_text().strip() or None
+    except OSError: return None
+
+
+def locally_tested(record):
+    """A person confirmed the loaded module, and it has not been replaced since."""
+    loaded = kernel_srcversion()
+    return bool(loaded) and record.get('status') == 'locally_tested' and record.get('kernel_srcversion') == loaded
+
+
+def dkms_differences(release):
+    """Release kernel files that the registered DKMS source lacks or has changed."""
+    conf = (release/'tarakernel/dkms.conf').read_text()
+    version = re.search(r'^PACKAGE_VERSION="?([0-9A-Za-z.+~-]+)"?\s*$', conf, re.M)
+    if not version: raise ValueError('Release dkms.conf has no PACKAGE_VERSION')
+    source = DKMS_SOURCE/('tarakernel-'+version.group(1))
+    if not source.is_dir(): return ['(no DKMS source at '+str(source)+')']
+    differences = []
+    for path in sorted(p for p in (release/'tarakernel').rglob('*') if p.is_file()):
+        relative = path.relative_to(release/'tarakernel')
+        target = source/relative
+        if not target.is_file() or target.read_bytes() != path.read_bytes(): differences.append(str(relative))
+    return differences
+
+
+def confirm_tested(policy, task, user):
+    """Record that a person tested the loaded tarakernel against the current release.
+
+    The daily upgrade never installs tarakernel. Without this record it withholds the
+    task forever, even when a working module is loaded. The record only holds while
+    the same module stays loaded and the release does not change tarakernel/.
+    """
+    if task != 'tarakernel': raise ValueError('Only tarakernel can be confirmed as locally tested')
+    import standard_upgrade as u
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    with (STATE.parent/'upgrade.lock').open('w') as lock:
+        wait_for_lock(lock)
+        state = u.load_state()
+        revision = state.get('managed_upgrade', {}).get('revision')
+        if not isinstance(revision, str) or not SHA.fullmatch(revision):
+            raise ValueError('No daily upgrade has run yet; confirm after the first run')
+        loaded = kernel_srcversion()
+        if not loaded: raise ValueError('tarakernel is not loaded')
+        installed = run(['modinfo', '-F', 'srcversion', 'tarakernel'], capture_output=True).stdout.strip()
+        if installed != loaded:
+            raise ValueError('The loaded tarakernel is not the installed DKMS module; restart taralink or reboot first')
+        if not active('taralink.service'): raise ValueError('taralink is not running')
+        with tempfile.TemporaryDirectory(prefix='tarasec-release-') as tmp:
+            release = Path(tmp)
+            export_release(policy, revision, release)
+            differences = dkms_differences(release)
+            if differences:
+                raise ValueError('The DKMS source is not the source of release '+revision[:12]+'; differs: '
+                                 +', '.join(differences[:8])+'. Install the release source with DKMS first (docs/TARAKERNEL_DKMS.md).')
+            digest = fingerprint(release, 'tarakernel')
+            version = json.loads((release/'release.json').read_text()).get('version')
+        old = state.setdefault('features', {}).get('tarakernel', {})
+        state['features']['tarakernel'] = dict(old, status='locally_tested', managed_fingerprint=digest,
+            installed_revision=revision, installed_version=version, kernel_srcversion=loaded,
+            kernel_release=os.uname().release, confirmed_at=time.time(), confirmed_by=user)
+        u.save(state)
+    return state['features']['tarakernel']
+
+
 def healthy(name, u, policy):
     if name == 'tarakernel': return Path('/sys/module/tarakernel').is_dir()
     if name == 'telemetry':
@@ -375,6 +444,8 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
             try:
                 current=healthy(name,u,policy)
                 old=state.get('features',{}).get(name,{})
+                # A loaded module alone is not a tested one: it needs a person's confirmation.
+                if name=='tarakernel': current=current and locally_tested(old)
                 effective_only=name in ('database','ssh-key','ssh-auth','ssh-window')
                 if current and (effective_only or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
                     continue
@@ -695,13 +766,22 @@ def enroll_locked(source, roles, admin_user, reassign=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('daily','manual','apply','check'))
+    parser.add_argument('command', choices=('daily','manual','apply','check','confirm-tested'))
+    parser.add_argument('--task', help='Task a person has tested locally (confirm-tested)')
     parser.add_argument('--revision'); parser.add_argument('--generation', type=int, default=0)
     parser.add_argument('--cohort',choices=('canary','fleet'),default='fleet')
     args=parser.parse_args(argv)
     if os.geteuid()!=0: raise ValueError('Run as root')
     policy=private_json(POLICY)
     if policy.get('enabled') is not True: return 0
+    if args.command=='confirm-tested':
+        user=os.environ.get('SUDO_USER') or pwd.getpwuid(os.getuid()).pw_name
+        try: record=confirm_tested(policy,args.task,user)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print('Not recorded: '+str(error)); return 1
+        print('Recorded '+args.task+' as locally tested for release revision '+record['installed_revision'][:12]
+              +'. The next daily upgrade run no longer withholds it.')
+        return 0
     if args.command=='check':
         answer=check_health(policy)
         retry_when_due()
