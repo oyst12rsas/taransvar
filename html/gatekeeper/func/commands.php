@@ -51,18 +51,27 @@ function commandsSubmit(mysqli $conn, array &$session, array $post): string
         if (!isset(COMMANDS_CHOICE_LABELS[$choice])) throw new RuntimeException('Unknown choice.');
         $conn->begin_transaction();
         try {
-            $stmt = $conn->prepare("SELECT allowedChoices FROM operationsCommandAsk WHERE askId=? AND decision='pending' AND deadline>? AND consumedAt IS NULL FOR UPDATE");
+            $stmt = $conn->prepare("SELECT allowedChoices,outcome FROM operationsCommandAsk WHERE askId=? AND decision='pending' AND deadline>? AND consumedAt IS NULL FOR UPDATE");
             $stmt->bind_param('sd', $ask, $now); $stmt->execute();
             $row = $stmt->get_result()->fetch_assoc(); $stmt->close();
             if (!$row) throw new RuntimeException('This question is no longer open.');
             $allowed = json_decode((string)$row['allowedChoices'], true);
-            if (!in_array($choice, (array)($allowed['gatekeeper'] ?? []), true))
+            if (!in_array($choice, (array)($allowed['gatekeeper'] ?? []), true)
+                || ($row['outcome'] === 'reopened' && !in_array($choice, ['no', 'run'], true)))
                 throw new RuntimeException('That choice is not available in Gatekeeper for this command.');
             $stmt = $conn->prepare("UPDATE operationsCommandAsk SET decision=?, decidedBy=?, decidedVia='gatekeeper', decidedAt=? WHERE askId=? AND decision='pending'");
             $stmt->bind_param('ssds', $choice, $by, $now, $ask); $stmt->execute(); $stmt->close();
             $conn->commit();
         } catch (Throwable $e) { $conn->rollback(); throw $e; }
         return 'Recorded "'.COMMANDS_CHOICE_LABELS[$choice][0].'". The operations worker applies it on its next check, within about a minute.';
+    }
+    if (($post['action'] ?? '') === 'reopen') {
+        $ask = is_string($post['ask'] ?? null) ? $post['ask'] : '';
+        $stmt = $conn->prepare("UPDATE operationsCommandAsk SET decision='pending', decidedBy=NULL, decidedVia=NULL, decidedAt=NULL, consumedAt=NULL, outcome='reopened' WHERE askId=? AND decision='no' AND outcome='declined_reopenable' AND consumedAt IS NOT NULL AND deadline>? AND JSON_CONTAINS(allowedChoices, '\"run\"', '$.gatekeeper')");
+        $stmt->bind_param('sd', $ask, $now); $stmt->execute();
+        $updated = $stmt->affected_rows; $stmt->close();
+        if ($updated !== 1) throw new RuntimeException('This command can no longer be reopened.');
+        return 'Command reopened for review. Choose Run to approve it once.';
     }
     if (($post['action'] ?? '') === 'tighten') {
         $key = is_string($post['rule'] ?? null) ? $post['rule'] : '';
@@ -108,7 +117,7 @@ function commands()
 
         print '<h2>Waiting for a decision</h2>';
         print '<p>Check the exact command before choosing. Gatekeeper cannot grant "Always run": that needs the verified TaraSec app. The worker checks every choice against its own record before running anything.</p>';
-        $stmt = $conn->prepare("SELECT askId,argv,approverRole,allowedChoices,reason,expectedResult,recoveryPlan,createdAt,deadline,issueKey FROM operationsCommandAsk WHERE decision='pending' AND deadline>? AND consumedAt IS NULL ORDER BY createdAt LIMIT 100");
+        $stmt = $conn->prepare("SELECT askId,argv,approverRole,allowedChoices,outcome,reason,expectedResult,recoveryPlan,createdAt,deadline,issueKey FROM operationsCommandAsk WHERE decision='pending' AND deadline>? AND consumedAt IS NULL ORDER BY createdAt LIMIT 100");
         $stmt->bind_param('d', $now); $stmt->execute();
         $asks = $stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();
         if (!$asks) print '<p>No commands are waiting.</p>';
@@ -119,6 +128,7 @@ function commands()
             print '<p>Why: '.commandsEscape($ask['reason']).'<br>Expected result: '.commandsEscape($ask['expectedResult'])
                 .'<br>If it goes wrong: '.commandsEscape($ask['recoveryPlan']).'<br>Issue: '.commandsEscape($ask['issueKey'])
                 .' · Routed to: '.commandsEscape($ask['approverRole']).' · Open until '.commandsEscape(gmdate('Y-m-d H:i', (int)$ask['deadline'])).' UTC</p>';
+            if ($ask['outcome'] === 'reopened') $allowed = array_intersect($allowed, ['no', 'run']);
             if (!$allowed) print '<p>This command cannot be answered from Gatekeeper.</p>';
             else {
                 print '<form method="post" action="index.php?f=commands"><input type="hidden" name="csrf" value="'.$csrf.'">'
@@ -132,14 +142,21 @@ function commands()
         }
 
         print '<h2>Recent decisions</h2>';
-        $rows = $conn->query("SELECT argv,decision,decidedBy,decidedVia,decidedAt,outcome,exitCode FROM operationsCommandAsk WHERE decision<>'pending' ORDER BY COALESCE(decidedAt,createdAt) DESC LIMIT 20")->fetch_all(MYSQLI_ASSOC);
+        $rows = $conn->query("SELECT askId,argv,decision,decidedBy,decidedVia,decidedAt,outcome,exitCode,deadline,consumedAt,allowedChoices FROM operationsCommandAsk WHERE decision<>'pending' ORDER BY COALESCE(decidedAt,createdAt) DESC LIMIT 20")->fetch_all(MYSQLI_ASSOC);
         if (!$rows) print '<p>None yet.</p>';
         else {
-            print '<table><tr><th>Command</th><th>Choice</th><th>By</th><th>Outcome</th></tr>';
-            foreach ($rows as $row)
+            print '<table><tr><th>Command</th><th>Choice</th><th>By</th><th>Outcome</th><th>Review</th></tr>';
+            foreach ($rows as $row) {
                 print '<tr><td><code>'.commandsEscape(commandsArgvText($row['argv'])).'</code></td><td>'.commandsEscape(str_replace('_', ' ', $row['decision']))
                     .'</td><td>'.commandsEscape(trim(($row['decidedBy'] ?? '').' '.($row['decidedVia'] ? 'via '.$row['decidedVia'] : '')))
-                    .'</td><td>'.commandsEscape(trim(($row['outcome'] ?? 'pending').($row['exitCode'] !== null ? ' (exit '.$row['exitCode'].')' : ''))).'</td></tr>';
+                    .'</td><td>'.commandsEscape(trim(($row['outcome'] === 'declined_reopenable' ? 'declined' : ($row['outcome'] ?? 'pending')).($row['exitCode'] !== null ? ' (exit '.$row['exitCode'].')' : ''))).'</td><td>';
+                if ($row['decision'] === 'no' && $row['outcome'] === 'declined_reopenable' && $row['consumedAt'] !== null
+                    && $row['deadline'] > $now && in_array('run', (array)(json_decode($row['allowedChoices'], true)['gatekeeper'] ?? []), true))
+                    print '<form method="post" action="index.php?f=commands"><input type="hidden" name="csrf" value="'.$csrf.'">'
+                        .'<input type="hidden" name="ask" value="'.commandsEscape($row['askId']).'">'
+                        .'<button name="action" value="reopen">Reopen for review</button></form>';
+                print '</td></tr>';
+            }
             print '</table>';
         }
 

@@ -274,7 +274,11 @@ def start_command_approvals(state, policy, path, record):
         registry.save()  # record first, then DB
         ran = []
         for entry in approved:
-            outcome = run_approved_command(entry, state, policy, path, record)
+            if (entry.get('manual_review')
+                    and command_rules.evaluate(entry['argv'], registry.rules, registry.record)[0] == 'never'):
+                outcome = {'outcome': 'policy_refused'}
+            else:
+                outcome = run_approved_command(entry, state, policy, path, record)
             if outcome is None:
                 continue  # still waiting for quiet; stays approved until it expires
             registry.record['approved'].pop(entry['ask_id'], None)
