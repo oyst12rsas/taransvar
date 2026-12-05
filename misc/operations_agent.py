@@ -14,7 +14,7 @@ import urllib.error
 from operations_model_errors import read_model_http_error
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
-from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
+from operations_prompt import build_prompt, compact_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
 from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report
@@ -341,6 +341,42 @@ def run_approved_command(entry, state, policy, path, record):
     return {'outcome': 'ran', 'exit_code': result['exit_code']}
 
 
+def model_size_guard(state, policy, regular, compact, send, record, now=None):
+    """Remember the compact profile and cool down endpoints rejecting both sizes."""
+    now = time.time() if now is None else now
+    endpoint = hashlib.sha256(policy.get('model_url', '').encode()).hexdigest()
+    size = state.get('model_size_guard', {})
+    if size.get('endpoint') != endpoint:
+        size = {}
+    if size.get('retry_after', 0) > now:
+        return None
+    attempt = compact if size.get('compact') else regular
+    try:
+        decision = send(attempt)
+    except urllib.error.HTTPError as error:
+        if error.code != 413:
+            raise
+        error.close()
+        state['model_size_guard'] = size = dict(size, endpoint=endpoint, compact=True)
+        if attempt != compact and len(compact.encode()) < len(attempt.encode()) and reserve_call(state, policy, now):
+            record({'model_size_retry': 413, 'rejected_bytes': len(attempt.encode()),
+                    'compact_bytes': len(compact.encode())})
+            try:
+                return send(compact)
+            except urllib.error.HTTPError as retry_error:
+                if retry_error.code != 413:
+                    raise
+                retry_error.close()
+        failures = min(size.get('failures', 0) + 1, 6)
+        size.update(failures=failures, retry_after=now + min(3600 * 2 ** (failures - 1), 86400))
+        record({'model_size_deferred': True, 'retry_after': size['retry_after']})
+        return None
+    if size.get('compact'):
+        size.pop('failures', None)
+        size.pop('retry_after', None)
+    return decision
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default='/etc/tarasec/operations-agent.json')
@@ -546,6 +582,13 @@ def main():
                 _eligible_procedures=list(available),
                 _available_tools=list(gateway_tools(policy, diagnostic_results, snapshot)))
             escalated = active is not policy
+            guard = state.get('model_size_guard', {})
+            endpoint = hashlib.sha256(active.get('model_url', '').encode()).hexdigest()
+            if (not escalated and active.get('model_provider', 'flowise') == 'flowise'
+                    and guard.get('endpoint') == endpoint and guard.get('retry_after', 0) > time.time()):
+                state['status'] = 'monitoring'
+                save(path, state)
+                return
             if not reserve_call(state, active):
                 state['status'] = 'escalation_budget_deferred' if escalated else 'model_budget_deferred'
                 save(path, state)
@@ -559,7 +602,24 @@ def main():
             request_started = time.monotonic()
             record({'model_request_start': state['model_provider'], 'round': round_number,
                     'prompt_bytes': len(prompt.encode())})
-            decision = model(request_policy, prompt)
+            if not escalated and state['model_provider'] == 'flowise':
+                smaller = compact_prompt(active, snapshot, diagnostic_results, available,
+                                         remaining_diagnostics(diagnostic_results, round_number))
+                decision = model_size_guard(state, request_policy, prompt, smaller,
+                                            lambda question: model(request_policy, question), record)
+                if decision is None:
+                    state['status'] = 'needs_escalation'
+                    state['last_assessment_checked_at'] = time.time()
+                    state['error_stage'] = 'model_request'
+                    state['error_detail'] = ('Model endpoint rejected the assessment with HTTP 413. '
+                                             'Operator review required. Check ingress request limits.')
+                    state['last_failure'] = {'checked_at': time.time(), 'stage': 'model_request',
+                                             'detail': state['error_detail']}
+                    save(path, state)
+                    return
+                save(path, state)
+            else:
+                decision = model(request_policy, prompt)
             record({'model_request_complete': state['model_provider'],
                     'duration_seconds': round(time.monotonic() - request_started, 3)})
             state['current_stage'] = 'decision_validation'
