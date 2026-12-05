@@ -227,7 +227,10 @@ def healthy(name, u, policy):
     if name == 'runtime': return Path('/root/taransvar/perl/crontasks.pl').is_file()
     if name == 'database':
         try:
-            value = run(['mariadb', '--batch', '--skip-column-names', 'taransvar', '-e',
+            client = shutil.which('mariadb') or shutil.which('mysql')
+            if not client:
+                return False
+            value = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
                          'SELECT dbVersion FROM setup LIMIT 1'], capture_output=True).stdout.strip()
             versions = re.findall(r'^#version\s+(\d+)\b', (u.REPO/'misc/install.sql').read_text(), re.M)
             return value.isdigit() and int(value) == max(map(int, versions))
