@@ -69,7 +69,11 @@ def swap_plan(memory, swap_on, fstab_has, disk_used, disk_available, disk_limit,
     if zram_ok:
         zram = max(256 * MiB, memory // 2 // MiB * MiB)
         return ('zram', zram), 'no disk headroom (a swapfile would leave %.0f%% used); using compressed RAM swap' % after
-    return None, 'no disk headroom and zram unavailable; free disk space or add RAM'
+    # How much must go before the same swapfile fits under both limits.
+    needed = max(disk_used + size - (disk_limit - 5) * total / 100, size + GiB - disk_available)
+    return None, ('no disk headroom and zram unavailable; free about %.1f GiB on / and rerun '
+                  '(a %d MiB swapfile must leave the disk at most %.0f%% used and 1 GiB free)'
+                  % (-(-needed // (100 * MiB)) / 10, size // MiB, disk_limit - 5))
 
 
 def db_profile(flavor, memory):
