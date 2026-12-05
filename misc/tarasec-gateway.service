@@ -1,0 +1,16 @@
+[Unit]
+Description=TaraSec gateway firewall
+Documentation=https://github.com/oyst12rsas/taransvar/blob/main/docs/GATEWAY_FIREWALL.md
+Wants=network-online.target netbird.service
+After=network-online.target netbird.service netfilter-persistent.service
+ConditionPathExists=/etc/tarasecfw.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# All node settings come from /etc/tarasecfw.conf; upgrades refresh this script.
+ExecStartPre=/bin/bash -c 'source /etc/tarasecfw.conf; for i in {1..30}; do ip link show "$${WAN_INTERFACE:-wt0}" >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
+ExecStart=/bin/bash /root/taransvar/perl/firewall.sh
+
+[Install]
+WantedBy=multi-user.target
