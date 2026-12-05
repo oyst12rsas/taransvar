@@ -13,6 +13,39 @@ agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
 
+class OversizeModelTest(unittest.TestCase):
+    def setUp(self):
+        self.state = {}
+        self.policy = {'model_url': 'https://example.test/assess'}
+        self.sent = []
+        self.events = []
+
+    def guard(self, now, rejected):
+        def send(prompt):
+            self.sent.append(prompt)
+            if prompt in rejected:
+                raise urllib.error.HTTPError('https://example.test', 413, 'too large', {}, None)
+            return {'action': 'report'}
+
+        return agent.model_size_guard(self.state, self.policy, 'full request', 'short',
+                                      send, self.events.append, now)
+
+    def test_retry_once_then_keep_using_compact(self):
+        self.assertEqual(self.guard(100, {'full request'}), {'action': 'report'})
+        self.assertEqual(self.guard(200, {'full request'}), {'action': 'report'})
+        self.assertEqual(self.sent, ['full request', 'short', 'short'])
+
+    def test_repeated_rejection_backs_off_and_endpoint_change_resets(self):
+        self.assertIsNone(self.guard(100, {'full request', 'short'}))
+        self.assertIsNone(self.guard(200, {'full request', 'short'}))
+        self.assertEqual(self.sent, ['full request', 'short'])
+        self.assertIsNone(self.guard(3700, {'short'}))
+        self.assertEqual(self.state['model_size_guard']['retry_after'], 10900)
+        self.policy['model_url'] = 'https://example.test/new'
+        self.assertEqual(self.guard(3800, set()), {'action': 'report'})
+        self.assertEqual(self.sent[-1], 'full request')
+
+
 class QuietTest(unittest.TestCase):
     def sample(self, now, **changes):
         return dict(checked_at=now, complete=True, active_demo=False,

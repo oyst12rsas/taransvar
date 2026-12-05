@@ -33,6 +33,7 @@ def local_report(state, now=None):
         'error_stage': state.get('error_stage'),
         'error_detail': state.get('error_detail'),
         'last_failure': state.get('last_failure'),
+        'model_size_retry_after': state.get('model_size_guard', {}).get('retry_after'),
         'deployment_checked_at': result.get('checked_at'),
         'deployment_findings': [item for item in findings if isinstance(item, str)][:24],
         'deployment_summary': [LABELS.get(item, 'Deployment check: ' + item)
