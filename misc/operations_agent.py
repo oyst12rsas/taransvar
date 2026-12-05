@@ -17,7 +17,7 @@ from operations_actions import validate_command, pressure, validate_resource, pe
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
-from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report
+from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, security_check_findings
 from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
@@ -412,6 +412,11 @@ def main():
             observe_issues(state, 'service', {name: 'Service failed: ' + name for name in failed_services}, now)
         observe_issues(state, 'resource', {'pressure': 'Configured resource threshold exceeded'}
                        if snapshot['resource_pressure']['triggered'] else {}, now)
+        # Server manager findings (e.g. broad VPN INPUT acceptance) become tracked issues.
+        # A missing or stale assessment is no evidence either way, so nothing is observed.
+        security = security_check_findings(now)
+        if security is not None:
+            observe_issues(state, 'security_check', security, now)
         snapshot['activity_observer'] = maintain_activity(state, policy, now, run, trusted, lambda: save(path, state))
         # Inventory is independent of model budget and is refreshed every 15 minutes.
         if now - state.get('issue_inventory_checked_at', 0) >= 900:

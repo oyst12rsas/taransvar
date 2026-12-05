@@ -1,6 +1,7 @@
 """Durable issue lifecycle from deterministic observations, never model claims."""
 import hashlib
 import json
+import re
 import time
 import uuid
 from pathlib import Path
@@ -45,6 +46,34 @@ def observe(state, category, findings, now=None, complete=True):
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
                         blocker=None)
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
+
+
+SECURITY_SNAPSHOT = Path('/var/lib/tarasec/agent-status.json')
+
+
+def security_check_findings(now, path=SECURITY_SNAPSHOT, max_age=1800, require_root=True):
+    """Server manager findings as issue findings, or None without a fresh, root-owned assessment.
+
+    None means "no evidence", so callers must not treat it as recovery.
+    """
+    try:
+        info = path.stat()
+        if (require_root and info.st_uid != 0) or info.st_mode & 0o022:
+            return None
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    checked = data.get('checked_at') if isinstance(data, dict) else None
+    protection = data.get('ssh_protection') if isinstance(data, dict) else None
+    if (not isinstance(checked, (int, float)) or not 0 <= now - checked <= max_age
+            or not isinstance(protection, dict) or not isinstance(protection.get('findings'), list)):
+        return None
+    findings = {}
+    for text in protection['findings'][:20]:
+        if isinstance(text, str) and text.strip():
+            key = re.sub(r'[^a-z0-9]+', '_', text.lower()).strip('_')[:64]
+            findings[key] = 'Server manager: ' + text.strip()[:200]
+    return findings
 
 
 def progress(state, now=None):
@@ -108,7 +137,8 @@ def report(state, acknowledgements=None):
             'service': 'Recheck ' + item['key'].split(':', 1)[1] + ' and confirm it is no longer failed.',
             'reboot': 'Complete an authorized reboot and pass the post-boot checks.',
             'deployment': 'Repeat deployment inventory and confirm this component is present and correctly configured.',
-            'resource': 'Measure resources again and confirm the configured pressure threshold is clear.'}.get(item.get('verification'), 'Repeat the original check.')
+            'resource': 'Measure resources again and confirm the configured pressure threshold is clear.',
+            'security_check': 'Wait for the next server manager assessment and confirm it no longer reports the finding.'}.get(item.get('verification'), 'Repeat the original check.')
         if item.get('verification') == 'manual':
             public['verification_needed'] = 'A server administrator must repeat the reported check and record the observed result in Gatekeeper → Report an issue.'
         if item.get('verification') == 'reboot':
