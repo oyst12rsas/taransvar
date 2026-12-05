@@ -447,6 +447,15 @@ static unsigned int module_ip4_pre_routing_handler(void *priv, struct sk_buff *s
 		return NF_ACCEPT;
 	}
 
+	/* The urgent pointer is only a possible tag until the sender is trusted. */
+	if (state->in && !strncmp(state->in->name, "wt", 2) &&
+	    state->in->name[2] &&
+	    !state->in->name[2 + strspn(state->in->name + 2, "0123456789")] &&
+	    (pPacket->sIp & 0xffff0000U) == 0x64440000U &&
+	    pPacket->tcp_header->urg_ptr && !isPartner(pPacket->ip_header->saddr))
+		pr_warn_ratelimited("tarakernel: possible_tag_from_unknown_netbird source=%pI4 observed=%lld\n",
+				    &pPacket->ip_header->saddr, (long long)ktime_get_real_seconds());
+
 	testing("PR", pPacket);
 
 	//ØT - 260305 - From now log everything if set to logging 

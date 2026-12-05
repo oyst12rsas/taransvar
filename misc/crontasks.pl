@@ -261,6 +261,27 @@ sub hotspotStatusServer {
 	return;
 }
 
+sub unknownNetbirdTags {
+	my ($dbh, $now) = @_;
+	my $lines = $dbh->selectcol_arrayref(q{
+		SELECT txt FROM (
+			SELECT dmesgId, txt FROM dmesg ORDER BY dmesgId DESC LIMIT 1000
+		) AS recent
+		WHERE txt LIKE 'possible_tag_from_unknown_netbird %'
+		ORDER BY dmesgId DESC
+	});
+	my (%seen, @observations);
+	for my $line (@$lines) {
+		next unless $line =~ /\Apossible_tag_from_unknown_netbird source=(100\.68\.(\d{1,3})\.(\d{1,3})) observed=(\d{1,12})\z/;
+		my ($source, $third, $fourth, $observed) = ($1, $2, $3, $4);
+		next if $third > 255 || $fourth > 255 || $observed > $now || $observed < $now - 120;
+		next if $seen{$source}++;
+		push @observations, { source => $source, observedAt => 0 + $observed };
+		last if @observations == 10;
+	}
+	return \@observations;
+}
+
 sub reportStatus {
 	my ($dbh, $nTimeStarted) = @_;
 	use JSON;
@@ -477,6 +498,11 @@ sub reportStatus {
 	my $cSeconds = $sth->fetchrow_hashref();
 	$json{"dmesg"} = $cSeconds->{"seconds_since"};
 	$sth->finish();
+
+	# Report packet evidence as an observation from this unit's normal heartbeat.
+	my $observations = eval { unknownNetbirdTags($dbh, time()) };
+	warn "Could not read unknown NetBird tag observations\n" if $@;
+	$json{"unknownNetbirdTags"} = $observations if $observations && @$observations;
 
 	#Find seconds since last traffic record
 	$szSQL = "SELECT  TIMESTAMPDIFF(SECOND, coalesce(lastSeen, created), NOW()) AS seconds_since from traffic T order by trafficId desc limit 1";
