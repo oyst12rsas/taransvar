@@ -44,6 +44,9 @@ class SwapPlanTest(unittest.TestCase):
         plan, reason = self.plan(zram_ok=False)
         self.assertIsNone(plan)
         self.assertIn('zram unavailable', reason)
+        self.assertIn('free about 1.3 GiB', reason, 'camembert: 8.8 GiB used of 10.7 GiB, limit 80%')
+        plan, _ = self.plan(zram_ok=False, disk_used=int(7.4 * GiB), disk_available=int(3.3 * GiB))
+        self.assertEqual(plan, ('swapfile', GiB), 'After freeing the reported amount a swapfile fits')
 
     def test_zram_unit_escapes_shell_variables_from_systemd(self):
         unit = zram_unit(480 * MiB)
