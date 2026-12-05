@@ -2,9 +2,9 @@
 import json
 import re
 
-AUTOMATIC_FEATURES = {'database', 'runtime', 'taralink', 'gatekeeper', 'operations', 'google'}
+AUTOMATIC_FEATURES = {'telemetry', 'database', 'runtime', 'taralink', 'gatekeeper', 'operations', 'google'}
 RISK_LEVELS = {'none': 0, 'low': 1, 'medium': 2, 'high': 3}
-FEATURE_RISK = {'database': 'medium', 'runtime': 'low', 'taralink': 'medium',
+FEATURE_RISK = {'telemetry': 'low', 'database': 'medium', 'runtime': 'low', 'taralink': 'medium',
                 'gatekeeper': 'low', 'operations': 'medium', 'google': 'high',
                 'ssh-window': 'high', 'ssh-key': 'high', 'ssh-auth': 'high', 'honeypot': 'high'}
 

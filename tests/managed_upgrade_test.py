@@ -109,6 +109,30 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(m.fingerprint(self.root,'runtime'),original)
         (self.root/'misc/test.txt').write_text('changed')
         self.assertNotEqual(m.fingerprint(self.root,'runtime'),original)
+
+    def test_runtime_health_source_keeps_telemetry_probe_inputs(self):
+        misc=self.root/'misc'
+        (misc/'systemd').mkdir(exist_ok=True)
+        for name in ('install_telemetry_workers.py','worker_read_dmesg.pl','worker_conntrack.pl',
+                     'systemd/worker_read_dmesg.service','systemd/worker_conntrack.service'):
+            path=misc/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text(name+'\n')
+        self.write_release()
+        (misc/'install.sql').write_text('-- test schema\n')
+        self.release['managed_tasks']['runtime']='ready'
+        install=self.root/'installed'
+        install.mkdir()
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()), \
+             patch.object(m,'STATE',self.root/'state.json'), patch.object(m,'INSTALL',install), \
+             patch.object(m,'record'), patch.object(m,'healthy',return_value=True), \
+             patch.object(m,'apply_component',return_value={}):
+            result=m.converge(self.policy,'a'*40,1,self.root,'canary')
+        self.assertEqual(result['status'],'verified')
+        health_misc=install/'health-source'/'misc'
+        for name in ('install_telemetry_workers.py','worker_read_dmesg.pl','worker_conntrack.pl',
+                     'systemd/worker_read_dmesg.service','systemd/worker_conntrack.service'):
+            self.assertEqual((health_misc/name).read_text(),name+'\n')
     def test_scheduler_notice_preserves_an_existing_failed_candidate(self):
         with patch.object(m,'STATE',self.root/'private/state.json'):
             m.record(dict(status='failed',revision='a'*40,generation=1))

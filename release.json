@@ -2,12 +2,14 @@
   "version": 9,
   "components": {
     "node": [
+      "telemetry",
       "runtime",
       "taralink",
       "google",
       "operations"
     ],
     "gateway": [
+      "telemetry",
       "database",
       "runtime",
       "taralink",
@@ -16,6 +18,7 @@
       "operations"
     ],
     "database": [
+      "telemetry",
       "database",
       "runtime",
       "gatekeeper",
@@ -24,6 +27,7 @@
     ]
   },
   "risks": {
+    "telemetry": "low",
     "database": "medium",
     "runtime": "low",
     "taralink": "medium",
@@ -32,6 +36,7 @@
     "google": "medium"
   },
   "managed_tasks": {
+    "telemetry": "ready",
     "database": "ready",
     "runtime": "ready",
     "taralink": "ready",
