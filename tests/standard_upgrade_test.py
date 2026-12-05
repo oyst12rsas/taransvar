@@ -1021,6 +1021,21 @@ class OperationsRecoveryTests(unittest.TestCase):
                 u.resume_operations(u.load_state())
         activate.assert_not_called()
 
+    def test_unrecorded_local_install_can_start_inspection_without_a_release_receipt(self):
+        before = self.prepare_recovery()
+        del before['features']['operations']
+        u.save(before)
+        with patch.object(u, 'OPERATIONS_LOCK', self.root/'worker.lock'), \
+             patch.object(u, 'activate_operations', return_value={'activation':'active', 'mode':'inspect'}) as activate, \
+             patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.resume_operations(u.load_state()), 0)
+            self.assertEqual(u.resume_operations(u.load_state()), 0)
+        self.assertEqual(activate.call_count, 2)
+        self.assertEqual(activate.call_args.kwargs, {'interactive':True, 'inspection_only':True})
+        record = u.load_state()['features']['operations']
+        self.assertEqual(record['installed_version'], 0)
+        self.assertFalse(record.get('installed_revision'))
+
     def test_running_worker_blocks_configuration(self):
         self.prepare_recovery()
         lock_path=self.root/'worker.lock'
