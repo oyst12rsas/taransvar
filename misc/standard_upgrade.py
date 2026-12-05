@@ -990,7 +990,7 @@ def operations_model_origin(policy):
     return f'{url.scheme}://{host}' + (f':{port}' if port is not None else '')
 
 
-def activate_operations(directory, root=Path('/'), interactive=False):
+def activate_operations(directory, root=Path('/'), interactive=False, inspection_only=False):
     policy_path = root / 'etc/tarasec/operations-agent.json'
     policy = json.loads(policy_path.read_text())
     mode = read_mode()
@@ -1036,6 +1036,11 @@ def activate_operations(directory, root=Path('/'), interactive=False):
         return {'pending_configuration': True, 'activation': 'pending_model_connection',
                 **({'connection_check':code} if code in allowed_codes else {})}
     backup(policy_path, directory)
+    if inspection_only:
+        mode = 'inspect'
+        schedule = policy.setdefault('model_schedule', {})
+        if not schedule.get('periodic_review_seconds'):
+            schedule['periodic_review_seconds'] = 900
     policy['mode'] = mode
     atomic(policy_path, json.dumps(policy, indent=2) + '\n')
     run(['systemctl', 'enable', '--now', 'tarasec-operations-agent.timer'])
@@ -1314,7 +1319,10 @@ def resume_operations(state):
             raise ValueError('An upgrade or operations assessment is running; retry after it finishes') from None
         state = load_state()
         record = state.setdefault('features', {}).setdefault('operations', {})
-        if record.get('status') not in ('partial', 'completed'):
+        inspection_only = not record or (
+            record.get('local_inspection_only') is True and not record.get('installed_revision')
+        )
+        if not inspection_only and record.get('status') not in ('partial', 'completed'):
             raise ValueError('No completed operations installation receipt; finish the staged installation before activation')
         revision = record.get('installed_revision', '')
         version = record.get('installed_version', 0)
@@ -1337,7 +1345,11 @@ def resume_operations(state):
         directory = STATE.parent / 'backups' / ('operations-setup-' + stamp)
         directory.mkdir(parents=True, mode=0o700)
         backup(Path('/etc/tarasec/operations-agent.json'), directory)
-        result = activate_operations(directory, interactive=True)
+        if inspection_only:
+            result = activate_operations(directory, interactive=True, inspection_only=True)
+            record['local_inspection_only'] = True
+        else:
+            result = activate_operations(directory, interactive=True)
         record_feature_result(record, 'operations', result, version, revision)
         state.setdefault('history', []).append({'time':stamp,'feature':'operations',
             'status':record['status'],'configuration_only':True})
