@@ -72,7 +72,11 @@ my $ok = eval {
             $guard_sql =~ s/\bON\s+DELETE\s+CASCADE\b//ig; # Foreign-key action is not a DELETE statement.
             die "Unsafe SQL in migration $target: DROP/DELETE/TRUNCATE/RENAME\n"
                 if $guard_sql =~ /\b(?:DROP|DELETE|TRUNCATE|RENAME)\b/i;
-            $dbh->do($statement);
+            if ($target == 103 && $statement =~ /^ALTER TABLE partnerRouter ADD COLUMN ipCategory\b/i) {
+                add_column($dbh, 'partnerRouter', 'ipCategory', $statement, "enum('public','administrative')", 'public');
+            } else {
+                $dbh->do($statement);
+            }
         }
         die "Expected one version marker for migration $target\n"
             unless $has_version_marker == 1;
@@ -92,3 +96,25 @@ my $error = $@;
 $dbh->selectrow_array('SELECT RELEASE_LOCK(?)', undef, $lock);
 $dbh->disconnect;
 die "DB migration stopped: $error" unless $ok;
+
+# The migration lock serializes schema checks and changes across upgrade runs.
+sub add_column {
+    my ($dbh, $table, $column, $statement, $expected_type, $expected_default) = @_;
+    my $metadata_sql = <<'SQL';
+SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+SQL
+    my $definition = $dbh->selectrow_arrayref($metadata_sql, undef, $table, $column);
+    unless ($definition) {
+        $dbh->do($statement);
+        $definition = $dbh->selectrow_arrayref($metadata_sql, undef, $table, $column);
+    }
+
+    die "Unexpected definition for $table.$column\n" unless $definition;
+    my ($type, $nullable, $default) = @$definition;
+    # MariaDB reports quoted string defaults. MySQL reports the literal value.
+    die "Unexpected definition for $table.$column\n"
+        unless $type eq $expected_type && $nullable eq 'NO'
+        && defined $default && ($default eq $expected_default || $default eq "'$expected_default'");
+}
