@@ -14,7 +14,6 @@ import urllib.error
 from operations_model_errors import read_model_http_error
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
-from operations_actions import gate_pressure
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
@@ -27,6 +26,7 @@ import operations_commands as command_rules
 import operations_command_flow as command_flow
 from operations_upgrade import maintain as maintain_upgrade
 from operations_observer import maintain as maintain_activity
+from operations_actions import gate_pressure
 
 
 def save(path, value):
