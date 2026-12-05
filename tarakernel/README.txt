@@ -42,3 +42,15 @@ The kernel path needs a dedicated security review covering at least memory
 safety, skb/header validation, concurrency/locking, malformed packets, resource
 exhaustion, logging/privacy, fail-open/fail-closed behaviour, interoperability,
 and fuzz/stress testing.
+
+Logging
+-------
+Errors, infection changes and "configuration received" are logged with pr_info.
+Per-packet detections (blacklisted address, traffic from an infected unit) use
+pr_info_ratelimited so an attack cannot flood kern.log. The step-by-step
+configuration parsing ("In the loop with configuration", "About to read
+partners", "IPs in array", ...) is pr_debug and silent by default. To see it
+while debugging, without rebuilding:
+
+    echo 'module tarakernel +p' | sudo tee /sys/kernel/debug/dynamic_debug/control
+    echo 'module tarakernel -p' | sudo tee /sys/kernel/debug/dynamic_debug/control

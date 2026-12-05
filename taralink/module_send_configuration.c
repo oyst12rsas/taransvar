@@ -3,6 +3,7 @@
 #define MAX_SETUP_RECORDS 100
 #define PACKET_LEN_SAFETY_BUFFER	100
 
+#include <time.h>
 #include "../tarakernel/module_globals.h" 
 
 /*	READ HERE!
@@ -307,6 +308,30 @@ static int appendRegisteredDbPartners(MYSQL *conn, char *reply, size_t replySize
     if (added)
         strcat(reply, "|");
     return added;
+}
+
+#define STATIC_PARTNER_REFRESH_SECONDS 600
+
+/*
+ * Returns 1 when the static partner text differs from what was last sent, or
+ * when the last send is older than STATIC_PARTNER_REFRESH_SECONDS, and then
+ * remembers it as sent. Text that does not fit the remembered buffer is
+ * always reported as due, so an oversized list is never suppressed.
+ */
+static int staticPartnersDue(const char *lpStatic, time_t now)
+{
+    static char cLastSent[4096];
+    static time_t tLastSent = 0;
+    size_t nLength = strlen(lpStatic);
+
+    if (nLength >= sizeof(cLastSent))
+        return 1;
+    if (tLastSent != 0 && now - tLastSent < STATIC_PARTNER_REFRESH_SECONDS
+            && strcmp(cLastSent, lpStatic) == 0)
+        return 0;
+    memcpy(cLastSent, lpStatic, nLength + 1);
+    tLastSent = now;
+    return 1;
 }
 
 static unsigned int readAdminSshPortFromConfig(void)
@@ -986,16 +1011,24 @@ int sentConfiguration(int nSequenceNumber, int bIsInbound, int bReadChangesOnly)
 	        bFoundData = 1;
         }
 
+		/* Static partner lists are rebuilt on every run, unlike the rows above
+		 * that are marked handled once sent. Counting them as new data sent
+		 * the whole configuration to the kernel every second (and the module
+		 * logged each parse). Send them when they change, and refresh them
+		 * every STATIC_PARTNER_REFRESH_SECONDS so a reloaded module gets them back. */
+		size_t nStaticStart = strlen(cReply);
+		int nStaticPartners = 0;
+
 		/* Add registered TaraSec DB servers as kernel-only /32 partners. */
-		if (appendRegisteredDbPartners(conn, cReply, sizeof(cReply)) > 0)
-			bFoundData = 1;
+		nStaticPartners += appendRegisteredDbPartners(conn, cReply, sizeof(cReply));
 
 		/* Add explicitly configured demo destinations without persisting trust. */
-		if (appendDemoPartnersFromConfig(cReply, sizeof(cReply)) > 0)
-			bFoundData = 1;
+		nStaticPartners += appendDemoPartnersFromConfig(cReply, sizeof(cReply));
 
 		/* Scope Demo 4 tagging to the operator's configured /32 only. */
-		if (appendDemo4DestinationFromConfig(cReply, sizeof(cReply)) > 0)
+		nStaticPartners += appendDemo4DestinationFromConfig(cReply, sizeof(cReply));
+
+		if (nStaticPartners > 0 && staticPartnersDue(cReply + nStaticStart, time(NULL)))
 			bFoundData = 1;
 		//else
 		//	printf("No routers updated\n", nFound);
