@@ -750,8 +750,14 @@ UPDATE setup SET dbVersion = 102;
 ALTER TABLE partnerRouter ADD COLUMN IF NOT EXISTS ipCategory ENUM('public','administrative') NOT NULL DEFAULT 'public' AFTER nettmask;
 UPDATE setup SET dbVersion = 103;
 
+#version 104 (261205)
+# Point client units at the central database over NetBird.
+UPDATE setup SET globalDb1ip = INET_ATON('100.68.126.0')
+WHERE isGlobalDbServer = b'0';
+UPDATE setup SET dbVersion = 104;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 104;
+#update setup set dbVersion = 105;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

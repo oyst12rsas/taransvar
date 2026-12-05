@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# Apply reviewed additive TaraSec schema migrations on the local database.
+# Apply reviewed TaraSec database migrations on the local database.
 use strict;
 use warnings;
 use FindBin;
@@ -31,9 +31,9 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# The reviewed range is additive, widens types, or adds demo metadata.
+# The reviewed range includes the Global DB 1 address update for client units.
 # Future versions must be reviewed before enabling unattended execution.
-my $reviewed_through = 103;
+my $reviewed_through = 104;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
@@ -50,7 +50,7 @@ my $ok = eval {
     my $current = $rows->[0][0] + 0;
     die "DB version $current is newer than checkout version $latest\n"
         if $current > $latest;
-    die "DB version $current predates the reviewed migration range (89-103)\n"
+    die "DB version $current predates the reviewed migration range (89-$reviewed_through)\n"
         if $current < 89 && $current != $latest;
     die "Checkout version $latest exceeds reviewed version $reviewed_through\n"
         if $latest > $reviewed_through && $current < $latest;
