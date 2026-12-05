@@ -747,7 +747,7 @@ UPDATE setup SET dbVersion = 102;
 # public: the Internet-facing addresses of the partner.
 # administrative: used to talk to other routers, AI, DB servers and more,
 # for example the NetBird address of a hotspot. Prefer administrative, then public.
-ALTER TABLE partnerRouter ADD COLUMN IF NOT EXISTS ipCategory ENUM('public','administrative') NOT NULL DEFAULT 'public' AFTER nettmask;
+ALTER TABLE partnerRouter ADD COLUMN ipCategory ENUM('public','administrative') NOT NULL DEFAULT 'public' AFTER nettmask;
 UPDATE setup SET dbVersion = 103;
 
 #version 104 (261205)
