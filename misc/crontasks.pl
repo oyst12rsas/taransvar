@@ -1259,7 +1259,8 @@ print "Starting workshopSetup()\n";
 workshopSetup();	#If workshopId is set in dashboard setup, it will register other computers with same workshopId as partners.
 start_iptables_monitor();	#Check if iptables_log_monitor.pl is already running. If not, starts it
 start_local_iptables_monitor();
-logDmesg();		#Just ensuring that worker_read_dmesg.pl is running
+# Optional cleanup must not interrupt the minute status report.
+eval { logDmesg(); 1 } or warn "Kernel log cleanup failed: $@";
 # A standardized service owns both processes, including intentional stops.
 # Do not revive the legacy launcher from cron while systemd is managing them.
 my $systemdTaralink = -e "/etc/tarasec/taralink-managed-by-systemd" ||
