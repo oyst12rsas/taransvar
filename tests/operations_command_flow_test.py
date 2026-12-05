@@ -235,7 +235,30 @@ class AiApprovalTest(unittest.TestCase):
         finish, _, approved = flow.collect_decisions(reg, self.events.append)   # same tick, people first
         reg.save()
         self.assertEqual(flow.ai_decisions(reg, {}, self.PAID, self.model('run'), lambda s, p: True, self.events.append), [])
-        self.assertEqual((approved, finish[0]['outcome']), ([], 'declined'))
+        self.assertEqual((approved, finish[0]['outcome']), ([], 'declined_reopenable'))
+
+    def test_declined_command_reopens_for_manual_review(self):
+        entry = self.new_ask()
+        ask_id = entry['ask_id']
+        self.clock[0] += 601
+        row = self.db.asks[ask_id]
+        row.update(decision='no', decided_via='gatekeeper', decided_by='admin')
+        reg, _, (finish, _, approved) = self.tick(None, self.model('run'))
+        self.assertEqual(approved, [])
+        reg.save()
+        reg.refresh({'asks_finish': finish})
+
+        row.update(decision='pending', decided_via=None, decided_by=None,
+                   outcome='reopened', consumed=False)
+        reg, decide, (_, _, approved) = self.tick(self.PAID, self.model('run'))
+        self.assertEqual((decide, approved), ([], []))
+        self.assertEqual(reg.record['pending'][ask_id]['deadline'], entry['deadline'])
+        self.assertEqual(self.calls, [])
+
+        row.update(decision='run', decided_via='gatekeeper', decided_by='admin')
+        _, _, (_, flags, approved) = self.tick(self.PAID, self.model('run'))
+        self.assertEqual(flags, [])
+        self.assertEqual([ask['argv'] for ask in approved], [ARGV])
 
     def test_invalid_ai_reply_keeps_ask_open(self):
         entry = self.new_ask()
