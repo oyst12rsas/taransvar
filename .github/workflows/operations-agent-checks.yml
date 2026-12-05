@@ -34,6 +34,7 @@ on:
       - 'tests/operations_activity_test.py'
       - 'tests/operations_diagnostics_test.py'
       - 'tests/operations_actions_test.py'
+      - 'tests/operations_pressure_gate_test.py'
       - 'tests/operations_prompt_test.py'
       - 'docs/AI_OPERATIONS_MANUAL.md'
       - '.github/workflows/operations-agent-checks.yml'

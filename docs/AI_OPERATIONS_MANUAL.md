@@ -573,6 +573,34 @@ choices exhaust the bounded loop and report model_stalled with decision_feedback
 in status details; no arbitrary cleanup or action-guard bypass is authorized.
 Actual reboot dispatch still rechecks readiness, activity and the attempt budget.
 
+### Resource pressure debounce and hysteresis
+
+The worker measures disk, memory and load every minute against one threshold
+each. A value that hovers at its threshold (for example MemAvailable near 10% on
+a 1 GB node without swap) would otherwise open and solve the `resource:pressure`
+issue on alternate ticks; one node reported about 689 such events per day, each
+crossing also counted as a new `resource_threshold_crossed` model trigger.
+
+The tick therefore passes raw measurements through a gate before the issue
+lifecycle, model scheduling and configured automatic actions:
+
+- Pressure counts only after `pressure_trigger_samples` consecutive raw triggers
+  (default 3, i.e. three minutes). Shorter spikes from cron jobs are ignored.
+- Once active, pressure clears only when every value is past its threshold by a
+  margin: disk below `disk_used_percent - disk_clear_margin_percent` (default 3),
+  memory above `memory_available_percent + memory_clear_margin_percent`
+  (default 5) and load below `load_per_cpu * load_clear_ratio` (default 0.8).
+- A re-measurement within the same tick, after housekeeping, may clear pressure
+  but never adds a sample.
+
+All four keys are optional in `resource_protection`; invalid values fall back to
+the defaults and `pressure_trigger_samples: 1` restores the earlier immediate
+behaviour. Reports keep the raw result as `resource_pressure.raw_triggered` and
+the gate state as `resource_pressure_gate`. Disk-based log rotation and typed
+resource actions still check the measured values directly. The gate removes the
+event flood; it does not make a node with too little memory healthy, which
+remains an owner sizing decision (swap, RAM or service limits).
+
 ### Automatic log rotation under disk pressure
 
 Demo and Production workers run `/usr/sbin/logrotate /etc/logrotate.conf` when
