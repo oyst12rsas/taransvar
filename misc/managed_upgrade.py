@@ -189,7 +189,7 @@ def feature_plan(policy, release, cohort='fleet'):
         if name in ('database', 'gatekeeper') and not set(policy['roles']) & {'database', 'gateway'}:
             continue
         status = tasks.get(name, 'requires_local_testing')
-        if status == 'ready' or (status == 'being_tested' and cohort == 'canary'):
+        if status == 'ready' or (status == 'being_tested' and cohort in ('canary', 'manual')):
             selected.append(name)
         else: skipped.append({'component':name, 'state':status})
     # New tasks require an implemented adapter; unknown IDs can never become commands.
@@ -524,6 +524,15 @@ def daily(policy, *, manual=False):
     if not SHA.fullmatch(offered): raise ValueError('Invalid source revision')
     manifest = json.loads(daily_step('Release manifest lookup',git,policy, 'show', offered+':release.json', capture_output=True).stdout)
     decision = daily_step('Central rollout evidence',gate,policy, offered, manifest['version'])
+    manual_override = (manual and decision.get('allowed') is not True and
+                       decision.get('reason') == 'Waiting for healthy test machines and observation period')
+    if manual_override:
+        # An explicit owner-run upgrade bypasses only the automatic cohort/soak
+        # delay. The central pause, failed-candidate hold and local task states
+        # remain authoritative.
+        decision = dict(decision, allowed=True, target_revision=offered, cohort='manual',
+                        reason='Owner-requested manual upgrade')
+        print('Manual upgrade requested: overriding the automatic test-cohort promotion delay.')
     target = decision.get('target_revision')
     generation = decision.get('generation', 0)
     if decision.get('allowed') is not True or not isinstance(target, str) or not SHA.fullmatch(target):
@@ -541,6 +550,7 @@ def daily(policy, *, manual=False):
     # Test units run in the nightly window no matter what: no activity, session or freeze blockers.
     # Fleet units keep them; they only get releases that test units have already run.
     test_unit = decision.get('cohort') == 'canary'
+    manual_run = decision.get('cohort') == 'manual'
     unblocked = manual or test_unit
     if not unblocked and not daily_step('Local activity evidence',quiet,policy):
         busy_notice('Waiting for quiet activity and inactive sessions')
@@ -554,8 +564,14 @@ def daily(policy, *, manual=False):
         daily_step('Release archive',export_release,policy, target, repo)
         # Recheck pause/generation and activity after download/export, immediately before dispatch.
         latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
-        if (latest.get('allowed') is not True or latest.get('target_revision')!=target or latest.get('generation')!=generation or latest.get('cohort')!=decision.get('cohort')
-                or (not test_unit and collab_frozen(policy))):
+        manual_recheck = (manual_run and latest.get('generation') == generation and
+                          ((latest.get('allowed') is True and latest.get('target_revision') == target) or
+                           (latest.get('allowed') is not True and latest.get('reason') ==
+                            'Waiting for healthy test machines and observation period')))
+        if ((not manual_recheck and (latest.get('allowed') is not True or
+                latest.get('target_revision')!=target or latest.get('generation')!=generation or
+                latest.get('cohort')!=decision.get('cohort'))) or
+                (not test_unit and collab_frozen(policy))):
             scheduler_notice('waiting','Rollout or freeze changed before dispatch')
             return 0
         if not unblocked and not daily_step('Local activity recheck',quiet,policy):
@@ -697,7 +713,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('daily','manual','apply','check'))
     parser.add_argument('--revision'); parser.add_argument('--generation', type=int, default=0)
-    parser.add_argument('--cohort',choices=('canary','fleet'),default='fleet')
+    parser.add_argument('--cohort',choices=('canary','fleet','manual'),default='fleet')
     args=parser.parse_args(argv)
     if os.geteuid()!=0: raise ValueError('Run as root')
     policy=private_json(POLICY)
