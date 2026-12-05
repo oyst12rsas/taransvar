@@ -1,5 +1,6 @@
 """Typed automatic maintenance. DB advisories cannot select commands or widen policy."""
 import json
+import re
 from pathlib import Path
 import time
 from operations_policy import maintenance_enabled
@@ -10,6 +11,29 @@ NOTICE = Path('/var/lib/tarasec/upgrade/notice.json')
 SOFTWARE = Path('/var/lib/tarasec/upgrade/software.json')
 LAUNCHER = Path('/usr/local/sbin/tarasec')
 MODE = Path('/etc/tarasec-deployment-mode')
+MANAGED = Path('/etc/tarasec/managed-upgrade.json')
+MANAGED_STATE = Path('/var/lib/tarasec/upgrade/state.json')
+# The daily run can be deferred hourly while a unit is busy; older results are no evidence.
+MANAGED_MAX_AGE = 48 * 3600
+
+
+def withheld_tasks(path, now):
+    """Tasks the last daily upgrade withheld; raises ValueError without a fresh, complete result."""
+    if path.stat().st_size > 1048576: raise ValueError('Oversized upgrade state')
+    result = json.loads(path.read_text()).get('managed_upgrade')
+    if not isinstance(result, dict): raise ValueError('No daily upgrade result')
+    stamp = result.get('checked_at')
+    if type(stamp) not in (int, float) or not 0 <= now - stamp <= MANAGED_MAX_AGE or result.get('status') == 'running':
+        raise ValueError('Daily upgrade result is stale or incomplete')
+    tasks = result.get('withheld_tasks')
+    if not isinstance(tasks, list) or len(tasks) > 32: raise ValueError('Invalid withheld task list')
+    found = {}
+    for task in tasks:
+        name, status = (task.get('component'), task.get('state')) if isinstance(task, dict) else (None, None)
+        if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,63}', name) or not isinstance(status, str):
+            raise ValueError('Invalid withheld task')
+        found[name] = 'Daily upgrade withheld ' + name + ': ' + status[:40].replace('_', ' ')
+    return found
 
 
 def read_notice(path, now):
@@ -31,8 +55,14 @@ def read_notice(path, now):
 
 
 def maintain(state, policy, now, run, trusted, quiet, persist, record):
-    if Path('/etc/tarasec/managed-upgrade.json').is_file():
+    if MANAGED.is_file():
         state['upgrade'] = {'status': 'managed_daily', 'reason': 'Standing daily policy and central staged rollout control upgrades'}
+        try:
+            withheld = withheld_tasks(trusted(MANAGED_STATE), now)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return False  # No fresh daily result: neither raise nor close upgrade_task issues.
+        observe(state, 'upgrade_task', withheld, now)
+        state['upgrade']['withheld_tasks'] = sorted(withheld)
         return False
     try:
         pending = read_notice(trusted(NOTICE), now)
