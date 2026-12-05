@@ -266,7 +266,8 @@ u32 isPartner(volatile uint32_t ipAddress)
 	for (n=0;n<pSetup->nElementsInArray[BLOCK_DESCRIPTIOR_PARTNERS];n++)
 	{
 		//pr_info("tarakernel: Checking if partner: %pI4 : %pI4 -> %pI4\n", &pPartnerArray[n].ipAddress, &pPartnerArray[n].ipNettmask, &ipAddress);
-		if ((pPartnerArray[n].ipAddress & pPartnerArray[n].ipNettmask) == (ipAddress & pPartnerArray[n].ipNettmask))
+		u32 netmask = READ_ONCE(pPartnerArray[n].ipNettmask);
+		if ((pPartnerArray[n].ipAddress & netmask) == (ipAddress & netmask))
 		//if (pPartnerArray[n].ipAddress == ipAddress)
 		{
 			//unsigned char* ipAddressBytes = (unsigned char*)&ipAddress;//pPartnerArray[n].ipAddress;
@@ -689,64 +690,47 @@ void removeInfection(volatile uint32_t ipAddress, volatile uint32_t ipNettmask, 
 
 void storePartner(char *lpIP, char *lpNettmask)
 {
-	//NOTE! This function is based on the generic storeInstruction()
-	struct _PartnerSpecification cNewElement;
-	long unsigned int nVal;
-	volatile uint32_t nUInt32Val;
-	int nError, n;
-	//unsigned char* ipAddressBytes;
-	//char cConvertedIp[4];
+	const int block = BLOCK_DESCRIPTIOR_PARTNERS;
+	struct _PartnerSpecification *partners = pSetup->pConfiguration[block];
+	unsigned long address, netmask;
+	u32 partner_ip, partner_mask;
+	int count = pSetup->nElementsInArray[block];
+	int n;
 
-        struct _PartnerSpecification* pPartners = pSetup->pConfiguration[BLOCK_DESCRIPTIOR_PARTNERS];
-
-        if (!pPartners)
-	{
-		//void *pArrayPointer;
-		pr_info("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS]);
-	
-		pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_PARTNERS] = (int) C_SEGMENT_MAX_SIZE / sizeof(struct _PartnerSpecification)-1;
-
-		pPartners = (struct _PartnerSpecification*) kmalloc(pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_PARTNERS]*sizeof(struct _PartnerSpecification), GFP_KERNEL);
-		pr_info("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_PARTNERS]);
-
-		pSetup->pConfiguration[BLOCK_DESCRIPTIOR_PARTNERS] = pPartners;
+	if (kstrtoul(lpIP, 16, &address) || address > U32_MAX ||
+	    kstrtoul(lpNettmask, 16, &netmask) || netmask > U32_MAX) {
+		pr_warn("tarakernel: Invalid partner address or netmask\n");
+		return;
 	}
-	else
-		pr_info("tarakernel: Array exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS]);
-	
-	if ((nError = kstrtoul(lpIP, 16, &nVal)))
-		pr_info("tarakernel: kstrtoul returned %d for ip (ERANGE=%d, EINVAL=%d) for %s\n", nError, ERANGE, EINVAL, lpIP);
-	
-        //Make the IP address little endian (least significant byte first, because that's how we receive it in IP header)
-        nUInt32Val = (volatile uint32_t)nVal;
-        cNewElement.ipAddress = swappedEndian(nUInt32Val);
+	partner_ip = swappedEndian(address);
+	partner_mask = swappedEndian(netmask);
 
-	pr_info("tarakernel: Trying to turn IP: %08X -> %08X\n", nUInt32Val, cNewElement.ipAddress); 
-
-	if ((nError = kstrtoul(lpNettmask, 16, &nVal)))
-		pr_info("tarakernel: kstrtoul returned %d for nettmask\n", nError);
-	
-	cNewElement.ipNettmask = swappedEndian(nVal);
-	
-	//Check if partner is already there..
-	//asdf
-	for (n = 0; n < pSetup->nElementsInArray[BLOCK_DESCRIPTIOR_PARTNERS]; n++)
-	{
-		if (pPartners[n].ipAddress == cNewElement.ipAddress)
-		{
-			pr_info("tarakernel: %s is already registered\n", lpIP);
-	        	break;
+	for (n = 0; n < count; n++) {
+		if (partners[n].ipAddress == partner_ip) {
+			WRITE_ONCE(partners[n].ipNettmask, partner_mask);
+			return;
 		}
 	}
-	
-	if (n == pSetup->nElementsInArray[BLOCK_DESCRIPTIOR_PARTNERS])
-	{
-		pPartners[pSetup->nElementsInArray[BLOCK_DESCRIPTIOR_PARTNERS]]= cNewElement;
-		pSetup->nElementsInArray[BLOCK_DESCRIPTIOR_PARTNERS]++;
+
+	if (!partners) {
+		int capacity = C_SEGMENT_MAX_SIZE / sizeof(*partners) - 1;
+
+		partners = kmalloc_array(capacity, sizeof(*partners), GFP_KERNEL);
+		if (!partners)
+			return;
+		pSetup->nConfigurationArraySize[block] = capacity;
+		pSetup->pConfiguration[block] = partners;
 	}
-	
+	if (count >= pSetup->nConfigurationArraySize[block]) {
+		pr_warn_ratelimited("tarakernel: Partner configuration is full\n");
+		return;
+	}
+
+	partners[count].ipAddress = partner_ip;
+	partners[count].ipNettmask = partner_mask;
+	pSetup->nElementsInArray[block]++;
 	listPartners();
-}//storePartner()
+}
 
 
 void storeInspectionDirective(int nBlockDescriptor, char *lpIP, char *lpNettmask)
