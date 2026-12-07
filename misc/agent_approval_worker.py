@@ -425,15 +425,15 @@ def health(evidence):
     # An SSH listener on IPv6 needs separately inspected IPv6 firewall policy.
     ipv6_listener = any("[::]:" + port in line and "sshd" in line
                         for line in listeners.splitlines())
+    ipv6 = evidence.get("ipv6_filter_rules", {})
+    ipv6_rules = ipv6.get("stdout", "").splitlines()
     if ipv6_listener:
-        ipv6 = evidence.get("ipv6_filter_rules", {})
-        ipv6_rules = ipv6.get("stdout", "").splitlines()
         if ipv6.get("exit_code") != 0 or not ipv6_rules:
             concerns.append("IPv6 firewall evidence unavailable")
         elif "-P INPUT ACCEPT" in ipv6_rules:
             concerns.append("IPv6 INPUT policy accepts traffic by default")
-        if "-A INPUT -i " + interface + " -j ACCEPT" in ipv6_rules:
-            concerns.append("Broad VPN IPv6 INPUT acceptance")
+    if ipv6.get("exit_code") == 0 and all_vpn in ipv6_rules:
+        concerns.append("Broad VPN IPv6 INPUT acceptance")
     return concerns
 
 
