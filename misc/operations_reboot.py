@@ -275,7 +275,8 @@ def activity_blockers(sample, now):
     return ['quiet_period_not_yet_elapsed']
 
 
-def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, record, root=Path('/')):
+def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, record, root=Path('/'),
+             operator_requested=False):
     """Return True when reboot maintenance owns this tick (including blockers)."""
     run = safe_runner(run)
     checkpoint = state.get('reboot_checkpoint')
@@ -319,43 +320,50 @@ def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, r
         state['reboot']['status'] = 'blocked'
         # Keep unrelated model diagnostics available even when reboot is disabled.
         return False
-    sessions = session_activity(run, policy, root)
-    state['reboot']['session_activity'] = sessions
-    observed = run([str(trusted(policy['quiet_probe']))], 20)
-    import json
-    try:
-        sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
-        if not isinstance(sample, dict): sample = {}
-    except ValueError:
-        sample = {}
-    state['activity'] = sample
-    blockers = list(sessions['blockers'])
-    if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
-        blockers += activity_blockers(sample, time.time())
-    if blockers:
-        state['reboot'].update(status='waiting_for_quiet', blockers=blockers)
-        if 'demo_currently_active' in blockers and isinstance(sample.get('active_demo_sources'), list):
-            # Name the central check that reports the demo, so an operator can clear the cause.
-            state['reboot']['active_demo_sources'] = sample['active_demo_sources']
-        return False
+    if operator_requested:
+        state['reboot']['idle_guard_bypass'] = 'explicit_operator_request'
+        state['reboot']['session_activity'] = {'status': 'bypassed_by_operator', 'checked_at': now}
+        record({'reboot_idle_guard_bypassed': {'requested_at': now, 'target_kernel': evidence['target_kernel']}})
+    else:
+        sessions = session_activity(run, policy, root)
+        state['reboot']['session_activity'] = sessions
+        observed = run([str(trusted(policy['quiet_probe']))], 20)
+        import json
+        try:
+            sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
+            if not isinstance(sample, dict): sample = {}
+        except ValueError:
+            sample = {}
+        state['activity'] = sample
+        blockers = list(sessions['blockers'])
+        if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
+            blockers += activity_blockers(sample, time.time())
+        if blockers:
+            state['reboot'].update(status='waiting_for_quiet', blockers=blockers)
+            if 'demo_currently_active' in blockers and isinstance(sample.get('active_demo_sources'), list):
+                # Name the central check that reports the demo, so an operator can clear the cause.
+                state['reboot']['active_demo_sources'] = sample['active_demo_sources']
+            return False
     # Repeat readiness and activity immediately before dispatch. No model output
     # or cached diagnosis can substitute for either observation.
     fresh = inspect(run, root)
     if not fresh['required'] or fresh['blockers'] or fresh.get('target_kernel') != evidence['target_kernel']:
         state['reboot'] = dict(fresh, status='readiness_changed')
         return False
-    observed = run([str(trusted(policy['quiet_probe']))], 20)
-    sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
-    if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
-        state['reboot'].update(status='waiting_for_quiet', blockers=['activity_changed_before_dispatch'])
-        return False
-    sessions = session_activity(run, policy, root)
-    state['reboot']['session_activity'] = sessions
-    if sessions['blockers']:
-        state['reboot'].update(status='waiting_for_quiet', blockers=sessions['blockers'])
-        return False
+    if not operator_requested:
+        observed = run([str(trusted(policy['quiet_probe']))], 20)
+        sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
+        if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
+            state['reboot'].update(status='waiting_for_quiet', blockers=['activity_changed_before_dispatch'])
+            return False
+        sessions = session_activity(run, policy, root)
+        state['reboot']['session_activity'] = sessions
+        if sessions['blockers']:
+            state['reboot'].update(status='waiting_for_quiet', blockers=sessions['blockers'])
+            return False
     checkpoint = {'boot_id': boot, 'requested_at': now, 'target_kernel': evidence['target_kernel'],
-                  'reason': 'OS reboot-required marker', 'packages': evidence.get('packages', []),
+                  'reason': 'Operator-requested reboot' if operator_requested else 'OS reboot-required marker',
+                  'operator_requested': bool(operator_requested), 'packages': evidence.get('packages', []),
                   'services': services, 'task_state': state.get('task_state', {}), 'forwarding': {}}
     for file in ('proc/sys/net/ipv4/ip_forward', 'proc/sys/net/ipv6/conf/all/forwarding'):
         path = root / file

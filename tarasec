@@ -2,6 +2,15 @@
 set -euo pipefail
 root="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
 
+if [[ ${1:-} == reboot ]]; then
+    [[ $# == 2 && ${2:-} == --operator-request ]] || {
+        echo 'Usage: sudo tarasec reboot --operator-request' >&2
+        exit 2
+    }
+    [[ $EUID -eq 0 ]] || { echo 'Run with sudo on the server.' >&2; exit 1; }
+    exec python3 "$root/misc/operations_agent.py" --operator-reboot
+fi
+
 # Read-only requests never access the network or modify the checkout.
 pull=true
 [[ ${1:-} == upgrade ]] || pull=false
