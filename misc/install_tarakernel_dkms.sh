@@ -58,15 +58,38 @@ if [[ ! "$registered" =~ ^tarakernel/${version}, ]]; then
     dkms add -m tarakernel -v "$version"
 fi
 
+backup_conflicting_module() {
+    local target="$1" module_path backup_path
+    module_path="$(modinfo -k "$target" -F filename tarakernel 2>/dev/null || true)"
+    [[ "$module_path" == "/lib/modules/${target}/"* && -f "$module_path" ]] || {
+        echo "Refusing to force-install over an unverified tarakernel path for $target" >&2
+        return 1
+    }
+    backup_path="/var/lib/tarasec/upgrade/backups/dkms-$(date -u +%Y%m%dT%H%M%SZ)/${target}/${module_path#/lib/modules/${target}/}"
+    install -D -o root -g root -m 0600 "$module_path" "$backup_path"
+    echo "Backed up conflicting $target module to $backup_path."
+}
+
 for target in "$kernel" "$next_kernel"; do
     status="$(dkms status -m tarakernel -v "$version" -k "$target" 2>/dev/null || true)"
-    if [[ "$status" == *": installed" ]]; then
+    if [[ "$status" == *": installed (Differences between built and installed modules)" ]]; then
+        backup_conflicting_module "$target"
+        dkms install --force -m tarakernel -v "$version" -k "$target"
+    elif [[ "$status" == *": installed" ]]; then
         echo "tarakernel DKMS is already installed for $target."
     else
         if [[ "$status" != *": built" ]]; then
             dkms build -m tarakernel -v "$version" -k "$target"
         fi
-        dkms install -m tarakernel -v "$version" -k "$target"
+        if ! install_output="$(dkms install -m tarakernel -v "$version" -k "$target" 2>&1)"; then
+            if [[ "$install_output" == *"already installed (unversioned module)"* ]]; then
+                backup_conflicting_module "$target"
+                dkms install --force -m tarakernel -v "$version" -k "$target"
+            else
+                printf '%s\n' "$install_output" >&2
+                exit 1
+            fi
+        fi
     fi
     depmod -a "$target"
 done
