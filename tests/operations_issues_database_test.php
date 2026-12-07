@@ -8,7 +8,7 @@ $conn=new mysqli('127.0.0.1','root',getenv('ISSUE_TEST_PASSWORD') ?: '', '', (in
 $conn->query('CREATE DATABASE IF NOT EXISTS tarasec_issue_test'); $conn->select_db('tarasec_issue_test');
 $conn->query('DROP TABLE IF EXISTS issueReport'); $conn->query('DROP TABLE IF EXISTS issue'); $conn->query('DROP TABLE IF EXISTS setup');
 $conn->query('DROP TABLE IF EXISTS partnerRouter'); $conn->query('CREATE TABLE partnerRouter (routerId INT PRIMARY KEY, ip INT UNSIGNED, nettmask INT UNSIGNED)'); // Migration 103 alters this existing table.
-$conn->query('CREATE TABLE setup (dbVersion INT, globalDb1ip INT UNSIGNED, isGlobalDbServer BIT(1) NOT NULL DEFAULT b\'0\')'); $conn->query('INSERT INTO setup (dbVersion) VALUES (99)');
+$conn->query('CREATE TABLE setup (dbVersion INT, globalDb1ip INT UNSIGNED, adminIP INT UNSIGNED, isGlobalDbServer BIT(1) NOT NULL DEFAULT b\'0\')'); $conn->query('INSERT INTO setup (dbVersion) VALUES (99)');
 $item=['key'=>'service:test.service','incarnation'=>str_repeat('a',32),'discovered_at'=>100,'last_seen_at'=>100,'checked_at'=>100,'description'=>'Failed <script>','status'=>'open','verification'=>'service','next_action_at'=>100,'history'=>[['event_id'=>1,'at'=>100,'kind'=>'discovered','detail'=>'Failed']]];
 if (storeOperationsIssues($conn,'100.68.165.190',['issues'=>[$item]]) !== []) throw new Exception('Old schema must skip ingestion');
 $sql=file_get_contents(__DIR__.'/../misc/install.sql');
@@ -38,7 +38,7 @@ if (operationsStoredIssues($conn,'100.68.165.190',false) !== []) throw new Excep
 if (count(operationsStoredIssues($conn,'100.68.165.190',true)) !== 1) throw new Exception('Full list must include solved');
 if (operationsStoredIssues($conn,'100.68.165.190',true,64) !== []) throw new Exception('Issue pagination offset ignored');
 
-$conn->query('ALTER TABLE setup ADD adminIP INT UNSIGNED, ADD nickname VARCHAR(64), ADD networkStatus TEXT');
+$conn->query('ALTER TABLE setup ADD nickname VARCHAR(64), ADD networkStatus TEXT'); // adminIP is in the fixture: migration 105 needs it
 $conn->query('UPDATE setup SET adminIP=INET_ATON("100.68.165.190"),nickname="Standard"');
 $session=['manualIssueCsrf'=>str_repeat('c',64),'userid'=>9];
 $post=['csrf'=>$session['manualIssueCsrf'],'description'=>'New SSH login succeeds while the gate is closed','nodeIp'=>'1.2.3.4'];
