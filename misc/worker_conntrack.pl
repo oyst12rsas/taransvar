@@ -63,7 +63,7 @@ sub findWhatUnitHasIp {
 #$szGrabFile = $szSysRoot."/log/conntrack.txt";
 
 #In case of no NAT or subclient in other secment than public IP, use this when checki if traffic is from internal unit (or NAT handled)
-my $sthSetup = $dbh->prepare("select adminIP, inet_ntoa(adminIP) as aAdminIP, inet_ntoa(internalIP) as aInternalIP, internalIP, nettmask from setup") or die "prepare statement failed: $dbh->errstr()";
+my $sthSetup = $dbh->prepare("select adminIP, publicIP, inet_ntoa(adminIP) as aAdminIP, inet_ntoa(publicIP) as aPublicIP, inet_ntoa(internalIP) as aInternalIP, internalIP, nettmask from setup") or die "prepare statement failed: $dbh->errstr()";
 $sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
 our $cSetup = $sthSetup->fetchrow_hashref();
 $sthSetup->finish;
@@ -79,7 +79,7 @@ if (!$cSetup->{"internalIP"}) {
 our $nMyIp = $cSetup->{"internalIP"}+0;	
 our $nMyNettmask = $cSetup->{"nettmask"}+0;
 
-print "Me: ".$cSetup->{"adminIP"}.", ".$cSetup->{"nettmask"}."\n";
+print "Admin: ".$cSetup->{"aAdminIP"}.", public route: ".$cSetup->{"aPublicIP"}."\n";
 
 
 #if (-d getLogRoot()."conntrack") {
