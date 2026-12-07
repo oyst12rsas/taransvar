@@ -10,6 +10,7 @@ use func;
 use LWP::UserAgent;
 use JSON;
 use Time::HiRes qw(time);
+use request_trace qw(new_request_trace);
 
 my $nDaysChecked       = 30;
 my $nMinimumIpsVisited = 5;
@@ -51,7 +52,16 @@ die "TARASEC_FLOWISE_API_KEY is not configured in /etc/tarasec.conf\n" unless le
 
 sub sendRequest {
     my ($logs) = @_;
-    my $json = encode_json({ question => $logs });
+    my $trace = new_request_trace();
+    my $request_id = $trace->{request_id};
+    my $source_ip = $trace->{source_ip} || 'unknown';
+    warn "Flowise request starting request_id=$request_id source_ip=$source_ip\n";
+    my $json = encode_json({
+        question => $logs,
+        request_id => $request_id,
+        source_ip => $source_ip,
+        chatId => $request_id,
+    });
     open(my $out, '>', '/tmp/flowise-request.json');
     print $out $json;
     close($out);
@@ -60,9 +70,14 @@ sub sendRequest {
         $szAiUrl,
         'Content-Type' => 'application/json',
         'Authorization' => "Bearer $szAiKey",
+        'X-Request-ID' => $request_id,
         Content => $json
     );
-    die "Flowise request failed: ".$response->status_line."\n" unless $response->is_success;
+    die "Flowise request $request_id from $source_ip failed: ".$response->status_line."\n"
+        unless $response->is_success;
+    my $reply = eval { decode_json($response->decoded_content) };
+    warn "Flowise request completed request_id=$request_id source_ip=$source_ip".
+        (ref($reply) eq 'HASH' && $reply->{chatMessageId} ? " chat_message_id=$reply->{chatMessageId}" : '')."\n";
     return $response;
 }
 
