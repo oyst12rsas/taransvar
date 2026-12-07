@@ -518,6 +518,14 @@ and TaraLink running. Missing DB receipt keeps verification pending and prevents
 another reboot; it never becomes a successful reboot merely because systemctl
 returned zero. A custom root-owned executable may replace this functional probe.
 
+An operator at an interactive root-authorized terminal may explicitly request an
+immediate reboot with `sudo tarasec reboot --operator-request`. This bypasses only
+the quiet-period and interactive-session-idle checks. The OS reboot marker,
+kernel/boot readiness checks, trusted verification probe, maintenance mode,
+pending-command guard and daily reboot limit still apply. The request and bypass
+are recorded in the local operations audit and reboot checkpoint. Automated
+reboots never use this override.
+
 Upgrade **both** the node worker and central feed. Install the minute reporter
 bridge so reports include `operationsAgent.boot_id`. Existing pilot configuration,
 node-specific activity enrollment and observer acceptance remain required:

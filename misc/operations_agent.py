@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import urllib.request
 import urllib.parse
@@ -358,9 +359,15 @@ def main():
     parser.add_argument('--tick', action='store_true', help='Cheap scheduled check; model only on a trigger')
     parser.add_argument('--reconcile', action='store_true',
                         help='Owner confirms an interrupted command was checked; clears its marker')
+    parser.add_argument('--operator-reboot', action='store_true',
+                        help='Operator explicitly requests reboot, bypassing only idle/quiet checks')
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit('Run as root')
+    if args.operator_reboot and not sys.stdin.isatty():
+        raise SystemExit('Operator-requested reboot requires an interactive operator terminal')
+    if args.operator_reboot and (args.tick or args.reconcile):
+        parser.error('--operator-reboot cannot be combined with --tick or --reconcile')
     if args.reconcile:
         raise SystemExit(owner_reconcile(Path('/var/lib/tarasec-operations')))
     policy = effective_policy(json.loads(trusted(args.config).read_text()))
@@ -370,6 +377,8 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        if args.operator_reboot:
+            raise SystemExit('Operations worker is active; retry the operator reboot request shortly')
         return
     path = directory / 'state.json'
     state = json.loads(path.read_text()) if path.exists() else {}
@@ -394,6 +403,23 @@ def main():
 
     def record(event):
         append_audit(directory, event)
+
+    if args.operator_reboot:
+        record({'operator_reboot_request_received': {
+            'requested_at': now, 'operator': os.environ.get('SUDO_USER') or 'root'}})
+        state['current_stage'] = 'operator_reboot'
+        save(path, state)
+        evidence = inspect_reboot(run)
+        maintain_reboot(state, policy, evidence, boot, time.time(), run, trusted, quiet,
+                        lambda: save(path, state), record, operator_requested=True)
+        save(path, state)
+        if state.get('reboot', {}).get('status') == 'requested':
+            print('Operator-requested reboot dispatched after readiness checks; idle/quiet checks were bypassed.')
+            return 0
+        blockers = state.get('reboot', {}).get('blockers', [])
+        print('Operator-requested reboot not dispatched: ' +
+              (', '.join(str(item) for item in blockers) if blockers else 'see the reboot status for details'))
+        return 1
 
     cleared = reconcile_interrupted(state, boot)
     if cleared:
