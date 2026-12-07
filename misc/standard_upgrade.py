@@ -1410,7 +1410,7 @@ def main(argv=None):
     parser.add_argument('command', choices=('upgrade',))
     parser.add_argument('--enable-daily', action='store_true', help='Configure daily maintenance without running an immediate upgrade')
     parser.add_argument('--standalone', action='store_true',
-                        help='Upgrade local core components from this checkout without a central activity credential')
+                        help='Upgrade local core components unattended without a central activity credential')
     parser.add_argument('--interactive', action='store_true', help='Explicit legacy setup workflow for an unenrolled installation')
     parser.add_argument('--assign-roles', action='store_true', help='Explicitly reassign the roles of an enrolled unit')
     parser.add_argument('--automatic', action='store_true', help='Run staged maintenance with scheduled activity checks')
@@ -1425,7 +1425,7 @@ def main(argv=None):
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
     parser.add_argument('--plan', action='store_true', help='Show applicable features without changing anything')
     args = parser.parse_args(argv)
-    if args.standalone and any((args.automatic, args.enable_daily, args.assign_roles,
+    if args.standalone and any((args.enable_daily, args.assign_roles, args.mode,
                                 args.configure_activity, args.configure_operations,
                                 args.configure_ssh_window, args.interactive)):
         parser.error('--standalone is a local owner-run upgrade')
@@ -1522,24 +1522,30 @@ def main(argv=None):
             readiness = ensure_operations_activity(interactive=True)
             print('Activity observer: ' + readiness)
             return 0 if readiness == 'active' else 1
-    if args.automatic: return automatic_upgrade(args, state, old_mode)
+    if args.automatic and not args.standalone: return automatic_upgrade(args, state, old_mode)
     if os.geteuid() != 0: parser.error('Run with sudo on the intended server')
-    if not sys.stdin.isatty(): parser.error('An interactive terminal is required for owner confirmation')
+    if not args.standalone and not sys.stdin.isatty():
+        parser.error('An interactive terminal is required for owner confirmation')
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent / 'upgrade.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = load_state()
         roles = args.roles.split(',') if args.roles else state.get('roles', roles)
-        mode = args.mode or ('demo' if old_mode == 'unconfigured' else old_mode)
+        mode = read_mode()
+        if not args.standalone:
+            mode = args.mode or ('demo' if mode == 'unconfigured' else mode)
         print('Source: ' + str(REPO))
-        print('Demo automatically applies none/low/medium risk upgrades; production confirms each upgrade. High/unknown risk always requires confirmation.')
+        if args.standalone:
+            print('Applying core updates unattended. Required backups run automatically.')
+        else:
+            print('Demo automatically applies none/low/medium risk upgrades; production confirms each upgrade. High/unknown risk always requires confirmation.')
         print_local_inventory()
         # Backups and audit state are private even when the caller has a permissive umask.
         os.umask(0o077)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
         directory = STATE.parent / 'backups' / stamp
         directory.mkdir(parents=True, mode=0o700)
-        if mode != old_mode:
+        if not args.standalone and mode != old_mode:
             print('Mode change: ' + old_mode + ' → ' + mode)
             if mode == 'production':
                 print('Production updates the installed web tree to enforce demo API/page restrictions; local DB credentials are preserved. Live demo services/sessions must be released first. History is preserved.')
@@ -1553,17 +1559,17 @@ def main(argv=None):
             atomic(MODE, mode + '\n', 0o644)
             state['mode'] = mode
             state['history'].append({'time': stamp, 'mode': mode, 'previous_mode': old_mode})
-        if mode == 'demo':
+        if not args.standalone and mode == 'demo':
             print('Running in demo mode. To switch to production, run: sudo tarasec upgrade --interactive --mode production')
-        if mode == 'production':
+        if not args.standalone and mode == 'production':
             disable_production_migration_timer()
         state['roles'] = roles
         state['mode'] = mode
         save(state)
         launcher = COMMAND
-        if launcher.exists() and launcher.resolve() != REPO / 'tarasec':
+        if not args.standalone and launcher.exists() and launcher.resolve() != REPO / 'tarasec':
             raise ValueError('An unrelated /usr/local/sbin/tarasec exists; refusing to replace it')
-        if not launcher.exists():
+        if not args.standalone and not launcher.exists():
             launcher.parent.mkdir(parents=True, exist_ok=True)
             launcher.symlink_to(REPO / 'tarasec')
         failed = False
@@ -1602,13 +1608,15 @@ def main(argv=None):
                 if not installed:
                     auto = False
             print('Risk: ' + risk + '; release: ' + str(release['version']))
-            if auto:
+            if args.standalone:
+                answer = 'yes'
+            elif auto:
                 print('Applying automatically under demo testing policy.')
                 answer = 'yes'
             else:
                 answer = choice('Apply ' + name)
             record = dict(prior, choice=answer, time=stamp, risk=risk,
-                          approval='demo_policy' if auto else 'user_confirmation')
+                          approval='local_standalone' if args.standalone else ('demo_policy' if auto else 'user_confirmation'))
             if answer != 'yes':
                 record['status'] = 'declined' if answer == 'never' else 'postponed'
             else:
