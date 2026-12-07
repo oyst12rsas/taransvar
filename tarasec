@@ -67,4 +67,7 @@ if $pull; then
         exec bash "$root/tarasec" "$@" --no-pull
     fi
 fi
+if $standalone; then
+    exec python3 "$root/misc/standard_upgrade.py" "$@" </dev/null
+fi
 exec python3 "$root/misc/standard_upgrade.py" "$@"
