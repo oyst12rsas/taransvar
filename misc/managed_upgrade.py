@@ -513,6 +513,17 @@ def daily_step(stage, action, *args, **kwargs):
         raise DailyBlocked(stage, error) from None
 
 
+def manual_promotion_wait(decision, offered):
+    """Return true only when the gate is clear except for automatic promotion."""
+    reason = decision.get('reason')
+    if decision.get('allowed') is not True:
+        return reason == 'Waiting for healthy test machines and observation period'
+    # Fleet nodes are normally allowed to keep running the last stable revision
+    # while the newest main revision waits for canary health and soak. A manual
+    # owner request explicitly chooses that offered revision instead.
+    return reason == 'Eligible pinned release' and decision.get('target_revision') != offered
+
+
 def daily(policy, *, manual=False):
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
         daily_step('Central local identity refresh',refresh_rollout_local_addresses)
@@ -525,12 +536,11 @@ def daily(policy, *, manual=False):
     if not SHA.fullmatch(offered): raise ValueError('Invalid source revision')
     manifest = json.loads(daily_step('Release manifest lookup',git,policy, 'show', offered+':release.json', capture_output=True).stdout)
     decision = daily_step('Central rollout evidence',gate,policy, offered, manifest['version'])
-    manual_override = (manual and decision.get('allowed') is not True and
-                       decision.get('reason') == 'Waiting for healthy test machines and observation period')
+    manual_override = manual and manual_promotion_wait(decision, offered)
     if manual_override:
-        # An explicit owner-run upgrade bypasses only the automatic cohort/soak
-        # delay. The central pause, failed-candidate hold and local task states
-        # remain authoritative.
+        # An explicit owner-run upgrade selects current main instead of the
+        # automatic fleet's older stable pin. Pause, failed-candidate hold,
+        # test enrollment and local task prerequisites remain authoritative.
         decision = dict(decision, allowed=True, target_revision=offered, cohort='manual',
                         reason='Owner-requested manual upgrade')
         print('Manual upgrade requested: overriding the automatic test-cohort promotion delay.')
@@ -567,8 +577,7 @@ def daily(policy, *, manual=False):
         latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
         manual_recheck = (manual_run and latest.get('generation') == generation and
                           ((latest.get('allowed') is True and latest.get('target_revision') == target) or
-                           (latest.get('allowed') is not True and latest.get('reason') ==
-                            'Waiting for healthy test machines and observation period')))
+                           manual_promotion_wait(latest, offered)))
         if ((not manual_recheck and (latest.get('allowed') is not True or
                 latest.get('target_revision')!=target or latest.get('generation')!=generation or
                 latest.get('cohort')!=decision.get('cohort'))) or
