@@ -927,6 +927,29 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(u.MODE.read_text(), 'demo\n')
         self.assertIn('--interactive --mode production', output.getvalue())
 
+    def test_standalone_upgrades_core_without_enrolling_or_contacting_rollout(self):
+        import managed_upgrade
+        features = (('runtime', 'Runtime', {'node'}), ('operations', 'Operations', {'node'}))
+        policy = self.root/'managed-upgrade.json'
+        for enrolled in (False, True):
+            with self.subTest(enrolled=enrolled):
+                if enrolled:
+                    policy.touch()
+                with patch.object(managed_upgrade, 'POLICY', policy), \
+                     patch.object(managed_upgrade, 'enroll') as enroll, \
+                     patch.object(u, 'FEATURES', features), \
+                     patch.object(u, 'COMMAND', self.root/'tarasec'), \
+                     patch.object(u.sys.stdin, 'isatty', return_value=True), \
+                     patch('builtins.input', return_value='yes'), \
+                     patch.object(u, 'source_revision', return_value='a'*40), patch.object(u, 'apply_feature', return_value=None) as apply, \
+                     patch.object(u.subprocess, 'run') as run, \
+                     patch('sys.stdout', new=io.StringIO()):
+                    self.assertEqual(u.main(['upgrade', '--standalone', '--roles', 'node']), 0)
+                enroll.assert_not_called()
+                run.assert_not_called()
+                apply.assert_called_once()
+                self.assertEqual(apply.call_args.args[0], 'runtime')
+
     def test_runtime_refreshes_installed_manager_ssh_worker_only_when_present(self):
         worker=Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php')
         for present in (True, False):

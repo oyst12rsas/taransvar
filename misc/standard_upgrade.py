@@ -1409,6 +1409,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('upgrade',))
     parser.add_argument('--enable-daily', action='store_true', help='Configure daily maintenance without running an immediate upgrade')
+    parser.add_argument('--standalone', action='store_true',
+                        help='Upgrade local core components from this checkout without a central activity credential')
     parser.add_argument('--interactive', action='store_true', help='Explicit legacy setup workflow for an unenrolled installation')
     parser.add_argument('--assign-roles', action='store_true', help='Explicitly reassign the roles of an enrolled unit')
     parser.add_argument('--automatic', action='store_true', help='Run staged maintenance with scheduled activity checks')
@@ -1423,6 +1425,10 @@ def main(argv=None):
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
     parser.add_argument('--plan', action='store_true', help='Show applicable features without changing anything')
     args = parser.parse_args(argv)
+    if args.standalone and any((args.automatic, args.enable_daily, args.assign_roles,
+                                args.configure_activity, args.configure_operations,
+                                args.configure_ssh_window, args.interactive)):
+        parser.error('--standalone is a local owner-run upgrade')
     if args.configure_ssh_window:
         if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
                 args.mode, args.roles, args.review_declined, args.configure_operations,
@@ -1449,6 +1455,9 @@ def main(argv=None):
     print('TaraSec upgrade — host: ' + os.uname().nodename)
     print('Mode: ' + old_mode + '; profile: TaraSec core with existing optional functions')
     applicable = [f for f in FEATURES if set(roles) & f[2]]
+    if args.standalone:
+        applicable = [feature for feature in applicable
+                      if feature[0] in ('database', 'runtime', 'taralink', 'gatekeeper')]
     for name, title, _ in applicable:
         prior = state['features'].get(name, {})
         print(f"  {name}: {title} [{prior.get('status', 'not recorded')}; risk: {upgrade_risk(name, release_info(REPO), state)}]")
@@ -1478,7 +1487,7 @@ def main(argv=None):
         managed_command = ['python3', '/usr/local/lib/tarasec-upgrade/managed_upgrade.py', 'daily']
     else:
         managed_command = ['python3', str(REPO / 'misc/managed_upgrade.py'), 'manual']
-    if not args.configure_activity and not args.interactive and staged_default and not managed_policy.exists():
+    if not (args.standalone or args.configure_activity or args.interactive) and staged_default and not managed_policy.exists():
         if os.geteuid() != 0: parser.error('Run automatic maintenance with sudo')
         if args.mode or args.review_declined:
             parser.error('Use --interactive for initial mode/access setup before daily enrollment')
@@ -1487,7 +1496,9 @@ def main(argv=None):
         print('Automatic maintenance scope: ' + ', '.join(roles))
         enroll(REPO, roles, admin_user)
         return subprocess.run(managed_command).returncode
-    if managed_policy.exists() and not args.configure_activity:
+    if args.standalone and managed_policy.exists() and roles != state.get('roles'):
+        parser.error('Roles are fixed; use --enable-daily --assign-roles for an intentional reassignment')
+    if managed_policy.exists() and not (args.configure_activity or args.standalone):
         if args.interactive:
             parser.error('This unit uses staged maintenance; configure prerequisites through their explicit setup commands')
         if os.geteuid() != 0: parser.error('Run automatic maintenance with sudo')
@@ -1556,7 +1567,7 @@ def main(argv=None):
             launcher.parent.mkdir(parents=True, exist_ok=True)
             launcher.symlink_to(REPO / 'tarasec')
         failed = False
-        for name, title, feature_roles in FEATURES:
+        for name, title, feature_roles in applicable:
             if not set(roles) & feature_roles: continue
             prior = state['features'].get(name, {})
             if prior.get('choice') == 'never' and not args.review_declined: continue
@@ -1583,7 +1594,7 @@ def main(argv=None):
                 print('Google login already configured: refresh existing integration only.')
             risk = upgrade_risk(name, release, state)
             # A low-risk dependent still waits for its schema/runtime prerequisites.
-            applicable_names = [n for n, _, rs in FEATURES if set(roles) & rs]
+            applicable_names = [n for n, _, _ in applicable]
             auto = mode == 'demo' and name in automatic_features(state, applicable_names, mode, release)
             if name == 'operations':
                 installed = operations_installed()
