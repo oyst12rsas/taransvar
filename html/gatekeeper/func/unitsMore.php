@@ -47,8 +47,9 @@ function collectUnitIssues($status, $secondsSince)
     }
 
     if (array_key_exists('operationsAgent', $status)) {
+        $modelDown = operationsModelConnectionIssue($status['operationsAgent']);
         foreach (operationsStatusIssues($status['operationsAgent']) as $message)
-            addUnitIssue($issues, 'yellow', 'Operations agent', $message);
+            addUnitIssue($issues, $message === $modelDown ? 'red' : 'yellow', 'Operations agent', $message);
     }
 
     // Reported by crontasks.pl from ssh_controls_status.py. Non-demo units keep

@@ -177,6 +177,15 @@ def model(policy, prompt):
 
 SAFE_ERRORS = frozenset({'Unknown model provider', 'Configure the direct OpenAI model name', 'Direct model response refused or incomplete', 'Direct OpenAI key is empty', 'Interrupted command requires owner reconciliation before more commands: run operations_agent.py --reconcile after checking it', 'Symlink log paths are prohibited', 'Assistance adapter not configured', 'Disposable log must be a regular file', 'Configure an HTTPS Flowise agent prediction URL without embedded credentials', 'Policy/procedure path must be root owned and not group/world writable', 'Experimental commands require explicit demo authorization', 'Invalid service name', 'Use the separately governed reboot action', 'Invalid or repeated diagnostic request', 'Resource action requires Demo or Production mode and measured pressure', 'Service is not designated nonessential', 'Approved procedure changed', 'Disposable logs must be explicit paths under /var/log', 'Command must be a bounded argv array with an absolute executable', 'Log is not explicitly disposable', 'Log changed type', 'Task state must be an object', 'Model must return one JSON decision', 'Procedure lacks matching deployment-test evidence', 'Daily reboot limit reached', 'Unknown model action', 'Command requires reason, expected result and recovery plan', 'Local policy prohibits autonomous mutation', 'Unknown resource operation', 'Reboot disabled by local owner policy', 'Model response too large', 'Escalation requires the direct OpenAI provider'})
 
+def record_response_rejection(state, feedback, now):
+    """A reachable model whose reply fails validation is still a failed
+    assessment. Record it so status pages do not keep showing an older
+    transport error. The feedback is a fixed validator string, never reply
+    text. last_assessment_checked_at is deliberately left unchanged."""
+    state['last_failure'] = {'checked_at': now, 'stage': 'model_response',
+                             'detail': 'Model replied but the reply was rejected: ' + feedback}
+
+
 def safe_error(error):
     if type(error) is ValueError and str(error) in SAFE_ERRORS:
         return str(error)
@@ -669,6 +678,7 @@ def main():
                 # Schema messages are fixed strings, never response text.
                 feedback = str(error)
                 record({'model_schema_correction': feedback})
+                record_response_rejection(state, feedback, time.time())
                 snapshot['worker_feedback'] = feedback
                 if round_number < 3:
                     continue

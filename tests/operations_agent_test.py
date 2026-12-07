@@ -13,6 +13,22 @@ agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
 
+class ResponseRejectionTest(unittest.TestCase):
+    def test_rejected_reply_replaces_older_transport_failure_but_not_assessment_time(self):
+        state = {'last_assessment_checked_at': 100,
+                 'last_failure': {'checked_at': 200, 'stage': 'model_request', 'detail': 'HTTP 500'}}
+        agent.record_response_rejection(state, 'Decision must contain a supported action', 300)
+        self.assertEqual(state['last_failure']['stage'], 'model_response')
+        self.assertEqual(state['last_failure']['checked_at'], 300)
+        self.assertIn('Decision must contain a supported action', state['last_failure']['detail'])
+        self.assertEqual(state['last_assessment_checked_at'], 100)
+
+    def test_schema_rejection_path_records_the_failure(self):
+        source = (Path(__file__).parents[1] / 'misc/operations_agent.py').read_text()
+        branch = source[source.index("record({'model_schema_correction': feedback})"):]
+        self.assertIn('record_response_rejection(state, feedback', branch[:200])
+
+
 class QuietTest(unittest.TestCase):
     def sample(self, now, **changes):
         return dict(checked_at=now, complete=True, active_demo=False,
