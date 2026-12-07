@@ -939,12 +939,12 @@ class UpgradeTests(unittest.TestCase):
                      patch.object(managed_upgrade, 'enroll') as enroll, \
                      patch.object(u, 'FEATURES', features), \
                      patch.object(u, 'COMMAND', self.root/'tarasec'), \
-                     patch.object(u.sys.stdin, 'isatty', return_value=True), \
-                     patch('builtins.input', return_value='yes'), \
+                     patch.object(u.sys.stdin, 'isatty', return_value=False), \
+                     patch('builtins.input', side_effect=AssertionError('Unexpected upgrade prompt')), \
                      patch.object(u, 'source_revision', return_value='a'*40), patch.object(u, 'apply_feature', return_value=None) as apply, \
                      patch.object(u.subprocess, 'run') as run, \
                      patch('sys.stdout', new=io.StringIO()):
-                    self.assertEqual(u.main(['upgrade', '--standalone', '--roles', 'node']), 0)
+                    self.assertEqual(u.main(['upgrade', '--standalone', '--automatic', '--roles', 'node']), 0)
                 enroll.assert_not_called()
                 run.assert_not_called()
                 apply.assert_called_once()
