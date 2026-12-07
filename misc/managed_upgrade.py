@@ -35,7 +35,8 @@ PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dm
                     'misc/ssh_google_window.py', 'misc/ssh_approval_poll.py',
                     'misc/ssh_security_evidence.py', 'misc/local_manager_policy.py',
                     'misc/enroll_google_manager.py', 'misc/enroll_gatekeeper_google.py'),
-         'operations': ('misc/operations*.py', 'misc/install_operations*.py', 'misc/install_operations_agent.sh'),
+         'operations': ('misc/operations*.py', 'misc/install_operations*.py', 'misc/install_operations_agent.sh',
+                        'misc/server_ai_report_client.py'),
          'honeypot': ('misc/setup_ssh_honeypot.sh', 'misc/tarasec_ssh_honeypot.py')}
 
 
