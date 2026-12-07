@@ -113,7 +113,9 @@ def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
     def collect(argv):
         try:
             result = run(argv, 10)
-            output = result.get('output', '')
+            # ss and iptables -L pad columns with runs of spaces; they carry no
+            # information and made this evidence too large for the model request.
+            output = re.sub(r'[ \t]+', ' ', result.get('output', ''))
             return {'exit_code': result['exit_code'], 'output': output[:8000],
                     'truncated': len(output) > 8000}
         except OSError:

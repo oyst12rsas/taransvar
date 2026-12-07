@@ -64,6 +64,14 @@ only means the fix was attempted: the issue closes when the original check no
 longer finds it. After `escalate_after` attempts (default 3)
 the issue goes to the AI. Handlers do not run in inspection mode.
 
+`evidence` lists read-only diagnostics (at most 4) that the worker runs
+itself when it selects the issue, before it asks the model for the next step.
+An entry can set `"evidence": []` to turn this off, and `"auto_evidence": false` in
+the operations agent configuration turns it off for every issue. After
+`escalate_after` assessments in which the model had the evidence but did not
+advance the issue, it goes to the paid model if one is configured, and then to
+an operator with the evidence and the remaining blocker.
+
 ## Entries
 
 ### `service:*`
@@ -270,6 +278,7 @@ the issue goes to the AI. Handlers do not run in inspection mode.
 
 - Action: `send_inhouse_ai`
 - Raised by: agent_approval_worker.py: health()
+- Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
 - How to fix: The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.
 - Solved when: The next server manager assessment no longer reports the finding.
 
@@ -279,6 +288,7 @@ the issue goes to the AI. Handlers do not run in inspection mode.
 
 - Action: `send_inhouse_ai`
 - Raised by: agent_approval_worker.py: health()
+- Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
 - How to fix: On a gateway, firewall_ipv6.sh replaces the broad rule with explicit IPv6 rules: back up with ip6tables-save, schedule a rollback, run sudo bash misc/firewall.sh --ipv6-only, check connectivity, then save to /etc/iptables/rules.v6 and cancel the rollback (docs/GATEWAY_IPV6_INPUT.md). On other units, narrow the rule by hand the same way as for IPv4.
 - Solved when: The next server manager assessment no longer reports the finding.
 

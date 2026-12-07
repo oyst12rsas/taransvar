@@ -92,7 +92,10 @@ def progress(state, now=None):
     detail = {'assessment_at': state.get('last_model_attempt_at'), 'worker_status': status, 'blocker': state.get('error_detail') or state.get('decision_feedback'),
               'action': decision.get('action'), 'exit_code': result.get('exit_code'),
               'next_check': 'Continue repair or verify with fresh ' + ', '.join(sorted({i.get('verification', '') for i in state.get('issues', {}).values() if i['status'] != 'solved'}))}
-    digest = hashlib.sha256(json.dumps(detail, sort_keys=True).encode()).hexdigest()
+    # The selected issue is part of the fingerprint: two issues can end with the
+    # same outcome text (an escalation makes no model call and keeps the time).
+    digest = hashlib.sha256(json.dumps(dict(detail, issue=state.get('active_issue_key')),
+                                       sort_keys=True).encode()).hexdigest()
     for item in state.get('issues', {}).values():
         if item['status'] == 'solved' or item.get('progress_fingerprint') == digest or not ai_eligible(item):
             continue
