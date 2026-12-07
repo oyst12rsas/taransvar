@@ -18,6 +18,8 @@ import re
 import sys
 from pathlib import Path
 
+import operations_evidence
+
 ACTIONS = ('ignore', 'handle_locally', 'send_inhouse_ai')
 AI = 'send_inhouse_ai'
 SHIPPED = Path(__file__).with_name('operations_issue_catalog.json')
@@ -28,10 +30,11 @@ NAME = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
 ROLE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 ENTRY_FIELDS = {'title', 'action', 'handling', 'verification', 'handler', 'reason',
-                'until', 'escalate_after', 'roles', 'source'}
+                'until', 'escalate_after', 'roles', 'source', 'evidence'}
 ROLE_FIELDS = {'action', 'handler', 'reason'}
 HANDLER_FIELDS = {'argv', 'timeout', 'description'}
 DEFAULT_ESCALATE_AFTER = 3
+MAX_EVIDENCE = 4
 RETRY_SECONDS = 900
 
 
@@ -102,6 +105,13 @@ def check_entry(pattern, entry, handlers):
     if 'escalate_after' in entry and (type(entry['escalate_after']) is not int
                                       or not 1 <= entry['escalate_after'] <= 20):
         raise ValueError(where + ': escalate_after must be 1-20')
+    evidence = entry.get('evidence', [])
+    # Names only: the worker runs a name only if its fixed diagnostic catalog has it.
+    if (not isinstance(evidence, list) or len(evidence) > MAX_EVIDENCE
+            or any(not isinstance(n, str) or not NAME.fullmatch(n) for n in evidence)
+            or len(set(evidence)) != len(evidence)):
+        raise ValueError(where + ': evidence must be a list of at most ' + str(MAX_EVIDENCE)
+                         + ' distinct diagnostic names')
     roles = entry.get('roles', {})
     if not isinstance(roles, dict) or len(roles) > 8:
         raise ValueError(where + ': roles must be an object')
@@ -210,11 +220,12 @@ def resolve(catalog, key, roles=()):
     entry = catalog['entries'].get(pattern)
     if entry is None:
         return {'action': catalog['unknown_action'], 'entry': None, 'origin': 'default',
-                'title': 'Not in the issue catalog', 'handling': '', 'verification': ''}
+                'title': 'Not in the issue catalog', 'handling': '', 'verification': '', 'evidence': []}
     result = {'action': entry['action'], 'entry': pattern, 'origin': entry['origin'],
               'title': entry['title'], 'handling': entry['handling'],
               'verification': entry.get('verification', ''),
-              'escalate_after': entry.get('escalate_after', DEFAULT_ESCALATE_AFTER)}
+              'escalate_after': entry.get('escalate_after', DEFAULT_ESCALATE_AFTER),
+              'evidence': list(entry.get('evidence', []))}
     for field in ('handler', 'reason'):
         if field in entry:
             result[field] = entry[field]
@@ -233,6 +244,7 @@ def annotate(state, catalog, roles):
     for key, item in state.get('issues', {}).items():
         if item.get('status') == 'solved':
             item.pop('local_attempts', None)
+            operations_evidence.forget(item)
             continue
         result = resolve(catalog, key, roles)
         action = result['action']
@@ -330,6 +342,13 @@ def markdown(catalog):
              'only means the fix was attempted: the issue closes when the original check no',
              'longer finds it. After `escalate_after` attempts (default ' + str(DEFAULT_ESCALATE_AFTER) + ')',
              'the issue goes to the AI. Handlers do not run in inspection mode.', '',
+             '`evidence` lists read-only diagnostics (at most ' + str(MAX_EVIDENCE) + ') that the worker runs',
+             'itself when it selects the issue, before it asks the model for the next step.',
+             'An entry can set `"evidence": []` to turn this off, and `"auto_evidence": false` in',
+             'the operations agent configuration turns it off for every issue. After',
+             '`escalate_after` assessments in which the model had the evidence but did not',
+             'advance the issue, it goes to the paid model if one is configured, and then to',
+             'an operator with the evidence and the remaining blocker.', '',
              '## Entries', '']
     for pattern, entry in catalog['entries'].items():
         lines += ['### `' + pattern + '`', '', '**' + entry['title'] + '**', '',
@@ -338,6 +357,10 @@ def markdown(catalog):
             lines.append('- On `' + role + '`: `' + override['action'] + '`')
         if entry.get('source'):
             lines.append('- Raised by: ' + entry['source'])
+        if entry.get('evidence'):
+            lines.append('- Evidence collected first: ' + ', '.join('`' + n + '`' for n in entry['evidence'])
+                         + ' (escalates after ' + str(entry.get('escalate_after', DEFAULT_ESCALATE_AFTER))
+                         + ' assessments without progress)')
         lines += ['- How to fix: ' + entry['handling']]
         if entry.get('verification'):
             lines.append('- Solved when: ' + entry['verification'])

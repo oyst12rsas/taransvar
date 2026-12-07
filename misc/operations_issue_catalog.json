@@ -161,6 +161,10 @@
     "security_check:broad_vpn_input_acceptance": {
       "title": "All IPv4 traffic from the VPN interface is accepted",
       "action": "send_inhouse_ai",
+      "evidence": [
+        "firewall_input"
+      ],
+      "escalate_after": 2,
       "source": "agent_approval_worker.py: health()",
       "handling": "The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.",
       "verification": "The next server manager assessment no longer reports the finding."
@@ -168,6 +172,10 @@
     "security_check:broad_vpn_ipv6_input_acceptance": {
       "title": "All IPv6 traffic from the VPN interface is accepted",
       "action": "send_inhouse_ai",
+      "evidence": [
+        "firewall_input"
+      ],
+      "escalate_after": 2,
       "source": "agent_approval_worker.py: health()",
       "handling": "On a gateway, firewall_ipv6.sh replaces the broad rule with explicit IPv6 rules: back up with ip6tables-save, schedule a rollback, run sudo bash misc/firewall.sh --ipv6-only, check connectivity, then save to /etc/iptables/rules.v6 and cancel the rollback (docs/GATEWAY_IPV6_INPUT.md). On other units, narrow the rule by hand the same way as for IPv4.",
       "verification": "The next server manager assessment no longer reports the finding."

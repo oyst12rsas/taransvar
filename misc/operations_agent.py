@@ -19,6 +19,8 @@ from operations_tools import gateway_tools, resolve_tool, normalize_tool_referen
 from operations_reporting import local_report, stage_error
 from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, event as issue_event, security_check_findings
 import operations_issue_catalog as issue_catalog
+import operations_evidence as evidence_flow
+import operations_report_evidence as report_evidence
 from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
@@ -274,7 +276,12 @@ def start_command_approvals(state, policy, path, record):
         registry.save()  # record first, then DB
         ran = []
         for entry in approved:
-            if (entry.get('manual_review')
+            evidence = report_evidence.owned(entry['ask_id'])
+            if evidence is not None:
+                # A read-only diagnostic the report AI asked for: its output goes
+                # back to the dispatcher, so it has its own runner.
+                outcome = report_evidence.run_approved(evidence, entry, run, record)
+            elif (entry.get('manual_review')
                     and command_rules.evaluate(entry['argv'], registry.rules, registry.record)[0] == 'never'):
                 outcome = {'outcome': 'policy_refused'}
             else:
@@ -396,6 +403,12 @@ def main():
         save(path, state)
 
     registry = start_command_approvals(state, policy, path, record)
+    try:
+        report_evidence.process(registry, command_rules.evaluate, command_flow.ask_for, run, record)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        record({'report_evidence_unavailable': type(error).__name__})
+    # Set when this assessment started from evidence the worker collected itself.
+    evidence_run = {}
 
     try:
         state['current_stage'] = 'snapshot'
@@ -514,6 +527,7 @@ def main():
             return
         activate_issue(state, choose_issue(state, now, requested))
         state.pop('issue_decision', None)
+        previous_attempt_at = state.get('last_model_attempt_at', 0)
         state['last_model_attempt_at'] = now
         save(path, state)
         registry = json.loads(trusted(policy['procedures_file']).read_text())
@@ -545,6 +559,48 @@ def main():
         save(path, state)
         active = policy  # routine tier; switches to the paid tier only on escalate
         paid_tier = escalation_policy(policy)  # misconfiguration blocks visibly, not as model feedback
+        # The issue catalog can name read-only diagnostics for the selected issue.
+        # Run them now so the model starts from the evidence and is asked for the
+        # next step, instead of relying on it to request them.
+        focus_key = state.get('active_issue_key')
+        focus_item = state.get('issues', {}).get(focus_key) if focus_key else None
+        focus_guidance = issue_catalog.resolve(catalog, focus_key, roles) if focus_item else None
+        collect = evidence_flow.evidence_for(focus_guidance, policy, CATALOG) if focus_item else []
+        if collect:
+            route = evidence_flow.escalation(focus_item, focus_guidance, paid_tier is not None)
+            # An issue already handed to an operator keeps its evidence; do not
+            # collect it again every hour.
+            if not (route == 'operator' and focus_item.get('evidence_escalated')):
+                for name in collect:
+                    if name in diagnostic_results:
+                        continue
+                    state['current_stage'] = 'evidence:' + name
+                    save(path, state)
+                    result = diagnose(name, run)
+                    diagnostic_results[name] = {'checked_at': time.time(), 'result': result}
+                    record({'evidence_diagnostic': name, 'issue': focus_key, 'result': result})
+                state['diagnostics'] = diagnostic_results
+                issue_event(focus_item, 'evidence', time.time(), {'diagnostics': collect})
+            if route:
+                blocker = evidence_flow.blocker(focus_item, collect)
+                record({'evidence_escalation': route, 'issue': focus_key, 'blocker': blocker})
+                if route == 'paid_tier':
+                    focus_item['paid_tier_tried'] = True
+                    active = paid_tier
+                    snapshot['routine_escalation'] = blocker
+                else:
+                    focus_item['evidence_escalated'] = True
+                    # No model call was made: leave the cooldown to other issues,
+                    # and rotate to them before this issue comes up again.
+                    state['last_model_attempt_at'] = previous_attempt_at
+                    mark_issue_assessed(state, time.time())
+                    state['status'] = 'needs_escalation'
+                    state['summary'] = blocker
+                    state['decision_feedback'] = blocker
+                    save(path, state)
+                    return
+            evidence_run['key'] = focus_key
+            save(path, state)
         for round_number in range(4):
             # Diagnostics/model calls can outlive freshness; obtain a new sample
             # for each decision and still recheck independently at dispatch.
@@ -579,7 +635,8 @@ def main():
             save(path, state)
             request_started = time.monotonic()
             record({'model_request_start': state['model_provider'], 'round': round_number,
-                    'prompt_bytes': len(prompt.encode())})
+                    'prompt_bytes': len(prompt.encode()),
+                    'evidence_supplied': sorted(name for name in collect if name in diagnostic_results)})
             decision = model(request_policy, prompt)
             record({'model_request_complete': state['model_provider'],
                     'duration_seconds': round(time.monotonic() - request_started, 3)})
@@ -812,6 +869,14 @@ def main():
         record({'blocked': type(error).__name__, 'detail': state['error_detail'], 'stage': state['error_stage']})
         save(path, state)
         raise SystemExit('Operations agent blocked: ' + state['error_detail'])
+    finally:
+        item = state.get('issues', {}).get(evidence_run.get('key'))
+        if item is not None:
+            evidence_flow.settle(item, state.get('status'),
+                                 state.get('decision_feedback') or state.get('summary'))
+            record({'evidence_outcome': state.get('status'), 'issue': evidence_run['key'],
+                    'no_progress_after_evidence': item.get('no_progress_after_evidence', 0)})
+            save(path, state)
 
 
 if __name__ == '__main__':
