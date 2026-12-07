@@ -92,6 +92,14 @@ class UpgradeTests(unittest.TestCase):
         state['features']['taralink']['installed_version'] = 0
         self.assertEqual(deployment_status(state, release)['version'], 0)
 
+    def test_declined_component_does_not_lower_the_release(self):
+        release = {'version':9,'components':{'gateway':['runtime','google']}}
+        state = {'roles':['gateway'],'features':{'runtime':{'installed_version':9},
+                 'google':{'choice':'never','status':'declined'}}}
+        self.assertEqual(deployment_status(state, release)['version'], 9)
+        state['features']['google'] = {'choice':'no','status':'postponed'}
+        self.assertEqual(deployment_status(state, release)['version'], 0)  # postponed is still outstanding
+
     def test_demo_includes_new_bounded_features_but_honors_never(self):
         state = {'mode':'demo', 'automatic_enabled':False, 'features':{
             'runtime':{'choice':'no','installed_version':0},
