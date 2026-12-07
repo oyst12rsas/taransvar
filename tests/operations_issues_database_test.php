@@ -38,7 +38,7 @@ if (operationsStoredIssues($conn,'100.68.165.190',false) !== []) throw new Excep
 if (count(operationsStoredIssues($conn,'100.68.165.190',true)) !== 1) throw new Exception('Full list must include solved');
 if (operationsStoredIssues($conn,'100.68.165.190',true,64) !== []) throw new Exception('Issue pagination offset ignored');
 
-$conn->query('ALTER TABLE setup ADD adminIP INT UNSIGNED, ADD nickname VARCHAR(64), ADD networkStatus TEXT');
+$conn->query('ALTER TABLE setup ADD nickname VARCHAR(64), ADD networkStatus TEXT'); // adminIP is in the fixture: migration 105 needs it
 $conn->query('UPDATE setup SET adminIP=INET_ATON("100.68.165.190"),nickname="Standard"');
 $session=['manualIssueCsrf'=>str_repeat('c',64),'userid'=>9];
 $post=['csrf'=>$session['manualIssueCsrf'],'description'=>'New SSH login succeeds while the gate is closed','nodeIp'=>'1.2.3.4'];
