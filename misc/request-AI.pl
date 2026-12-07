@@ -13,6 +13,12 @@ use Time::HiRes qw(time);
 my $nDaysChecked       = 30;
 my $nMinimumIpsVisited = 5;
 my $nMaxRowsPerSection = 500;
+my $nMaxTimedGroups    = 150;
+# Room kept for the evidence rules and output contract appended after the data.
+my $nTailReserveBytes  = 4096;
+# Unparsed syslog lines were stored with an empty source, which inet_aton turns
+# into 255.255.255.255 (or 0.0.0.0). They carry no evidence.
+my $szRealSource       = 'src_ip not in (0,4294967295)';
 
 sub read_tarasec_config {
     my %cfg;
@@ -33,6 +39,10 @@ sub read_tarasec_config {
 }
 
 my $aiCfg = read_tarasec_config();
+# The whole question must fit the model's context window; Flowise rejects a
+# larger one only after it has spent minutes on it.
+my $nPromptMaxBytes = $aiCfg->{TARASEC_AI_PROMPT_MAX_BYTES} // 24000;
+$nPromptMaxBytes = 24000 unless $nPromptMaxBytes =~ /^\d+$/ && $nPromptMaxBytes >= 8000;
 our $szAiUrl = $aiCfg->{TARASEC_FLOWISE_URL} // $aiCfg->{FLOWISE_URL} // '';
 our $szAiKey = $aiCfg->{TARASEC_FLOWISE_API_KEY} // $aiCfg->{FLOWISE_API_KEY} // '';
 die "TARASEC_FLOWISE_URL is not configured in /etc/tarasec.conf\n" unless length $szAiUrl;
@@ -65,11 +75,17 @@ sub csv_value {
 
 sub append_rows {
     my ($logs_ref, $sth, @columns) = @_;
-    my $rows = 0;
+    my ($rows, $omitted) = (0, 0);
     while (my $row = $sth->fetchrow_hashref()) {
-        $$logs_ref .= join(',', map { csv_value($row->{$_}) } @columns)."\n";
+        my $line = join(',', map { csv_value($row->{$_}) } @columns)."\n";
+        if (length($$logs_ref) + length($line) + $nTailReserveBytes > $nPromptMaxBytes) {
+            $omitted++;
+            next;
+        }
+        $$logs_ref .= $line;
         last if ++$rows >= $nMaxRowsPerSection;
     }
+    $$logs_ref .= "($omitted more rows omitted: prompt size limit)\n" if $omitted;
     return $rows;
 }
 
@@ -144,13 +160,13 @@ sub requestAssessment {
 
     add_query_section($dbh, \$logs, 'unknown IP-only observations (lower-confidence identity evidence)',
         'source_ip,distinct_targets,threat_records,occurrences,max_severity',
-        "select inet_ntoa(st.src_ip) source_ip,count(distinct st.dst_ip) distinct_targets,count(*) threat_records,sum(st.`count`) occurrences,max(coalesce(st.severity,0)) max_severity from syslogThreat st left join partnerRouter pr on pr.ip=st.src_ip where unix_timestamp(coalesce(st.lastSeen,st.created)) > unix_timestamp(now())-? and (st.owner_id is null or coalesce(st.confirmed_unit_id,st.unit_id) is null) and pr.ip is null group by st.src_ip having count(distinct st.dst_ip)>=? order by distinct_targets desc limit $nMaxRowsPerSection",
+        "select inet_ntoa(st.src_ip) source_ip,count(distinct st.dst_ip) distinct_targets,count(*) threat_records,sum(st.`count`) occurrences,max(coalesce(st.severity,0)) max_severity from syslogThreat st left join partnerRouter pr on pr.ip=st.src_ip where unix_timestamp(coalesce(st.lastSeen,st.created)) > unix_timestamp(now())-? and (st.owner_id is null or coalesce(st.confirmed_unit_id,st.unit_id) is null) and pr.ip is null and st.$szRealSource group by st.src_ip having count(distinct st.dst_ip)>=? order by distinct_targets desc limit $nMaxRowsPerSection",
         [$cutoff,$nMinimumIpsVisited], qw(source_ip distinct_targets threat_records occurrences max_severity));
 
-    add_query_section($dbh, \$logs, 'timed observations for demo correlation (bounded sample)',
-        'event_id,owner_id,unit_id,source_ip,dst_ip,dst_port,first_seen,last_seen,occurrences,demo_session_id',
-        "SELECT syslogThreatId event_id,owner_id,COALESCE(confirmed_unit_id,unit_id) unit_id,INET_NTOA(src_ip) source_ip,INET_NTOA(dst_ip) dst_ip,dst_port,created first_seen,COALESCE(lastSeen,created) last_seen,`count` occurrences,demoSshSessionId demo_session_id FROM syslogThreat WHERE unix_timestamp(COALESCE(lastSeen,created))>unix_timestamp(now())-? ORDER BY COALESCE(lastSeen,created) DESC LIMIT $nMaxRowsPerSection",
-        [$cutoff], qw(event_id owner_id unit_id source_ip dst_ip dst_port first_seen last_seen occurrences demo_session_id));
+    add_query_section($dbh, \$logs, 'timed observations for demo correlation (grouped per hour)',
+        'owner_id,unit_id,source_ip,dst_ip,dst_port,demo_session_id,hour,events,occurrences,first_seen,last_seen',
+        "SELECT owner_id,COALESCE(confirmed_unit_id,unit_id) unit_id,INET_NTOA(src_ip) source_ip,INET_NTOA(dst_ip) dst_ip,dst_port,demoSshSessionId demo_session_id,DATE_FORMAT(COALESCE(lastSeen,created),'%Y-%m-%d %H:00') hour,COUNT(*) events,SUM(`count`) occurrences,MIN(created) first_seen,MAX(COALESCE(lastSeen,created)) last_seen FROM syslogThreat WHERE unix_timestamp(COALESCE(lastSeen,created))>unix_timestamp(now())-? AND $szRealSource GROUP BY owner_id,COALESCE(confirmed_unit_id,unit_id),src_ip,dst_ip,dst_port,demoSshSessionId,hour ORDER BY last_seen DESC LIMIT $nMaxTimedGroups",
+        [$cutoff], qw(owner_id unit_id source_ip dst_ip dst_port demo_session_id hour events occurrences first_seen last_seen));
 
     # Completed sessions still explain observations inside their original window.
     my $demoTables = $dbh->selectall_arrayref("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('demoSshSession','demoSshSetup','demoSshNodeB')");
@@ -181,6 +197,8 @@ sub requestAssessment {
         "botnet_clusters items: candidate_key, confidence, summary, members, evidence. Prefix member identities with unit:owner_id:unit_id or node:node_ip so identity classes are explicit.\n".
         "An IP address may NEVER appear in unit_id. A registered node may NEVER be represented in unit_assessments.\n";
 
+    die sprintf("AI question is %d bytes, over the %d byte limit (TARASEC_AI_PROMPT_MAX_BYTES); not sent\n",
+                length($logs), $nPromptMaxBytes) if length($logs) > $nPromptMaxBytes;
     my $started = time();
     my $response = sendRequest($logs);
     return ($response, time()-$started);
