@@ -32,17 +32,21 @@ function upgradeRolloutUnitProblems(array $r, string $candidate, int $generation
     return $problems;
 }
 /**
- * Observation period before promotion. 23 h, so a candidate that turns healthy in one nightly
- * window (03:00–03:10) can promote in time for the next one. 86400 is the value older installers
- * wrote into policy.json (no page sets it), so it is read as the new default. Minimum 1 h.
+ * Observation period before promotion: 30 min of fresh, healthy reports from enough test units.
+ * Test units check for a new candidate every hour, so a release that is healthy on them reaches
+ * the fleet the same day. The 23 h and 24 h values older installers wrote into policy.json (no
+ * page sets them) are read as the new default. Minimum 15 min.
  */
 function upgradeRolloutSoakSeconds(array $policy): int {
-    $s=is_numeric($policy['soak_seconds']??null) ? (int)$policy['soak_seconds'] : 82800;
-    return max(3600, $s===86400 ? 82800 : $s);
+    $s=is_numeric($policy['soak_seconds']??null) ? (int)$policy['soak_seconds'] : 1800;
+    if ($s===86400||$s===82800) $s=1800;
+    return max(900,$s);
 }
-/** How many test units must be healthy on the candidate (default 2, never more than are assigned). */
+/** A candidate that never turns healthy is replaced by newer source after this long. */
+function upgradeRolloutStaleSeconds(): int { return 6*3600; }
+/** How many test units must be healthy on the candidate (default 4, never more than are assigned). */
 function upgradeRolloutRequiredUnits(array $policy, int $assigned): int {
-    $n=is_numeric($policy['min_healthy_units']??null) ? (int)$policy['min_healthy_units'] : 2;
+    $n=is_numeric($policy['min_healthy_units']??null) ? (int)$policy['min_healthy_units'] : 4;
     return max(1,min($assigned,$n));
 }
 /** The failure a unit reports for this candidate, or null. Text from the unit is truncated. */
@@ -130,12 +134,12 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     }
     $state['units_checked_at']=$now;
     $isTest=in_array($ip,$tests,true);
-    // A candidate that has not been promoted within one soak period is replaced by newer source.
+    // A candidate that has not turned healthy within the stale period is replaced by newer source.
     // Otherwise stuck test units pin themselves to an old candidate that can never be promoted,
     // and fixes to the upgrader itself (which ship inside the candidate) can never reach them.
     // A candidate in a healthy observation run is never replaced, so it can still promote.
     $stale=$candidate!==''&&!isset($state['healthy_since'])
-        &&$now-(int)($state['candidate_at']??$now)>=upgradeRolloutSoakSeconds($policy);
+        &&$now-(int)($state['candidate_at']??$now)>=upgradeRolloutStaleSeconds();
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
         && ($candidate===''||($state['stable_revision']??'')===$candidate
             || ((!empty($state['failing'])||$stale)&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {

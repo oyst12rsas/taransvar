@@ -20,7 +20,7 @@ function upgradeRollout() {
                 if (!$tests||count($tests)>16) throw new RuntimeException('Select between one and sixteen test units.');
                 foreach($tests as $ip) if(!filter_var($ip,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4))throw new RuntimeException('Use IPv4 addresses for test units.');
                 if ($tests!==($p['canaries']??[])||$action==='reset') $p['generation']=(int)($p['generation']??0)+1;
-                $need=filter_var($_POST['min_healthy_units']??2,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>16]]);
+                $need=filter_var($_POST['min_healthy_units']??4,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>16]]);
                 if ($need===false) throw new RuntimeException('Required healthy test units must be a number from 1 to 16.');
                 $p['canaries']=$tests;$p['min_healthy_units']=$need;$p['paused']=false;
             } else throw new RuntimeException('Unknown action');
@@ -30,11 +30,11 @@ function upgradeRollout() {
     }
     $p=json_decode(file_get_contents($dir.'/policy.json'),true)??[];
     $s=is_file($dir.'/state.json')?json_decode(file_get_contents($dir.'/state.json'),true):[];
-    print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. Automatic fleet upgrades wait until enough test units (two by default) have sent fresh, healthy reports for 23 hours (so a release healthy after one night&rsquo;s window reaches the fleet in the next); a failure on any test unit holds automatic fleet promotion until that unit recovers. An owner-requested manual upgrade can select the newest main revision and run tasks marked being_tested on that node. Central pause, failed-candidate holds, and tasks requiring manual installation or local testing still apply.</p>';
+    print '<h1>Daily upgrade rollout</h1><p>Fleet upgrade window: 03:00–03:10 Europe/Oslo. Test units check every hour and receive a new candidate first. The fleet gets it once enough test units (four by default, or all of them if fewer are assigned) have sent fresh, healthy reports on it for 30 minutes; a failure on any test unit holds automatic fleet promotion until that unit recovers. An owner-requested manual upgrade can select the newest main revision and run tasks marked being_tested on that node. Central pause, failed-candidate holds, and tasks requiring manual installation or local testing still apply.</p>';
     print '<p>Status: '.(!empty($p['paused'])?'Paused':(!empty($s['failed'])?'Fleet held after test failure; test units keep running':'Running')).'</p>';
     print '<p>Candidate: '.$esc($s['candidate_revision']??'none').'<br>Fleet release: '.$esc($s['stable_revision']??'not yet promoted').'</p>';
     upgradeRolloutPrintDiagnosis($p,is_array($s)?$s:[],$esc);
-    print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><br><label>Test units that must be healthy before promotion <input type="number" name="min_healthy_units" min="1" max="16" value="'.$esc((int)($p['min_healthy_units']??2)).'"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p></form>';
+    print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><br><label>Test units that must be healthy before promotion <input type="number" name="min_healthy_units" min="1" max="16" value="'.$esc((int)($p['min_healthy_units']??4)).'"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p></form>';
     print '<p>Roles are retained on each unit. Pause prevents subsequent dispatch; it does not undo an upgrade already running. Missing reports, pending setup or failed checks cannot promote a release.</p>';
 }
 

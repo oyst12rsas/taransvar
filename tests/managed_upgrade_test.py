@@ -126,9 +126,13 @@ class ManagedTests(unittest.TestCase):
         with patch.dict(sys.modules,standard_upgrade=self.fake_standard()), \
              patch.object(m,'STATE',self.root/'state.json'), patch.object(m,'INSTALL',install), \
              patch.object(m,'record'), patch.object(m,'healthy',return_value=True), \
-             patch.object(m,'apply_component',return_value={}):
+             patch.object(m,'apply_component',return_value={}), \
+             patch.object(m,'SYSTEMD',self.root), patch.object(m,'run') as execute:
             result=m.converge(self.policy,'a'*40,1,self.root,'canary')
         self.assertEqual(result['status'],'verified')
+        self.assertIn('OnUnitInactiveSec=1h',(self.root/'tarasec-managed-canary.timer').read_text())
+        self.assertIn('managed_upgrade.py canary',(self.root/'tarasec-managed-canary.service').read_text())
+        execute.assert_any_call(['systemctl','enable','--now','tarasec-managed-canary.timer'])
         health_misc=install/'health-source'/'misc'
         for name in ('install_telemetry_workers.py','worker_read_dmesg.pl','worker_conntrack.pl',
                      'systemd/worker_read_dmesg.service','systemd/worker_conntrack.service'):
@@ -325,6 +329,37 @@ class ManagedTests(unittest.TestCase):
     def test_gate_wait_does_not_execute_release_or_overwrite_test_receipt(self):
         with patch.object(m,'STATE',self.root/'none.json'),patch.object(m,'git',side_effect=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]),patch.object(m,'gate',return_value=dict(allowed=False,reason='Paused')),patch.object(m,'scheduler_notice') as notice,patch.object(m,'export_release') as export:
             self.assertEqual(m.daily(self.policy),0);notice.assert_called_once_with('waiting','Paused');export.assert_not_called()
+
+    def hourly(self, cohort, before=None):
+        import contextlib
+        state=self.root/'hourly-state.json'
+        if before: state.write_text(json.dumps({'managed_upgrade':before}))
+        decision=dict(allowed=True,target_revision='a'*40,generation=1,cohort=cohort)
+        git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(m,'STATE',state))
+            stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+            stack.enter_context(patch.object(m,'git',side_effect=git))
+            stack.enter_context(patch.object(m,'gate',return_value=decision))
+            stack.enter_context(patch.object(m,'quiet',return_value=False))
+            stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+            notice=stack.enter_context(patch.object(m,'scheduler_notice'))
+            export=stack.enter_context(patch.object(m,'export_release'))
+            stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='',returncode=0)))
+            stack.enter_context(patch.object(m,'record'))
+            self.assertEqual(m.daily(self.policy,canary_check=True),0)
+        return export, notice
+
+    def test_hourly_check_installs_a_new_candidate_on_test_units_only(self):
+        export,_=self.hourly('canary')
+        export.assert_called_once()
+        export,notice=self.hourly('fleet')
+        export.assert_not_called(); notice.assert_not_called()
+
+    def test_hourly_check_leaves_a_candidate_already_tried_to_the_nightly_run(self):
+        for status in ('verified','failed'):
+            export,notice=self.hourly('canary',dict(revision='a'*40,generation=1,status=status))
+            export.assert_not_called(); notice.assert_not_called()
 
     def daily_ready(self,**patches):
         allowed=dict(allowed=True,target_revision='a'*40,generation=1,cohort='fleet')  # Fleet keeps activity and freeze checks.

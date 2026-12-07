@@ -88,27 +88,35 @@ $both=['100.68.1.1'=>$good,'100.68.1.2'=>$good];
 $a=upgradeRolloutEvaluate($p2,$s2,$both,'100.68.9.9','',0,$now2+60);verify(str_contains($a['detail'],'promotion in'),'Soak countdown shown');
 $at=static function(array $units,int $t):array{foreach($units as &$r){$r['received_at']=$t;$r['software']['managed_upgrade']['health']['checked_at']=$t;}return $units;};
 // Two of four healthy test units are enough by default; a failure on any unit still holds.
-verify(upgradeRolloutRequiredUnits([],4)===2&&upgradeRolloutRequiredUnits([],1)===1&&upgradeRolloutRequiredUnits(['min_healthy_units'=>9],4)===4&&upgradeRolloutRequiredUnits(['min_healthy_units'=>0],4)===1,'Required units default to 2 and are clamped');
-$p4=['paused'=>false,'canaries'=>['100.68.2.1','100.68.2.2','100.68.2.3','100.68.2.4'],'generation'=>7,'soak_seconds'=>3600];$s4=[];
+verify(upgradeRolloutRequiredUnits([],4)===4&&upgradeRolloutRequiredUnits([],3)===3&&upgradeRolloutRequiredUnits([],1)===1&&upgradeRolloutRequiredUnits(['min_healthy_units'=>9],4)===4&&upgradeRolloutRequiredUnits(['min_healthy_units'=>0],4)===1,'Required units default to 4 and are clamped');
+$p4=['paused'=>false,'canaries'=>['100.68.2.1','100.68.2.2','100.68.2.3','100.68.2.4'],'generation'=>7,'soak_seconds'=>3600,'min_healthy_units'=>2];$s4=[];
 upgradeRolloutEvaluate($p4,$s4,[],'100.68.2.1',$c,10,$now2);
 $two=['100.68.2.1'=>$good,'100.68.2.2'=>$good];
 $a=upgradeRolloutEvaluate($p4,$s4,['100.68.2.1'=>$good],'100.68.9.9','',0,$now2+30);verify(!$a['allowed']&&!isset($s4['healthy_since']),'One of four healthy does not start the clock');
 upgradeRolloutEvaluate($p4,$s4,$two,'100.68.9.9','',0,$now2+60);verify(isset($s4['healthy_since']),'Two of four healthy start the clock');
 for($t=$now2+120;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p4,$s4,$at($two,$t),'100.68.9.9','',0,$t);
 verify($a['allowed']&&$a['target_revision']===$c,'Two of four healthy for the soak promotes to the fleet');
-$s5=[];$p5=$p4+['min_healthy_units'=>3];upgradeRolloutEvaluate($p5,$s5,[],'100.68.2.1',$c,10,$now2);
+$s5=[];$p5=array_replace($p4,['min_healthy_units'=>3]);upgradeRolloutEvaluate($p5,$s5,[],'100.68.2.1',$c,10,$now2);
 for($t=$now2+60;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p5,$s5,$at($two,$t),'100.68.9.9','',0,$t);
 verify(!$a['allowed'],'Configured three of four is honoured');
 $s6=[];upgradeRolloutEvaluate($p4,$s6,[],'100.68.2.1',$c,10,$now2);
 $bad=$good;$bad['software']['managed_upgrade']['status']='failed';
 for($t=$now2+60;$t<=$now2+3800;$t+=120) $a=upgradeRolloutEvaluate($p4,$s6,$at($two+['100.68.2.3'=>$bad],$t),'100.68.9.9','',0,$t);
 verify(!$a['allowed']&&!empty($s6['failed']),'A failed upgrade on a third unit still holds the rollout');
-verify(upgradeRolloutSoakSeconds([])===82800&&upgradeRolloutSoakSeconds(['soak_seconds'=>86400])===82800&&upgradeRolloutSoakSeconds(['soak_seconds'=>3600])===3600&&upgradeRolloutSoakSeconds(['soak_seconds'=>60])===3600&&upgradeRolloutSoakSeconds(['soak_seconds'=>172800])===172800,'Observation period defaults to 23 h, legacy 24 h is upgraded, minimum 1 h');
-// Healthy from 03:10 one night, promoted by 03:05 the next.
+verify(upgradeRolloutSoakSeconds([])===1800&&upgradeRolloutSoakSeconds(['soak_seconds'=>86400])===1800&&upgradeRolloutSoakSeconds(['soak_seconds'=>82800])===1800&&upgradeRolloutSoakSeconds(['soak_seconds'=>3600])===3600&&upgradeRolloutSoakSeconds(['soak_seconds'=>60])===900&&upgradeRolloutSoakSeconds(['soak_seconds'=>172800])===172800,'Observation period defaults to 30 min, legacy 23/24 h is upgraded, minimum 15 min');
+// A legacy 24 h policy file now promotes after the 30 min default.
 $p7=['paused'=>false,'canaries'=>['100.68.3.1','100.68.3.2'],'generation'=>7,'soak_seconds'=>86400];$s7=[];$n7=200000;
 upgradeRolloutEvaluate($p7,$s7,[],'100.68.3.1',$c,10,$n7);$units7=['100.68.3.1'=>$good,'100.68.3.2'=>$good];
-for($t=$n7+60;$t<=$n7+82800+60;$t+=120) $a=upgradeRolloutEvaluate($p7,$s7,$at($units7,$t),'100.68.9.9','',0,$t);
-verify($a['allowed']&&$a['target_revision']===$c,'Legacy 24 h policy promotes after 23 h');
+for($t=$n7+60;$t<=$n7+1800+180;$t+=120) $a=upgradeRolloutEvaluate($p7,$s7,$at($units7,$t),'100.68.9.9','',0,$t);
+verify($a['allowed']&&$a['target_revision']===$c,'Legacy 24 h policy promotes after 30 min');
+// Default: all four test units must be healthy; three of four never promote.
+$s11=[];$p11=['paused'=>false,'canaries'=>['100.68.2.1','100.68.2.2','100.68.2.3','100.68.2.4'],'generation'=>7];
+upgradeRolloutEvaluate($p11,$s11,[],'100.68.2.1',$c,10,$now2);
+$three=['100.68.2.1'=>$good,'100.68.2.2'=>$good,'100.68.2.3'=>$good];$four=$three+['100.68.2.4'=>$good];
+for($t=$now2+60;$t<=$now2+7200;$t+=120) $a=upgradeRolloutEvaluate($p11,$s11,$at($three,$t),'100.68.9.9','',0,$t);
+verify(!$a['allowed'],'Three of four healthy do not promote by default');
+for($t=$now2+7260;$t<=$now2+7260+1800;$t+=120) {$a=upgradeRolloutEvaluate($p11,$s11,$at($four,$t),'100.68.9.9','',0,$t);if($t<$now2+7260+1800)verify(!$a['allowed'],'Four of four still wait 30 min');}
+verify($a['allowed']&&$a['target_revision']===$c,'Four of four healthy for 30 min promote to the fleet');
 // A failure holds only the fleet; test units retry, and recovery needs a new full observation period.
 $p8=['paused'=>false,'canaries'=>['100.68.4.1','100.68.4.2','100.68.4.3'],'generation'=>7,'soak_seconds'=>3600];$s8=[];$n8=400000;$fleet='100.68.9.9';
 upgradeRolloutEvaluate($p8,$s8,[],'100.68.4.1',$c,10,$n8);
@@ -147,14 +155,14 @@ $a=upgradeRolloutEvaluate($p8,$s11,$at($ok,$n8),'100.68.4.1',$c,10,$n8);verify($
 $p8['generation']=8;upgradeRolloutEvaluate($p8,$s9,[],$fleet,'',0,$n8+7000);verify(count($s9['failure_log'])===1,'Reset keeps the failure history');
 echo "Staged rollout and task visibility checks passed\n";
 
-// A candidate that is never promoted does not pin test units forever: after one soak period
-// a test unit offering newer source nominates it, so upgrader fixes reach stuck test units.
+// A candidate that is never promoted does not pin test units forever: after 6 h without
+// turning healthy, a test unit offering newer source nominates it, so upgrader fixes reach stuck test units.
 $p=['paused'=>false,'canaries'=>['100.68.176.110','100.68.149.164'],'generation'=>1,'soak_seconds'=>3600,'min_healthy_units'=>2];$s=[];
 $old=str_repeat('c',40);$newer=str_repeat('d',40);
 upgradeRolloutEvaluate($p,$s,[],'100.68.176.110',$old,9,50000);
-$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+3599);verify($a['target_revision']===$old,'Candidate kept within its soak period');
-$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+3600);verify($a['target_revision']===$newer&&str_contains($a['detail'],'nominated'),'Unpromoted candidate replaced after one soak period');
-$a=upgradeRolloutEvaluate($p,$s,[],'100.68.51.247',$newer,9,50000+3601);verify(!$a['allowed'],'Fleet still waits for promotion');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+21599);verify($a['target_revision']===$old,'Candidate kept for 6 h');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+21600);verify($a['target_revision']===$newer&&str_contains($a['detail'],'nominated'),'Unpromoted candidate replaced after 6 h');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.51.247',$newer,9,50000+21601);verify(!$a['allowed'],'Fleet still waits for promotion');
 $a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$old,8,50000+9000);verify($a['target_revision']===$newer,'Older source never replaces a newer candidate');
 // A candidate that is healthy and soaking is not replaced before it can promote.
 $p=['paused'=>false,'canaries'=>['100.68.176.110'],'generation'=>1,'soak_seconds'=>3600,'min_healthy_units'=>1];$s=[];
