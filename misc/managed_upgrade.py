@@ -244,7 +244,7 @@ def healthy(name, u, policy):
                                   capture_output=True, text=True, timeout=20)
             dependencies = subprocess.run(['modprobe', '--dry-run', '--set-version', target, 'tarakernel'],
                                           capture_output=True, text=True, timeout=20)
-            installed = any(target in line and line.rstrip().endswith(': installed')
+            installed = any(target in line and line.rstrip().endswith((': installed', ': installed (Original modules exist)'))
                             for line in dkms.stdout.splitlines())
             return (module.returncode == 0 and module.stdout.split()[:1] == [target]
                     and dkms.returncode == 0 and installed and dependencies.returncode == 0)

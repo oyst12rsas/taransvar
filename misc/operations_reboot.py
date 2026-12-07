@@ -163,7 +163,7 @@ def inspect(run, root=Path('/')):
     if module['exit_code'] != 0 or module['output'].split()[:1] != [target]:
         evidence['blockers'].append('target_tarakernel_missing_or_mismatched')
     dkms = run(['dkms', 'status', '-m', 'tarakernel', '-k', target], 20)
-    if dkms['exit_code'] != 0 or not any(target in line and line.rstrip().endswith(': installed') for line in dkms['output'].splitlines()):
+    if dkms['exit_code'] != 0 or not any(target in line and line.rstrip().endswith((': installed', ': installed (Original modules exist)')) for line in dkms['output'].splitlines()):
         evidence['blockers'].append('target_dkms_installation_unverified')
     dependency = run(['modprobe', '--dry-run', '--set-version', target, 'tarakernel'], 20)
     if dependency['exit_code'] != 0:

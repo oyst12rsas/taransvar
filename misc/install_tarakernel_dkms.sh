@@ -101,7 +101,7 @@ for target in "$kernel" "$next_kernel"; do
         exit 1
     }
     status="$(dkms status -m tarakernel -v "$version" -k "$target")"
-    [[ "$status" == *": installed" ]] || {
+    [[ "$status" == *": installed" || "$status" == *": installed (Original modules exist)" ]] || {
         echo "DKMS installation for $target was not verified" >&2
         exit 1
     }
