@@ -78,27 +78,35 @@ def reserve_call(state, policy, now=None):
 
 
 def escalation_policy(policy):
-    """Paid-tier policy for issues the routine model declares beyond its paygrade.
+    """Optional locally configured model route after the default operator handoff.
 
-    The routine (self-hosted) model never calls a paid model itself; it returns
-    action=escalate and the worker makes one budgeted call here. Returns None
-    when no paid tier is configured."""
+    A further model is called only when local policy explicitly sets
+    escalation.route to ``configured_model`` and supplies its configuration.
+    """
     config = policy.get('escalation')
     if not isinstance(config, dict):
         return None
-    if config.get('model_provider') != 'openai':
-        raise ValueError('Escalation requires the direct OpenAI provider')
+    route = config.get('route', 'operator')
+    if route not in ('operator', 'configured_model'):
+        raise ValueError('Escalation route must be operator or configured_model')
+    if route == 'operator':
+        return None
+    if config.get('model_provider', policy.get('model_provider', 'flowise')) not in ('openai', 'flowise'):
+        raise ValueError('Escalation requires a supported locally configured model provider')
     merged = dict(policy, **config)
     merged.pop('escalation', None)
     merged['_tier'] = 'escalated'
     return merged
 
 
-def choose_issue(state, now, requested=False):
+def choose_issue(state, now, requested=False, requested_issue_key=None):
     """Rotate due work by last assessment; discovery order only breaks ties."""
+    if requested_issue_key is not None:
+        item = state.get('issues', {}).get(requested_issue_key)
+        return requested_issue_key if item and item.get('status') != 'solved' and ai_eligible(item) else None
     # Ignored and locally handled issues never reach the model.
     pending = [item for item in state.get('issues', {}).values()
-               if item.get('status') != 'solved' and ai_eligible(item)]
+               if item.get('status') not in ('solved', 'awaiting_operator') and ai_eligible(item)]
     due = [item for item in pending if isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
     candidates = due or (pending if requested else [])

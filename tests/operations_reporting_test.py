@@ -33,6 +33,11 @@ class ReportingTests(unittest.TestCase):
         self.assertIsNone(report['error_detail'])
         self.assertEqual(report['last_failure'], failure)
 
+    def test_status_report_exposes_assessment_request_receipts(self):
+        report=local_report({'accepted_request_id':'a'*32,'completed_request_id':'b'*32},100)
+        self.assertEqual(report['accepted_request_id'],'a'*32)
+        self.assertEqual(report['completed_request_id'],'b'*32)
+
     def test_state_save_always_publishes_compact_report(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'state.json'
@@ -43,11 +48,13 @@ class ReportingTests(unittest.TestCase):
             self.assertLess(path.with_name('report.json').stat().st_size, 16384)
 
     def test_bridge_preserves_shebang_and_existing_security_field(self):
-        source = '#!/usr/bin/perl\nsub reportStatus {\nmy %json;\n$json{"aiAgent"}=1;\n}\n'
+        source = '#!/usr/bin/perl\nsub reportStatus {\nmy %json;\n$json{"aiAgent"}=1;\n$szReply = $response->decoded_content;\n}\n'
         patched = patched_source(source)
         self.assertTrue(patched.startswith('#!/usr/bin/perl'))
         self.assertEqual(patched.count('$json{"aiAgent"}'), 1)
         self.assertEqual(patched.count('$json{"operationsAgent"}'), 1)
+        self.assertIn('tarasecAssessmentRequestReceipt($response, $i == 1);', patched)
+        self.assertIn('assessment-request.json', patched)
         self.assertEqual(patched_source(patched), patched)
         with tempfile.NamedTemporaryFile(mode='w') as target:
             target.write(patched)

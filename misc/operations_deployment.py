@@ -11,7 +11,9 @@ UNITS = ('tarasec-agent-approvals.service', 'tarasec-agent-approvals.timer',
          'tarasec-operations-agent.service', 'tarasec-operations-agent.timer',
          'tarasec-operations-activity.service', 'tarasec-gateway-ai.timer',
          'tarasec-manager-requests.timer', 'tarasec-node-coordinator.service',
-         'tarasec-minute-reporter.service')
+         'tarasec-minute-reporter.service', 'tarasec-managed-upgrade.service',
+         'tarasec-managed-upgrade.timer', 'tarasec-upgrade-monitor.service',
+         'tarasec-upgrade-monitor.timer')
 
 def file_metadata(path):
     try:
@@ -128,20 +130,69 @@ def deployment_inventory(run, root=Path('/'), now=None):
         'security_snapshot': '/var/lib/tarasec/agent-status.json',
         'security_enrollment': '/etc/tarasec/agent-node.token',
         'operations_worker': '/usr/local/lib/tarasec-operations/operations_agent.py',
+        'managed_upgrade_enrollment': '/etc/tarasec/managed-upgrade.json',
+        'automatic_upgrade_snapshot': '/var/lib/tarasec/upgrade/automatic-status.json',
     }.items()}
     # Token existence and non-empty regular-file status only: do not open it.
     files['security_enrollment']['nonempty_regular_file'] = (
         files['security_enrollment'].get('regular_file') is True and
         files['security_enrollment'].get('bytes', 0) > 0)
+    automatic_upgrade = {}
+    snapshot_path = local('/var/lib/tarasec/upgrade/automatic-status.json')
+    snapshot_meta = files['automatic_upgrade_snapshot']
+    if snapshot_meta.get('regular_file') and snapshot_meta.get('bytes', 0) <= 8192:
+        try:
+            value = json.loads(snapshot_path.read_text())
+            if isinstance(value, dict):
+                # Keep only bounded, non-secret scheduler evidence for assessment.
+                allowed = ('checked_at', 'enrolled', 'enrollment_age_seconds', 'timer_enabled', 'timer_active',
+                    'timer_last_trigger', 'timer_next_elapse', 'service_active',
+                    'service_result', 'service_start', 'service_exit',
+                    'last_run_age_seconds', 'scheduler_status', 'last_check_at', 'scheduler_check_age_seconds',
+                    'scheduler_reason', 'scheduler_retry_at')
+                automatic_upgrade = {key: value[key] for key in allowed if key in value}
+        except (OSError, ValueError):
+            automatic_upgrade = {}
     units = {}
     for name in UNITS:
         response = run(['/usr/bin/systemctl', 'show', name, '--no-pager',
-            '--property=LoadState,ActiveState,SubState,UnitFileState,Result,ExecMainStatus'], 5)
-        allowed = {'LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'Result', 'ExecMainStatus'}
+            '--property=LoadState,ActiveState,SubState,UnitFileState,Result,ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp'], 5)
+        allowed = {'LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'Result', 'ExecMainStatus',
+                   'ExecMainStartTimestamp', 'ExecMainExitTimestamp'}
         units[name] = {key: value for line in response.get('output', '').splitlines()
                       for key, _, value in [line.partition('=')] if key in allowed}
         units[name]['query_exit_code'] = response['exit_code']
     findings = []
+    if files['managed_upgrade_enrollment'].get('regular_file') is True:
+        monitor_timer = units['tarasec-upgrade-monitor.timer']
+        if monitor_timer.get('query_exit_code') != 0 or monitor_timer.get('LoadState') == 'not-found':
+            findings.append('automatic_upgrade_monitor_unavailable')
+        elif monitor_timer.get('ActiveState') != 'active' or monitor_timer.get('UnitFileState') != 'enabled':
+            findings.append('automatic_upgrade_monitor_not_active')
+        report_at = automatic_upgrade.get('checked_at')
+        if (not isinstance(report_at, (int, float)) or isinstance(report_at, bool) or
+                not 0 <= now - report_at <= 300):
+            findings.append('automatic_upgrade_monitor_report_stale')
+        timer = units['tarasec-managed-upgrade.timer']
+        if timer.get('query_exit_code') != 0 or timer.get('LoadState') == 'not-found':
+            findings.append('managed_upgrade_timer_unavailable')
+        elif timer.get('ActiveState') != 'active' or timer.get('UnitFileState') != 'enabled':
+            findings.append('managed_upgrade_timer_not_active')
+        age = automatic_upgrade.get('last_run_age_seconds')
+        scheduler_age = automatic_upgrade.get('scheduler_check_age_seconds')
+        enrollment_age = automatic_upgrade.get('enrollment_age_seconds')
+        fresh_wait = (automatic_upgrade.get('scheduler_status') == 'waiting' and
+            isinstance(scheduler_age, (int, float)) and not isinstance(scheduler_age, bool) and
+            0 <= scheduler_age <= 36 * 3600)
+        fresh_enrollment = (isinstance(enrollment_age, (int, float)) and not isinstance(enrollment_age, bool)
+            and 0 <= enrollment_age <= 36 * 3600)
+        service = units['tarasec-managed-upgrade.service']
+        service_running = service.get('ActiveState') in ('active', 'activating')
+        if not fresh_wait and not fresh_enrollment and not service_running and (
+                not isinstance(age, (int, float)) or isinstance(age, bool) or age < 0 or age > 36 * 3600):
+            findings.append('managed_upgrade_run_missing_or_stale')
+        if service.get('ActiveState') == 'failed' or service.get('Result') not in (None, '', 'success', 'unknown'):
+            findings.append('managed_upgrade_service_failed')
     if not reporters:
         findings.append('minute_reporter_not_found_in_cron' if cron_complete and system_cron_complete
                         else 'minute_reporter_inventory_unknown')
@@ -167,6 +218,7 @@ def deployment_inventory(run, root=Path('/'), now=None):
     return {'checked_at': int(now), 'root_cron_inspected': cron_complete,
             'system_cron_inspected': system_cron_complete,
             'reporters': inventory, 'components': files, 'units': units, 'findings': findings,
+            'automatic_upgrade': automatic_upgrade,
             'source_reference': {key: manifest.get(key) for key in ('revision', 'reference_kind')},
             'limitations': ['Reporter field detection is static; DB receipt is unverified.',
                 'Deployed source reference is not release approval or the current repository head.',

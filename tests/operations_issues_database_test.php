@@ -1,12 +1,13 @@
 <?php
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 require __DIR__.'/../html/script/operationsIssues.php';
+require __DIR__.'/../html/script/operationsAssessmentRequests.php';
 require __DIR__.'/../html/gatekeeper/func/manualIssues.php';
 require __DIR__.'/../html/gatekeeper/func/agentStatusView.php';
 require __DIR__.'/../html/gatekeeper/func/operationsStatusView.php';
 $conn=new mysqli('127.0.0.1','root',getenv('ISSUE_TEST_PASSWORD') ?: '', '', (int)(getenv('ISSUE_TEST_PORT') ?: 3307));
 $conn->query('CREATE DATABASE IF NOT EXISTS tarasec_issue_test'); $conn->select_db('tarasec_issue_test');
-$conn->query('DROP TABLE IF EXISTS issueReport'); $conn->query('DROP TABLE IF EXISTS issue'); $conn->query('DROP TABLE IF EXISTS setup');
+$conn->query('DROP TABLE IF EXISTS operationsAssessmentRequest'); $conn->query('DROP TABLE IF EXISTS issueReport'); $conn->query('DROP TABLE IF EXISTS issue'); $conn->query('DROP TABLE IF EXISTS setup');
 $conn->query('DROP TABLE IF EXISTS partnerRouter'); $conn->query('CREATE TABLE partnerRouter (routerId INT PRIMARY KEY, ip INT UNSIGNED, nettmask INT UNSIGNED)'); // Migration 103 alters this existing table.
 $conn->query('CREATE TABLE setup (dbVersion INT, globalDb1ip INT UNSIGNED, adminIP INT UNSIGNED, isGlobalDbServer BIT(1) NOT NULL DEFAULT b\'0\')'); $conn->query('INSERT INTO setup (dbVersion) VALUES (99)');
 $item=['key'=>'service:test.service','incarnation'=>str_repeat('a',32),'discovered_at'=>100,'last_seen_at'=>100,'checked_at'=>100,'description'=>'Failed <script>','status'=>'open','verification'=>'service','next_action_at'=>100,'history'=>[['event_id'=>1,'at'=>100,'kind'=>'discovered','detail'=>'Failed']]];
@@ -39,7 +40,20 @@ if (count(operationsStoredIssues($conn,'100.68.165.190',true)) !== 1) throw new 
 if (operationsStoredIssues($conn,'100.68.165.190',true,64) !== []) throw new Exception('Issue pagination offset ignored');
 
 $conn->query('ALTER TABLE setup ADD nickname VARCHAR(64), ADD networkStatus TEXT'); // adminIP is in the fixture: migration 105 needs it
-$conn->query('UPDATE setup SET adminIP=INET_ATON("100.68.165.190"),nickname="Standard"');
+$conn->query('UPDATE setup SET adminIP=INET_ATON("100.68.165.190"),nickname="Standard",dbVersion=106');
+$conn->query('CREATE TABLE operationsAssessmentRequest (requestId CHAR(32) PRIMARY KEY,nodeIp INT UNSIGNED NOT NULL,issueKey VARCHAR(255) NOT NULL,guidance VARCHAR(2000) NOT NULL,createdBy INT UNSIGNED NOT NULL,createdAt DOUBLE NOT NULL,acknowledgedAt DOUBLE NULL,KEY idx_operations_assessment_pending (nodeIp,acknowledgedAt,createdAt)) ENGINE=InnoDB');
+$operatorIssue='security_check:broad_vpn_input_acceptance';
+$stmt=$conn->prepare('INSERT INTO issue (nodeIp,issueKey,discoveredAt,lastSeenAt,checkedAt,description,status,verification,nextActionAt) VALUES (INET_ATON(?),?,100,100,100,"Broad VPN rule","awaiting_operator","security_check",NULL)');
+$nodeIp='100.68.67.5'; $stmt->bind_param('ss',$nodeIp,$operatorIssue); $stmt->execute(); $stmt->close();
+$assessmentSession=['operationsAssessmentCsrf'=>str_repeat('e',64),'userid'=>9];
+$post=['csrf'=>$assessmentSession['operationsAssessmentCsrf'],'node_ip'=>$nodeIp,'key'=>$operatorIssue,'guidance'=>'Assess this proposed firewall action'];
+queueOperationsAssessmentRequest($conn,true,$assessmentSession,$post);
+$request=$conn->query('SELECT * FROM operationsAssessmentRequest')->fetch_assoc();
+if (!$request || $request['issueKey'] !== $operatorIssue || pendingOperationsAssessmentRequest($conn,$nodeIp)['id'] !== $request['requestId']) throw new Exception('Operator AI follow-up was not queued for its node');
+try { queueOperationsAssessmentRequest($conn,true,$assessmentSession,$post); throw new Exception('Duplicate pending AI follow-up accepted'); }
+catch (RuntimeException $expected) {}
+acknowledgeOperationsAssessmentRequest($conn,$nodeIp,['accepted_request_id'=>$request['requestId']]);
+if (pendingOperationsAssessmentRequest($conn,$nodeIp) !== null) throw new Exception('Accepted AI follow-up stayed in the delivery queue');
 $session=['manualIssueCsrf'=>str_repeat('c',64),'userid'=>9];
 $post=['csrf'=>$session['manualIssueCsrf'],'description'=>'New SSH login succeeds while the gate is closed','nodeIp'=>'1.2.3.4'];
 foreach ([[false,$post],[true,array_merge($post,['csrf'=>'wrong'])],[true,array_merge($post,['description'=>'short'])]] as [$admin,$bad]) {

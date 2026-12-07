@@ -287,7 +287,8 @@ def evaluate(argv, rules, record):
 def new_ask(record, argv, rule, decision, issue_key, authority, now=None):
     """Write the pending ask to the root record first; the caller then mirrors it to the DB."""
     now = time.time() if now is None else now
-    approver = approver_for(authority, argv)
+    operator_review = decision.get('operator_review_required') is True
+    approver = 'operator' if operator_review else approver_for(authority, argv)
     ask_id = str(uuid.uuid4())
     template = rule['argv'] if rule else list(argv)
     params = rule.get('params', {}) if rule else {}
@@ -295,6 +296,7 @@ def new_ask(record, argv, rule, decision, issue_key, authority, now=None):
              'rule_key': rule['key'] if rule else rule_key(template, params),
              'rule_argv': template, 'rule_params': params, 'new_rule': rule is None,
              'approver': approver, 'choices': channel_choices(authority, approver),
+             'manual_review': operator_review,
              'issue_key': issue_key, 'reason': decision['reason'][:4000],
              'expected_result': decision['expected_result'][:4000],
              'recovery_plan': decision['recovery_plan'][:4000],

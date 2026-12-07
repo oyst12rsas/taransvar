@@ -460,8 +460,24 @@ cooldowns or call history to bypass owner spending limits.
 
 Request work by writing a root-owned mode-0600
 `/var/lib/tarasec-operations/assessment-request.json` with a fresh string `id`.
+To assess one specific open AI-managed issue, include its exact `issue_key`, for
+example `security_check:broad_vpn_input_acceptance`. The worker selects only that
+issue for the requested assessment, even if its normal retry time has not arrived.
+Unknown, solved, locally handled, or ignored issue keys are reported as unavailable.
 Request text cannot grant execution authority; existing local policy still governs
-all actions. This request only asks for assessment of the configured task.
+all actions.
+
+```json
+{"id":"0123456789abcdef0123456789abcdef","issue_key":"security_check:broad_vpn_input_acceptance","operator_guidance":"Assess this proposed firewall step and identify missing prerequisites."}
+```
+
+Gatekeeper issue details for a node with an `awaiting_operator` issue can submit
+an operator-selected candidate action for in-house AI assistance. The next
+minute status exchange delivers it to the node. The request is recorded as
+accepted when the worker receives it, so a lost model response does not create
+duplicate calls; the issue remains open for retry or another operator request.
+Any resulting mutating command is routed to Gatekeeper as a one-time operator
+decision, including commands that match an older automatic-run rule.
 
 Worker heartbeat and last completed AI assessment have distinct timestamps and
 statuses. A fresh heartbeat must not represent the cached model assessment as new.
@@ -825,21 +841,28 @@ previous task state are clipped step by step (4000 down to 200 characters, each
 marked `...[N chars clipped]`). Open issues are clipped last, and the focus
 issue is also restated near the end of the request, where small models look.
 
-## Routine and escalated tiers
+## Routine assessment and escalation
 
 The configured model (Flowise in front of a local Ollama model) is the routine
 tier. It is free per call and has no call budget. It handles monitoring and
-issues it can finish with the permitted actions. When an issue is beyond it
-(unclear root cause, security impact, repeated failed attempts) it returns
-`action=escalate` with a reason. Flowise never calls a paid model itself.
+issues it can finish with the permitted actions. It gets the first opportunity
+to assess and advance every issue. When it gives up, it returns `action=escalate`
+with a reason and proposed actions. By default, the worker sends that evidence
+to Gatekeeper as `awaiting_operator`; it does not silently switch providers or
+make an extra model call. The issue waits there instead of being retried on the
+normal assessment schedule. An operator can review the evidence and proposals,
+or send a candidate back through **Send to in-house AI** for assistance.
 
-The worker then gives the same evidence and that reason to the paid tier
-configured under `escalation` in `/etc/tarasec/operations-agent.json`
-(currently direct OpenAI). Only paid calls count against a budget, and that
-budget is the `model_schedule` inside `escalation`. The paid tier cannot
-escalate again. Without an `escalation` block the issue becomes
-`needs_escalation`; with the budget spent it becomes
-`escalation_budget_deferred`. Both are retried after an hour and shown to the
-operator. `model_schedule.max_calls_per_day: 0` at top level still disables
-all model calls.
+An installation may choose a different follow-up by setting
+`escalation.route` to `configured_model` in
+`/etc/tarasec/operations-agent.json` and supplying the desired locally
+configured provider and its settings under `escalation`. The follow-up provider
+is installation policy; the default configuration leaves it unset. Any command
+proposed by a model goes to Gatekeeper's **Waiting for a decision** list and is
+forced to a one-time operator decision. If the configured follow-up model is
+unavailable or cannot advance the issue, the evidence and proposals are handed
+to the operator. A top-level
+`model_schedule.max_calls_per_day: 0` still disables every model request, so
+the issue remains an explicit human action until the owner reenables requests
+or resolves it.
 

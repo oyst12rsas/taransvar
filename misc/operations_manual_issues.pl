@@ -20,7 +20,7 @@ sub sync_local_issues {
             my $manual = ($item->{key} // '') =~ /^manual:[a-f0-9]{32}$/;
             next unless $manual || ($item->{key} // '') =~ /^(service|resource|deployment|reboot):/;
             my $status = $item->{status} // '';
-            next unless $status =~ /^(open|pending|blocked|verification_pending|solved)$/;
+            next unless $status =~ /^(open|pending|blocked|verification_pending|awaiting_operator|solved)$/;
             my $row = $db->selectrow_hashref('SELECT issueId,status,checkedAt FROM issue WHERE nodeIp=? AND issueKey=? FOR UPDATE', undef, $ip, $item->{key});
             # Only the admin form creates manual reports and verifies their closure.
             next if $manual && !$row;

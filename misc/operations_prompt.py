@@ -17,6 +17,10 @@ def validate_decision(decision, allow_escalate=True):
         raise ValueError('Decision must contain a supported action')
     if not isinstance(decision.get('reason'), str) or not decision['reason'].strip():
         raise ValueError('Decision requires a nonempty reason')
+    if 'proposed_actions' in decision and (not isinstance(decision['proposed_actions'], list)
+            or len(decision['proposed_actions']) > 8
+            or any(not isinstance(value, str) or len(value) > 1000 for value in decision['proposed_actions'])):
+        raise ValueError('proposed_actions must be a bounded list of short strings')
     if decision['action'] in ('procedure', 'diagnostic', 'tool') and (
             not isinstance(decision.get(decision['action']), str) or not decision[decision['action']].strip()):
         raise ValueError('Procedure, diagnostic and tool actions require the exact name in the field of the same name')
@@ -96,7 +100,7 @@ def prompt_issues(issues, focus=None, now=None, solved_window=86400):
 # The model endpoint rejects large requests (HTTP 413). Seen on a gateway: requests of
 # 29-32 KB, with failures from about 30.5 KB. Keep a margin; owners can tune the limit.
 DEFAULT_MAX_PROMPT_BYTES = 26000
-CLIP_STEPS = (4000, 2000, 1000, 500, 200)
+CLIP_STEPS = (4000, 2000, 1000, 500, 200, 100, 50)
 
 
 def max_prompt_bytes(policy):
@@ -184,6 +188,8 @@ tool requires tool=exact available tool name. Choose a relevant available tool r
 than describing its work in a report. Tool argv is resolved locally; do not invent it.
 task_state: goal(string), verified(list of strings), pending(list of strings),
 blockers(list of strings), next_check(string). Do not use booleans for these lists.
+When action is escalate or you cannot safely make progress, include proposed_actions as up to eight
+short, concrete candidate next steps a human can review and send back for in-house AI assistance.
 diagnostic requires diagnostic=exact remaining catalog name.
 procedure requires procedure=exact eligible name.
 command requires argv(array, absolute executable), expected_result and recovery_plan.

@@ -5,6 +5,7 @@ mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
 include '../dbfunc.php';
 require_once __DIR__.'/operationsIssues.php';
+require_once __DIR__.'/operationsAssessmentRequests.php';
 require_once __DIR__.'/upgradeNotices.php';
 
 function statusPeerIp()
@@ -106,6 +107,8 @@ try {
     }
 
     $issueAck = storeOperationsIssues($conn, $sender, $incoming['operationsAgent'] ?? null);
+    acknowledgeOperationsAssessmentRequest($conn, $sender, $incoming['operationsAgent'] ?? null);
+    $assessmentRequest = pendingOperationsAssessmentRequest($conn, $sender);
 
     $current = json_decode((string)($routerRow['status'] ?? ''), true);
     if (!is_array($current)) {
@@ -174,6 +177,7 @@ try {
 
     $conn->commit();
     if ($issueAck) header('X-Tarasec-Issue-Ack: '.json_encode($issueAck));
+    if ($assessmentRequest) header('X-Tarasec-Assessment-Request: '.base64_encode(json_encode($assessmentRequest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)));
     if (isset($incoming['upgradeNotice'])) {
         header('X-Tarasec-Upgrade: '.base64_encode(json_encode($incoming['upgradeNotice'], JSON_UNESCAPED_SLASHES)));
     }

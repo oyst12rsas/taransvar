@@ -1137,6 +1137,16 @@ CREATE TABLE issueReport (
     UNIQUE KEY idx_issue_report_event (issueId, eventId),
     KEY idx_issue_report_history (issueId, reportedAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE operationsAssessmentRequest (
+    requestId CHAR(32) NOT NULL PRIMARY KEY,
+    nodeIp INT UNSIGNED NOT NULL,
+    issueKey VARCHAR(255) NOT NULL,
+    guidance VARCHAR(2000) NOT NULL,
+    createdBy INT UNSIGNED NOT NULL,
+    createdAt DOUBLE NOT NULL,
+    acknowledgedAt DOUBLE NULL,
+    KEY idx_operations_assessment_pending (nodeIp, acknowledgedAt, createdAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE operationsCommand (
     ruleKey CHAR(64) NOT NULL PRIMARY KEY,
     argvTemplate TEXT NOT NULL,

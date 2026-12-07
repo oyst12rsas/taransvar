@@ -60,15 +60,20 @@ class ScheduleTests(unittest.TestCase):
     def test_escalation_policy_is_paid_tier_with_own_budget(self):
         self.assertIsNone(escalation_policy({'model_provider': 'flowise'}))
         base = {'model_provider': 'flowise', 'model_url': 'https://x', 'model_schedule': {'max_calls_per_day': 32},
-                'escalation': {'model_provider': 'openai', 'openai_model': 'm', 'openai_key_file': '/k',
+                'escalation': {'route': 'configured_model', 'model_provider': 'openai', 'openai_model': 'm', 'openai_key_file': '/k',
                                'model_schedule': {'max_calls_per_day': 4}}}
         paid = escalation_policy(base)
         self.assertEqual(paid['model_provider'], 'openai')
         self.assertEqual(paid['model_schedule'], {'max_calls_per_day': 4})
         self.assertEqual(paid['_tier'], 'escalated')
         self.assertNotIn('escalation', paid)
+        # Legacy model credentials alone do not divert the default operator handoff.
+        self.assertIsNone(escalation_policy({'escalation': {
+            'model_provider': 'openai', 'openai_model': 'm', 'openai_key_file': '/k'}}))
+        self.assertEqual(escalation_policy({'model_provider': 'flowise', 'model_url': 'https://x',
+            'escalation': {'route': 'configured_model'}})['model_provider'], 'flowise')
         with self.assertRaises(ValueError):
-            escalation_policy({'escalation': {'model_provider': 'flowise'}})
+            escalation_policy({'escalation': {'route': 'bad'}})
 
     def test_zero_budget_disables_model(self):
         self.assertFalse(reserve_call({}, {'model_schedule': {'max_calls_per_day': 0}}, 10000))
@@ -133,6 +138,23 @@ class FairIssueQueueTests(unittest.TestCase):
         state['issues']['reboot:required']['status']='solved'
         self.assertIsNone(choose_issue(state,100))
         self.assertEqual(choose_issue(state,100,requested=True),'manual:ssh')
+
+    def test_owner_request_can_target_one_open_issue_before_its_retry_time(self):
+        from operations_schedule import choose_issue
+        state=self.state()
+        self.assertEqual(choose_issue(state,100,requested=True,requested_issue_key='manual:ssh'),'manual:ssh')
+        state['issues']['manual:ssh']['status']='solved'
+        self.assertIsNone(choose_issue(state,100,requested=True,requested_issue_key='manual:ssh'))
+        state['issues']['reboot:required']['action']='ignore'
+        self.assertIsNone(choose_issue(state,100,requested=True,requested_issue_key='reboot:required'))
+
+    def test_operator_handoff_waits_for_a_targeted_request(self):
+        from operations_schedule import choose_issue
+        state=self.state()
+        item=state['issues']['manual:ssh']
+        item.update(status='awaiting_operator',next_action_at=1)
+        self.assertIsNone(choose_issue(state,100))
+        self.assertEqual(choose_issue(state,100,requested=True,requested_issue_key='manual:ssh'),'manual:ssh')
 
     def test_selection_does_not_consume_turn_before_budget_granted(self):
         from operations_schedule import choose_issue, activate_issue

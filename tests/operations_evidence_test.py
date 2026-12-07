@@ -108,6 +108,8 @@ class EscalationTests(unittest.TestCase):
 
     def test_identical_escalations_of_two_issues_both_record_progress(self):
         state = {'status': 'needs_escalation', 'decision_feedback': 'No progress after collecting firewall_input',
+                 'human_escalation': {'reason': 'No progress after collecting firewall_input',
+                                      'proposed_actions': [], 'status': 'awaiting_operator'},
                  'last_model_attempt_at': 50, 'issues': {}}
         for key in (VPN, VPN6):
             state['issues'][key] = {'key': key, 'status': 'pending', 'history': []}
@@ -116,7 +118,7 @@ class EscalationTests(unittest.TestCase):
             progress(state, now=100)
         for key in (VPN, VPN6):
             item = state['issues'][key]
-            self.assertEqual(item['status'], 'blocked', key)
+            self.assertEqual(item['status'], 'awaiting_operator', key)
             self.assertEqual(item['blocker'], 'No progress after collecting firewall_input', key)
 
     def test_a_solved_issue_starts_over(self):

@@ -84,6 +84,12 @@ class PromptTest(unittest.TestCase):
         with self.assertRaises(ValueError):validate_decision(value)
     def test_correct_schema_is_accepted(self):
         validate_decision(self.decision())
+    def test_escalation_proposals_are_bounded_and_typed(self):
+        value=dict(action='escalate',reason='Needs help',task_state=dict(goal='g',verified=[],pending=[],blockers=[],next_check='n'),
+                   proposed_actions=['Inspect exact INPUT rules'])
+        self.assertEqual(validate_decision(value)['proposed_actions'], ['Inspect exact INPUT rules'])
+        value['proposed_actions']=['x']*9
+        with self.assertRaises(ValueError): validate_decision(value)
     def test_command_requires_recovery(self):
         value=self.decision();value.pop('recovery_plan')
         with self.assertRaises(ValueError):validate_decision(value)

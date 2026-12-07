@@ -58,14 +58,45 @@ sub tarasecIssueReceipt {
 }
 '''
 
+REQUEST_HELPER = r'''
+# TARASEC_ASSESSMENT_REQUEST_V1
+sub tarasecAssessmentRequestReceipt {
+    my ($response, $primary) = @_;
+    return unless $primary && $response->is_success;
+    my $raw = $response->header("X-Tarasec-Assessment-Request") // "";
+    return unless length($raw) && length($raw) <= 8192 && $raw =~ /^[A-Za-z0-9+\/=]+$/;
+    require MIME::Base64;
+    my $decoded = MIME::Base64::decode_base64($raw);
+    return if length($decoded) > 4096;
+    my $value = eval { JSON::decode_json($decoded) };
+    return unless ref($value) eq "HASH" && ($value->{id} // "") =~ /^[a-f0-9]{32}$/
+        && ($value->{issue_key} // "") =~ /^(service|resource|deployment|reboot|security_check|upgrade_task|manual):[a-zA-Z0-9_.:-]{1,255}$/
+        && defined($value->{operator_guidance}) && length($value->{operator_guidance}) <= 2000;
+    my $path = "/var/lib/tarasec-operations/assessment-request.json";
+    my $tmp = "$path.$$";
+    return if -e $tmp || -l $tmp;
+    require Fcntl;
+    if (sysopen(my $fh, $tmp, Fcntl::O_WRONLY()|Fcntl::O_CREAT()|Fcntl::O_EXCL(), 0600)) {
+        print $fh JSON::encode_json($value);
+        close($fh) or do { unlink($tmp); return; };
+        rename($tmp, $path) or unlink($tmp);
+    }
+}
+'''
+
 def issue_receipt_bridge(source):
     if '# TARASEC_ISSUE_ACK_V1' in source:
-        return source
+        if '# TARASEC_ASSESSMENT_REQUEST_V1' in source:
+            return source
+        anchor = '$szReply = $response->decoded_content;'
+        if anchor in source and 'tarasecAssessmentRequestReceipt($response, $i == 1);' not in source:
+            source = source.replace(anchor, anchor + '\n\t\t\t\ttarasecAssessmentRequestReceipt($response, $i == 1);', 1)
+        return source + REQUEST_HELPER
     anchor = '$szReply = $response->decoded_content;'
     if anchor not in source:
         return source  # A custom reporter needs its own receipt adapter.
-    source = source.replace(anchor, anchor + '\n\t\t\t\ttarasecIssueReceipt($response, $i == 1);', 1)
-    return source + ACK_HELPER
+    source = source.replace(anchor, anchor + '\n\t\t\t\ttarasecIssueReceipt($response, $i == 1);\n\t\t\t\ttarasecAssessmentRequestReceipt($response, $i == 1);', 1)
+    return source + ACK_HELPER + REQUEST_HELPER
 
 
 def patched_source(source):

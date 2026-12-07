@@ -189,6 +189,8 @@ function operationsMaintenanceDetails($agent, bool $expanded = false): string
                 isset($detail['action']) ? 'Action: '.$detail['action'] : '',
                 isset($detail['exit_code']) ? 'Exit code: '.$detail['exit_code'] : '',
                 !empty($detail['blocker']) ? 'Blocker: '.$detail['blocker'] : '',
+                !empty($detail['operator_action_required']) ? 'Human intervention required' : '',
+                !empty($detail['proposed_actions']) ? 'Proposed actions: '.implode(' | ', array_slice(array_filter($detail['proposed_actions'], 'is_string'), 0, 8)) : '',
                 !empty($detail['next_check']) ? 'Next check: '.$detail['next_check'] : ''
             ]));
             $stamp = is_numeric($event['at'] ?? null) ? gmdate('Y-m-d H:i:s',(int)$event['at']).' UTC — ' : '';

@@ -29,6 +29,9 @@ def escalation(item, guidance, paid_available):
     stalls = item.get('no_progress_after_evidence', 0)
     if stalls < guidance.get('escalate_after', 3):
         return None
+    # The caller supplies paid_available only when the installation explicitly
+    # selected the paid_model escalation route. Otherwise exhaustion goes to a
+    # human with the evidence already collected.
     if paid_available and not item.get('paid_tier_tried'):
         return 'paid_tier'
     return 'operator'

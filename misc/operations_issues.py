@@ -11,6 +11,10 @@ HISTORY_LIMIT = 200
 AI_ACTION = 'send_inhouse_ai'
 
 
+def proposed_actions(value):
+    return [text[:500] for text in value if isinstance(text, str)][:8] if isinstance(value, list) else []
+
+
 def ai_eligible(item):
     """Issues the issue catalog leaves to the AI; issues from before the catalog count too."""
     return item.get('action', AI_ACTION) == AI_ACTION
@@ -89,9 +93,18 @@ def progress(state, now=None):
         return
     decision = state.get('issue_decision', {})
     result = state.get('last_action_result', {})
-    detail = {'assessment_at': state.get('last_model_attempt_at'), 'worker_status': status, 'blocker': state.get('error_detail') or state.get('decision_feedback'),
+    handoff = state.get('human_escalation') if isinstance(state.get('human_escalation'), dict) else {}
+    operator_status = status in ('needs_escalation', 'escalation_budget_deferred', 'model_budget_deferred',
+                                 'command_blocked_by_owner', 'command_approval_unavailable')
+    escalation_status = operator_status
+    blocker = state.get('error_detail') or (handoff.get('reason') if escalation_status else state.get('decision_feedback'))
+    detail = {'assessment_at': state.get('last_model_attempt_at'), 'worker_status': status, 'blocker': blocker,
               'action': decision.get('action'), 'exit_code': result.get('exit_code'),
               'next_check': 'Continue repair or verify with fresh ' + ', '.join(sorted({i.get('verification', '') for i in state.get('issues', {}).values() if i['status'] != 'solved'}))}
+    if escalation_status:
+        detail['operator_action_required'] = True
+        detail['proposed_actions'] = proposed_actions(handoff.get('proposed_actions'))
+        detail['next_check'] = 'Review proposed actions in Gatekeeper and send a selected action for in-house AI assistance or make a one-time decision in Command approvals.'
     # The selected issue is part of the fingerprint: two issues can end with the
     # same outcome text (an escalation makes no model call and keeps the time).
     digest = hashlib.sha256(json.dumps(dict(detail, issue=state.get('active_issue_key')),
@@ -106,14 +119,19 @@ def progress(state, now=None):
             event(item, 'progress', now, dict(worker_status=status, action='other_issue'))
             continue
         item['status'] = ('verification_pending' if selected and status in ('command_executed', 'procedure_ok', 'resource_ok') and result.get('read_only') is not True
+                          else 'awaiting_operator' if selected and operator_status
                           else 'blocked' if status in ('blocked', 'model_stalled', 'model_budget_deferred', 'command_failed', 'procedure_failed',
-                                             'needs_escalation', 'escalation_budget_deferred',
                                              'command_blocked_by_owner', 'command_approval_unavailable')
                           else 'pending')
         item['checked_at'] = now
-        item['blocker'] = detail['blocker'] or (status if item['status'] == 'blocked' else None)
-        item['next_action_at'] = now + (3600 if status in ('model_budget_deferred', 'needs_escalation',
-                                                           'escalation_budget_deferred') else 900)
+        item['blocker'] = detail['blocker'] or (status if item['status'] in ('blocked', 'awaiting_operator') else None)
+        item['next_action_at'] = now + (3600 if operator_status else 900)
+        if item['status'] == 'awaiting_operator':
+            item['operator_action_required'] = True
+            item['proposed_actions'] = detail['proposed_actions']
+        elif selected:
+            item.pop('operator_action_required', None)
+            item.pop('proposed_actions', None)
         # Commands stay local: model argv may contain sensitive data.
         if selected and decision.get('argv'):
             item['commands'] = decision['argv']
@@ -150,6 +168,8 @@ def report(state, acknowledgements=None):
             'security_check': 'Wait for the next server manager assessment and confirm it no longer reports the finding.',
             'upgrade_task': 'Wait for the next daily upgrade run and confirm it no longer withholds the task.',
             'issue_catalog': 'Fix the local issue catalog and confirm the next agent run loads it.'}.get(item.get('verification'), 'Repeat the original check.')
+        if item.get('status') == 'awaiting_operator':
+            public['verification_needed'] = 'A server administrator must review the firewall evidence and proposed actions in Gatekeeper. Use a targeted in-house AI assessment to refine a candidate, or review the concrete one-time command in Gatekeeper → Command approvals.'
         if item.get('verification') == 'manual':
             public['verification_needed'] = 'A server administrator must repeat the reported check and record the observed result in Gatekeeper → Report an issue.'
         if item.get('verification') == 'reboot':

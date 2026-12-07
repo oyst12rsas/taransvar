@@ -20,6 +20,8 @@ def local_report(state, now=None):
         'assessment_checked_at': int(state.get('last_assessment_checked_at', state.get('checked_at', 0))),
         'worker_heartbeat_at': int(state.get('worker_heartbeat_at', 0)),
         'last_assessment_status': state.get('last_assessment_status'),
+        'accepted_request_id': state.get('accepted_request_id'),
+        'completed_request_id': state.get('completed_request_id'),
         'resource_pressure': state.get('resource_pressure'),
         'last_log_rotation': state.get('last_log_rotation'),
         'model_trigger': state.get('model_trigger'),

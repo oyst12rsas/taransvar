@@ -191,6 +191,69 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Check that root's crontab and /etc/cron.d can be read. This finding never closes other findings.
 - Solved when: The next deployment inventory inspects cron completely.
 
+### `deployment:managed_upgrade_run_missing_or_stale`
+
+**Managed daily upgrade has no recent run record**
+
+- Action: `send_inhouse_ai`
+- Raised by: automatic_upgrade_status.py and operations_deployment.py: deployment_status
+- How to fix: Inspect automatic_upgrade evidence, especially timer_next_elapse, timer_last_trigger, scheduler_status, scheduler_reason, service_start and service_exit. Check systemctl list-timers --all tarasec-managed-upgrade.timer and journalctl -u tarasec-managed-upgrade.service --since '48 hours ago'. If a run is due and the timer/service is healthy, request a one-time operator-approved `systemctl start tarasec-managed-upgrade.service`; the managed controller still enforces rollout approval, demo mode, quiet-time and activity checks. Do not claim the timer is fixed until a fresh completed run is reported.
+- Solved when: A fresh automatic upgrade snapshot reports a completed run within 36 hours, or gives a current waiting reason and retry time.
+
+### `deployment:automatic_upgrade_monitor_unavailable`
+
+**Automatic upgrade health monitor is not installed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: systemd unit inventory
+- How to fix: From the reviewed TaraSec checkout, run `sudo bash misc/install_upgrade_monitor.sh`. This installs only the read-only monitor timer and report adapter; it does not enroll or start daily upgrades. Keep the installer's backup and verify the next snapshot before closing the issue.
+- Solved when: The monitor timer is loaded and a fresh automatic-status snapshot is being written.
+
+### `deployment:automatic_upgrade_monitor_not_active`
+
+**Automatic upgrade health monitor is not active**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: systemd unit inventory
+- How to fix: Inspect systemctl status tarasec-upgrade-monitor.timer and its service journal. If the timer unit is present but stopped, restore it through the reviewed `sudo bash misc/install_upgrade_monitor.sh` installer so the reporter adapter and collector timer stay version-matched.
+- Solved when: The monitor timer is enabled and active and the snapshot timestamp refreshes.
+
+### `deployment:automatic_upgrade_monitor_report_stale`
+
+**Automatic upgrade health report is missing or stale**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: automatic-status snapshot freshness
+- How to fix: Inspect the tarasec-upgrade-monitor.timer and tarasec-upgrade-monitor.service status and journal. If the collector or reporter adapter is missing or mismatched, reinstall the pair from the reviewed checkout with `sudo bash misc/install_upgrade_monitor.sh`; preserve its backup and verify a fresh snapshot.
+- Solved when: automatic-status.json has a current checked_at value and reports the timer, service and scheduler evidence.
+
+### `deployment:managed_upgrade_timer_unavailable`
+
+**Managed daily upgrade timer is unavailable**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: systemd unit inventory
+- How to fix: Check whether daily maintenance enrollment exists and inspect systemctl status tarasec-managed-upgrade.timer. If enrollment is present but the unit is missing, restore it with the reviewed `sudo tarasec upgrade --enable-daily` flow; do not fabricate or edit the systemd unit by hand.
+- Solved when: The enabled managed upgrade timer is active and a fresh monitor snapshot confirms it.
+
+### `deployment:managed_upgrade_timer_not_active`
+
+**Managed daily upgrade timer is not enabled and active**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: systemd unit inventory
+- How to fix: Inspect systemctl status tarasec-managed-upgrade.timer and the unit journal. If daily maintenance remains enrolled and there is no owner policy to keep it disabled, restore the timer with the reviewed `sudo tarasec upgrade --enable-daily` flow. Verify its next trigger and do not report success from enablement alone.
+- Solved when: The timer is enabled and active, and its next trigger is visible in systemd.
+
+### `deployment:managed_upgrade_service_failed`
+
+**Managed daily upgrade service failed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: systemd unit inventory
+- How to fix: Read the bounded service status and journalctl -u tarasec-managed-upgrade.service --since '48 hours ago'. Correct the reported prerequisite or runtime error before retrying. The service checks rollout policy and activity before any deployment, so prefer the governed one-time service start over running installer components manually.
+- Solved when: A subsequent managed upgrade service run completes and the monitor reports its result.
+
 ### `deployment:security_enrollment_missing_or_unverified`
 
 **Node security enrollment missing**

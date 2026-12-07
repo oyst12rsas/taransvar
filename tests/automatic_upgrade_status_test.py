@@ -22,14 +22,20 @@ class CollectorTest(unittest.TestCase):
             policy.write_text('{"secret":"must-not-leak"}')
             state = root/'var/lib/tarasec/upgrade/state.json'
             state.parent.mkdir(parents=True)
-            state.write_text(json.dumps({'managed_upgrade': {'scheduler': {'status':'blocked','checked_at':90,'reason':'private'}}}))
-            values = {'UnitFileState':'enabled','ActiveState':'active','Result':'success','ExecMainExitTimestampMonotonic':'0'}
+            state.write_text(json.dumps({'managed_upgrade': {'scheduler': {
+                'status':'waiting','checked_at':90,'reason':'Waiting for quiet activity', 'retry_at':120}}}))
+            values = {'UnitFileState':'enabled','ActiveState':'active','Result':'success',
+                'ExecMainExitTimestampMonotonic':'0','LastTriggerUSec':'Mon 2026-12-07 03:00:00 CET',
+                'NextElapseUSecRealtime':'Tue 2026-12-08 03:00:00 CET',
+                'ExecMainStartTimestamp':'','ExecMainExitTimestamp':''}
             result = module.collect(root, lambda unit, prop: values[prop], now=100)
             self.assertTrue(result['enrolled'])
-            self.assertEqual(result['scheduler_status'], 'blocked')
+            self.assertEqual(result['scheduler_status'], 'waiting')
             self.assertEqual(result['timer_enabled'], 'enabled')
+            self.assertEqual(result['scheduler_reason'], 'Waiting for quiet activity')
+            self.assertEqual(result['scheduler_check_age_seconds'], 10)
+            self.assertIn('timer_next_elapse', result)
             self.assertNotIn('last_run_age_seconds', result)
-            self.assertNotIn('private', json.dumps(result))
             self.assertNotIn('must-not-leak', json.dumps(result))
 
 if __name__ == '__main__':
