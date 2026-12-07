@@ -42,7 +42,9 @@ sudo ./tarasec upgrade --standalone
 ```
 
 This applies the local database, runtime, Taralink and Gatekeeper steps as
-applicable. The existing owner confirmation and backup procedures apply.
+applicable. The local sudo invocation authorizes the run. It runs without a
+terminal or confirmation prompts and takes required backups automatically.
+A failed backup stops the migration.
 Standalone upgrades use no central activity credential, Google approval or
 fleet rollout decision. They leave automatic fleet enrollment and optional
 integrations to their respective setup commands. Use `--no-pull` with a
