@@ -74,6 +74,14 @@ class AuthorityTest(unittest.TestCase):
         self.assertEqual(oc.approver_for(authority, ['/usr/bin/systemctl', 'restart', 'x']), 'ai')
         self.assertEqual(oc.approver_for(authority, ['/usr/bin/true']), 'soc')
 
+    def test_human_review_fallback_forces_operator_even_when_default_is_ai(self):
+        authority = self.authority(default_approver='ai')
+        entry = oc.new_ask({'pending': {}, 'always_run': {}}, ['/usr/bin/true'], None,
+            dict(reason='Fallback proposal', expected_result='Rule installed', recovery_plan='Restore old rule',
+                 operator_review_required=True), 'security_check:broad_vpn_input_acceptance', authority, now=1)
+        self.assertEqual(entry['approver'], 'operator')
+        self.assertTrue(entry['manual_review'])
+
     def test_unverified_channel_may_never_offer_always_run(self):
         raw = {'channels': {'gatekeeper': {'trust': 'unverified', 'choices': ['always_run']}}}
         original = oc._trusted_file

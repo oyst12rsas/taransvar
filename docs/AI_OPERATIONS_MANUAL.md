@@ -468,8 +468,16 @@ Request text cannot grant execution authority; existing local policy still gover
 all actions.
 
 ```json
-{"id":"replace-with-a-fresh-request-id","issue_key":"security_check:broad_vpn_input_acceptance"}
+{"id":"0123456789abcdef0123456789abcdef","issue_key":"security_check:broad_vpn_input_acceptance","operator_guidance":"Assess this proposed firewall step and identify missing prerequisites."}
 ```
+
+Gatekeeper issue details for a node with an `awaiting_operator` issue can submit
+an operator-selected candidate action for in-house AI assistance. The next
+minute status exchange delivers it to the node. The request is recorded as
+accepted when the worker receives it, so a lost model response does not create
+duplicate calls; the issue remains open for retry or another operator request.
+Any resulting mutating command is routed to Gatekeeper as a one-time operator
+decision, including commands that match an older automatic-run rule.
 
 Worker heartbeat and last completed AI assessment have distinct timestamps and
 statuses. A fresh heartbeat must not represent the cached model assessment as new.
@@ -845,9 +853,15 @@ The worker then gives the same evidence and that reason to the paid tier
 configured under `escalation` in `/etc/tarasec/operations-agent.json`
 (currently direct OpenAI). Only paid calls count against a budget, and that
 budget is the `model_schedule` inside `escalation`. The paid tier cannot
-escalate again. Without an `escalation` block the issue becomes
-`needs_escalation`; with the budget spent it becomes
-`escalation_budget_deferred`. Both are retried after an hour and shown to the
-operator. `model_schedule.max_calls_per_day: 0` at top level still disables
-all model calls.
+escalate again. If no paid tier is configured or its budget is spent, the
+worker sends the routine in-house model one bounded follow-up with the collected
+evidence and candidate actions. Any command it proposes goes to Gatekeeper's
+**Waiting for a decision** list and is forced to a one-time operator decision.
+If in-house assistance is unavailable or still cannot produce a reviewable
+action, the issue is stored as `awaiting_operator` with proposed actions and a
+clear next step in Gatekeeper. The agent retries after an hour; an operator can
+send one candidate back through **Send to in-house AI**. A top-level
+`model_schedule.max_calls_per_day: 0` still disables every model request, so
+the issue remains an explicit human action until the owner reenables requests
+or resolves it.
 

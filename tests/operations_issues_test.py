@@ -92,3 +92,24 @@ class IssueTests(unittest.TestCase):
         state.update(status='command_executed', last_action_result={'read_only':True,'exit_code':0})
         progress(state, 2)
         self.assertEqual(state['issues']['service:a']['status'], 'pending')
+
+    def test_exhausted_escalation_creates_operator_handoff_with_proposed_actions(self):
+        state = {}
+        observe(state, 'security_check', {'broad_vpn_input_acceptance':'Broad VPN INPUT acceptance'}, 1)
+        state.update(status='escalation_budget_deferred', active_issue_key='security_check:broad_vpn_input_acceptance',
+            summary='Paid assessment budget exhausted', human_escalation={
+                'reason':'Routine model requested paid review',
+                'proposed_actions':['Inspect the VPN interface listeners', 'Propose one explicit allow rule'],
+                'status':'awaiting_operator'})
+        progress(state, 2)
+        item = report(state, {})[0]
+        self.assertEqual(item['status'], 'awaiting_operator')
+        self.assertTrue(item['operator_action_required'])
+        self.assertIn('Human intervention required', item['status_explanation'])
+        self.assertIn('proposed actions', item['verification_needed'])
+        self.assertEqual(item['proposed_actions'], state['human_escalation']['proposed_actions'])
+        self.assertEqual(item['history'][-1]['detail']['proposed_actions'], state['human_escalation']['proposed_actions'])
+
+    def test_operator_handoff_proposals_are_bounded(self):
+        from operations_issues import proposed_actions
+        self.assertEqual(proposed_actions(['x' * 600, 4] + ['next'] * 10), ['x' * 500] + ['next'] * 7)

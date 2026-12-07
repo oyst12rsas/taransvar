@@ -3,6 +3,7 @@ require_once __DIR__.'/../../script/upgradeNotices.php';
 require_once __DIR__.'/agentStatusView.php';
 require_once __DIR__.'/operationsStatusView.php';
 require_once __DIR__.'/diskStatusView.php';
+require_once __DIR__.'/../../script/operationsAssessmentRequests.php';
 //unitsMore.php
 
 
@@ -173,6 +174,16 @@ function unitsMore()
 
 	if ($row)
 	{
+        $_SESSION['operationsAssessmentCsrf'] ??= bin2hex(random_bytes(32));
+        if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'ask_ai') {
+            try {
+                $_POST['node_ip'] = (string)$row['ip'];
+                $message = queueOperationsAssessmentRequest($conn, isAdmin(), $_SESSION, $_POST);
+                print '<p>'.htmlspecialchars($message, ENT_QUOTES, 'UTF-8').'</p>';
+            } catch (Throwable $error) {
+                print '<p>'.htmlspecialchars($error->getMessage(), ENT_QUOTES, 'UTF-8').'</p>';
+            }
+        }
         $serverName = trim((string)($row['name'] ?? ''));
         if ($serverName === '') $serverName = 'Unnamed server';
         print '<h1>'.htmlspecialchars($serverName, ENT_QUOTES, 'UTF-8').'</h1>';
@@ -219,6 +230,31 @@ function unitsMore()
             $issueAgent = $status['operationsAgent'];
             if (!$showAllIssues) $issueAgent['issues'] = array_values(array_filter($issueAgent['issues'] ?? [], fn($item)=>($item['status'] ?? '') !== 'solved'));
             print operationsMaintenanceDetails($issueAgent);
+            foreach (($issueAgent['issues'] ?? []) as $item) {
+                if (!is_array($item) || ($item['status'] ?? '') !== 'awaiting_operator') continue;
+                $proposals = array_values(array_filter($item['proposed_actions'] ?? [], 'is_string'));
+                if (!$proposals) foreach (array_reverse($item['history'] ?? []) as $event) {
+                    $detail = $event['detail'] ?? null;
+                    if (is_array($detail) && is_array($detail['proposed_actions'] ?? null)) {
+                        $proposals = array_values(array_filter($detail['proposed_actions'], 'is_string'));
+                        if ($proposals) break;
+                    }
+                }
+                $formUrl = 'index.php?'.http_build_query($issueParams);
+                print '<h3>Ask the in-house AI to help with '.htmlspecialchars($item['description'] ?? 'this issue', ENT_QUOTES, 'UTF-8').'</h3>';
+                print '<p>Choose or edit a proposed action. The node will assess it with its in-house model; any command still requires a one-time operator decision.</p>';
+                if ($proposals) {
+                    print '<ul>';
+                    foreach (array_slice($proposals, 0, 8) as $proposal)
+                        print '<li>'.htmlspecialchars($proposal, ENT_QUOTES, 'UTF-8').'</li>';
+                    print '</ul>';
+                }
+                print '<form method="post" action="'.htmlspecialchars($formUrl, ENT_QUOTES, 'UTF-8').'">'
+                    .'<input type="hidden" name="csrf" value="'.htmlspecialchars($_SESSION['operationsAssessmentCsrf'], ENT_QUOTES, 'UTF-8').'">'
+                    .'<input type="hidden" name="action" value="ask_ai"><input type="hidden" name="key" value="'.htmlspecialchars($item['key'], ENT_QUOTES, 'UTF-8').'">'
+                    .'<label>Copy one action above or enter your question for the AI<br><textarea name="guidance" rows="5" cols="70" maxlength="900" required></textarea></label><br>'
+                    .'<button type="submit">Send to in-house AI</button></form>';
+            }
             $issueParams['issues'] = $showAllIssues ? 'all' : 'open';
             if ($issuePage > 0) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage-1]),ENT_QUOTES,'UTF-8').'">Previous issues</a></p>';
             if ($hasMoreIssues) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage+1]),ENT_QUOTES,'UTF-8').'">Next issues</a></p>';

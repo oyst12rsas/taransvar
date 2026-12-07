@@ -762,8 +762,22 @@ ALTER TABLE setup ADD COLUMN publicIP int(10) unsigned DEFAULT NULL AFTER adminI
 UPDATE setup SET publicIP = adminIP WHERE publicIP IS NULL AND adminIP IS NOT NULL;
 UPDATE setup SET dbVersion = 105;
 
+#version 106 (261207)
+# Deliver operator-selected issue guidance back to an authenticated node reporter.
+CREATE TABLE IF NOT EXISTS operationsAssessmentRequest (
+    requestId CHAR(32) NOT NULL PRIMARY KEY,
+    nodeIp INT UNSIGNED NOT NULL,
+    issueKey VARCHAR(255) NOT NULL,
+    guidance VARCHAR(2000) NOT NULL,
+    createdBy INT UNSIGNED NOT NULL,
+    createdAt DOUBLE NOT NULL,
+    acknowledgedAt DOUBLE NULL,
+    KEY idx_operations_assessment_pending (nodeIp, acknowledgedAt, createdAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 106;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 106;
+#update setup set dbVersion = 107;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

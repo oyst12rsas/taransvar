@@ -9,7 +9,7 @@ function storeOperationsIssues($conn, string $sender, $agent): array
     if ((int)($schema['dbVersion'] ?? 0) < 100) return [];
     foreach (array_slice($agent['issues'], 0, 64) as $item) {
         if (!is_array($item) || !is_string($item['key'] ?? null) || strlen($item['key']) > 255 || !preg_match('/^[a-f0-9]{32}$/', (string)($item['incarnation'] ?? ''))
-            || !in_array($item['status'] ?? '', ['open','pending','blocked','verification_pending','solved'], true)) continue;
+            || !in_array($item['status'] ?? '', ['open','pending','blocked','verification_pending','awaiting_operator','solved'], true)) continue;
         foreach (['discovered_at','last_seen_at','checked_at'] as $field)
             if (!is_numeric($item[$field] ?? null)) continue 2;
         $key = $item['key']; $discovered = (float)$item['discovered_at'];

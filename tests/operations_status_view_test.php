@@ -68,6 +68,13 @@ $maintenance = operationsMaintenanceDetails(['status'=>'monitoring','last_assess
 if (strpos($maintenance, '<script>') !== false || strpos($maintenance, 'Interactive sessions') === false
     || strpos($maintenance, 'Exit code: 0') === false || strpos($maintenance, '6.8.0-test') === false)
     throw new Exception('Admin maintenance details missing or unsafe');
+
+$handoff = operationsMaintenanceDetails(['issues'=>[['description'=>'Broad VPN INPUT acceptance','status'=>'awaiting_operator',
+    'status_explanation'=>'Human intervention required.', 'verification_needed'=>'Review the proposals.',
+    'history'=>[['at'=>100,'kind'=>'progress','detail'=>['operator_action_required'=>true,
+        'proposed_actions'=>['Inspect VPN listeners','Propose explicit allow rule']]]]]]]);
+if (strpos($handoff, 'Human intervention required') === false || strpos($handoff, 'Propose explicit allow rule') === false)
+    throw new Exception('Operator escalation must show the proposed actions in Gatekeeper');
 $unitSource = file_get_contents(__DIR__.'/../html/gatekeeper/func/unitsMore.php');
 if (strpos($unitSource, "if (isAdmin() && isset(\$status['operationsAgent']))") === false)
     throw new Exception('Maintenance panel must require admin');
