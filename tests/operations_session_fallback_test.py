@@ -62,7 +62,7 @@ class SessionFallbackTest(unittest.TestCase):
         with patch.object(Path, 'stat', metadata):
             sample = session_activity(self.runner, {}, self.root)
         self.assertIn('interactive_session_activity_unverified', sample['blockers'])
-        self.assertEqual(sample['sessions'][0]['reason'], 'Controlling terminal unresolved')
+        self.assertEqual(sample['sessions'][0]['reason'], 'No verified session terminal')
 
     def test_wrong_scope_and_changed_membership_fail_closed(self):
         with self.assertRaises(ValueError):
