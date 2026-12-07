@@ -762,6 +762,9 @@ ALTER TABLE setup ADD COLUMN publicIP int(10) unsigned DEFAULT NULL AFTER adminI
 UPDATE setup SET publicIP = adminIP WHERE publicIP IS NULL AND adminIP IS NOT NULL;
 UPDATE setup SET dbVersion = 105;
 
+#******** NEXT TIME ALSO add *****
+#update setup set dbVersion = 106;
+
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
 #sudo bash -c 'cd /root/taransvar/perl && perl diagnose.pl'
