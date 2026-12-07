@@ -27,6 +27,32 @@ class PromptTest(unittest.TestCase):
         self.assertIn('"action"',output);self.assertIn('"task_state"',output)
         self.assertNotIn('quiet_time_satisfied',output)
         self.assertTrue(text.rstrip().endswith('Return JSON only.'))
+    def test_large_evidence_is_clipped_to_fit_the_model_limit(self):
+        from operations_prompt import request_bytes, DEFAULT_MAX_PROMPT_BYTES
+        issue={'key':'service:demo.service','status':'pending','description':'demo.service failed'}
+        snapshot={'focus_issue_key':'service:demo.service','issues':[issue],'journal':'x'*20000,'units':['y'*9000]}
+        text=build_prompt(dict(mode='demo'),snapshot,{'listeners':'z'*15000},{},{},{})
+        self.assertLessEqual(request_bytes(text),DEFAULT_MAX_PROMPT_BYTES)
+        self.assertIn('chars clipped',text)
+        self.assertIn('demo.service failed',text)
+        self.assertTrue(text.rstrip().endswith('Return JSON only.'))
+        self.assertEqual(len(snapshot['journal']),20000)  # caller's evidence untouched
+    def test_small_request_is_not_clipped_and_limit_is_configurable(self):
+        from operations_prompt import request_bytes
+        snapshot={'journal':'x'*12000}
+        self.assertNotIn('chars clipped',build_prompt(dict(mode='demo'),snapshot,{},{},{},{}))
+        text=build_prompt(dict(mode='demo',max_prompt_bytes=9000),snapshot,{},{},{},{})
+        self.assertIn('chars clipped',text);self.assertLessEqual(request_bytes(text),9000)
+        self.assertNotIn('chars clipped',build_prompt(dict(mode='demo',max_prompt_bytes=10),{'journal':'x'*12000},{},{},{},{}))  # below 8000 falls back to the default
+    def test_focus_issue_is_restated_near_the_end(self):
+        snapshot={'focus_issue_key':'service:a.service','issues':[
+            {'key':'service:b.service','status':'pending','description':'b failed'},
+            {'key':'service:a.service','status':'blocked','description':'a failed'}]}
+        text=build_prompt(dict(mode='demo'),snapshot,{},{},{},{})
+        tail=text[text.rindex('Focus issue'):]
+        self.assertIn('service:a.service',tail);self.assertNotIn('b failed',tail)
+        self.assertLess(text.rindex('Focus issue'),text.rindex('Output format'))
+        self.assertNotIn('Focus issue',build_prompt(dict(mode='demo'),{},{},{},{},{}))
     def test_only_routine_tier_may_escalate(self):
         esc=dict(action='escalate',reason='Unclear root cause',task_state=dict(goal='g',verified=[],pending=[],blockers=[],next_check='n'))
         self.assertEqual(validate_decision(esc)['action'],'escalate')
