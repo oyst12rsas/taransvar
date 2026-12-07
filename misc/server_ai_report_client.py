@@ -95,11 +95,18 @@ def make_caller(base_url, node, token, wait, opener=None):
     return call
 
 
+def secure_base(base):
+    """Create the evidence folder root-only. Its parent is left as it is."""
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(base, 0o700)
+
+
 def _write(path, value):
     # Root only: requests and command output stay on the node until returned.
-    for folder in (path.parent.parent, path.parent):
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(folder, 0o700)
+    # Only the file's own folder is tightened; callers create the evidence
+    # folder itself with secure_base(). Never touch anything above it.
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
@@ -125,6 +132,7 @@ def queue_diagnostic(report_id, topic, diagnostic, base=EVIDENCE_DIR, emit=print
         if (base / folder / (ident + ".json")).exists():
             return ident
     reason = diagnostic.get("reason") if isinstance(diagnostic.get("reason"), str) else ""
+    secure_base(base)
     _write(base / "requests" / (ident + ".json"), {
         "report_id": report_id, "topic": topic, "diagnostic_id": ident,
         "argv": [str(a)[:256] for a in diagnostic["argv"][:8]], "reason": reason[:500],

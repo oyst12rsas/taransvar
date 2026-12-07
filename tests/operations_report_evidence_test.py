@@ -36,7 +36,10 @@ class NormalizeTests(unittest.TestCase):
 
 class ProcessTests(unittest.TestCase):
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp())
+        # The evidence folder lives inside a parent whose mode must never change.
+        self.parent = Path(tempfile.mkdtemp())
+        self.parent.chmod(0o1777)
+        self.base = self.parent / 'report-evidence'
         self.events, self.asks, self.runs = [], [], []
         self.registry = Registry()
 
@@ -125,6 +128,7 @@ class ProcessTests(unittest.TestCase):
         self.process('run')
         for folder in (self.base, self.base / 'requests', self.base / 'results'):
             self.assertEqual(folder.stat().st_mode & 0o777, 0o700, folder)
+        self.assertEqual(self.parent.stat().st_mode & 0o7777, 0o1777)
 
     def test_without_approvals_the_queue_waits(self):
         self.queue()
