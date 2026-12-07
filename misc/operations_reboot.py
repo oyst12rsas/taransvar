@@ -44,9 +44,6 @@ def session_terminals(run, session, properties, root):
             device = int(fields[4]) & 0xffffffff  # tty_nr, after pid and comm.
             if device == 0:
                 continue
-            major = (device >> 8) & 0xfff
-            minor = (device & 0xff) | ((device >> 12) & 0xfff00)
-            found = False
             for fd in ('0', '1', '2'):
                 link = proc / 'fd' / fd
                 try:
@@ -56,12 +53,23 @@ def session_terminals(run, session, properties, root):
                 if not name.startswith('/dev/') or not re.fullmatch(TTY_NAME, name[5:]):
                     continue
                 metadata = (root / name.lstrip('/')).stat()
-                if (stat.S_ISCHR(metadata.st_mode) and os.major(metadata.st_rdev) == major
-                        and os.minor(metadata.st_rdev) == minor):
-                    terminals.add(name[5:])
-                    found = True
-            if not found:
-                raise ValueError('Controlling terminal unresolved')
+                if not stat.S_ISCHR(metadata.st_mode):
+                    continue
+                tty = name[5:]
+                # Nested sudo/PTY sessions can have fd 0/1/2 attached to the
+                # parent PTY while tty_nr names their child PTY. The cgroup
+                # membership check above binds every discovered terminal to
+                # this login session, so retain each verified character TTY.
+                if tty.startswith('pts/'):
+                    expected_minor = int(tty[4:])
+                    if os.major(metadata.st_rdev) != 136 or os.minor(metadata.st_rdev) != expected_minor:
+                        continue
+                else:
+                    major = (device >> 8) & 0xfff
+                    minor = (device & 0xff) | ((device >> 12) & 0xfff00)
+                    if os.major(metadata.st_rdev) != major or os.minor(metadata.st_rdev) != minor:
+                        continue
+                terminals.add(tty)
         except FileNotFoundError:
             # A session process may exit during inspection; never infer idle from it.
             raise ValueError('Session process disappeared')
@@ -91,12 +99,15 @@ def session_activity(run, policy, root=Path('/')):
             evidence['blockers'].append('interactive_session_activity_unverified')
             continue
         details = run(['loginctl', 'show-session', session, '--no-pager',
-                       '-p', 'TTY', '-p', 'TimestampMonotonic', '-p', 'IdleHint',
+                       '-p', 'Class', '-p', 'TTY', '-p', 'TimestampMonotonic', '-p', 'IdleHint',
                        '-p', 'IdleSinceHintMonotonic', '-p', 'Scope'], 20)
         try:
             if details['exit_code'] != 0:
                 raise ValueError('Session inspection failed')
             properties = dict(line.split('=', 1) for line in details['output'].splitlines())
+            if properties.get('Class') == 'manager':
+                item.update(status='noninteractive', session_class='manager')
+                continue
             uptime = float((root / 'proc/uptime').read_text().split()[0])
             age = uptime - int(properties['TimestampMonotonic']) / 1000000
             tty = properties.get('TTY', '')
