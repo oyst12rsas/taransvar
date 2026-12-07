@@ -49,6 +49,17 @@ ensure(autoView(array_replace($healthy,['service_result'=>'exit-code']),$now)['c
 ensure(autoView(array_replace($healthy,['checked_at'=>$now-301]),$now)['color']==='yellow','Old report must be yellow');
 ensure(autoView(array_replace($healthy,['last_run_age_seconds'=>37*3600]),$now)['color']==='yellow','Overdue daily run must be yellow');
 ensure(autoView(array_replace($healthy,['scheduler_status'=>'waiting']),$now)['color']==='yellow','Withheld rollout must be visible');
+ensure(str_contains(autoView(array_replace($healthy,['scheduler_status'=>'blocked','scheduler_reason'=>'Central credentials missing']),$now)['message'],'Central credentials missing'),
+    'Current scheduler blocker must be included in the report');
+ensure(str_contains(autoView(array_replace($healthy,['scheduler_status'=>'waiting','scheduler_check_age_seconds'=>60,
+    'scheduler_reason'=>'Waiting for rollout permission']),$now)['message'],'Waiting for rollout permission'),
+    'Current scheduler wait reason must be shown instead of a missing-run warning');
+ensure(str_contains(autoView(array_replace($healthy,['last_run_age_seconds'=>null,
+    'timer_next_elapse'=>'Tue 2026-12-08 03:00:00 CET']),$now)['message'],'next timer trigger'),
+    'Missing run evidence must include the scheduled next trigger');
+ensure(str_contains(autoView(array_replace($healthy,['last_run_age_seconds'=>null,'enrollment_age_seconds'=>600,
+    'timer_next_elapse'=>'Tue 2026-12-08 03:00:00 CET']),$now)['message'],'waiting for its first scheduled run'),
+    'Recently enrolled systems should not be reported as a missed run');
 ensure(autoView(array_replace($healthy,['service_active'=>'activating']),$now)['color']==='green','Running must be identified');
 $combined = taraSecUpgradeView(['software'=>['version'=>999,'automatic_upgrade'=>['enrolled'=>false,'checked_at'=>$now]]]);
 ensure($combined['color']==='red' && str_contains($combined['message'],'not enrolled'),'Current release must not hide disabled automatic maintenance');

@@ -13,8 +13,10 @@ both release and scheduler evidence.
   explicitly labelled as running, not as completed.
 
 `automatic_upgrade_status.py` reads only enrollment presence, bounded systemd
-properties and selected scheduler metadata. It reports no tokens, credentials,
-commands or raw errors. `tarasec-upgrade-monitor.timer` runs the collector separately each minute and
+properties and selected scheduler metadata, including the last/next timer
+trigger, service start/exit times, last scheduler check, and a bounded wait or
+block reason. It reports no tokens, credentials, commands or raw errors.
+`tarasec-upgrade-monitor.timer` runs the collector separately each minute and
 atomically writes `/var/lib/tarasec/upgrade/automatic-status.json`.
 `upgrade_status.pm` only reads that bounded snapshot; it never starts a process
 or waits for systemd during a status report, even when software.json is absent. Older reporters show unknown
@@ -26,6 +28,15 @@ upgrade_status.pm and automatic_upgrade_status.py must be deployed together.
 The display change alone can identify missing evidence but cannot inspect a
 remote machine's timer until that machine reports it. Node enrollment remains
 an explicit owner action: sudo ./tarasec upgrade --enable-daily.
+
+When enrollment exists but the health monitor is unavailable, the node
+operations inventory raises a monitor issue with its own repair path. When the
+monitor is fresh but the active daily timer has no recent completion record,
+the inventory raises
+`deployment:managed_upgrade_run_missing_or_stale`. The in-house model receives
+the timer, service and scheduler evidence, then either identifies the current
+wait condition or proposes a governed repair. A requested service start still
+passes through the managed controller's rollout, demo-mode and activity checks.
 
 ## Deploy the isolated collector
 

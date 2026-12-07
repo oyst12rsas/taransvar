@@ -111,15 +111,33 @@ function taraSecAutomaticUpgradeView(array $status, ?int $now = null): array
     if (($a['enrolled'] ?? null) !== true) return $view('yellow', 'enrollment unknown.');
     if (($a['service_active'] ?? '') === 'failed' ||
         !in_array($a['service_result'] ?? '', ['', 'success', 'unknown'], true) ||
-        ($a['scheduler_status'] ?? '') === 'blocked')
-        return $view('red', 'last maintenance run failed or is blocked. Inspect the upgrade service journal.');
+        ($a['scheduler_status'] ?? '') === 'blocked') {
+        $reason = is_string($a['scheduler_reason'] ?? null) ? trim(substr($a['scheduler_reason'], 0, 180)) : '';
+        return $view('red', 'last maintenance run failed or is blocked'.($reason ? ': '.$reason : '.').
+            ' Inspect the upgrade service journal.');
+    }
     if (($a['timer_enabled'] ?? '') !== 'enabled' || ($a['timer_active'] ?? '') !== 'active')
         return $view('red', 'enrolled, but the daily timer is disabled, inactive or unavailable.');
     if (($a['service_active'] ?? '') === 'activating')
         return $view('green', 'maintenance is running; completion has not yet been confirmed.');
+    $schedulerAge = $a['scheduler_check_age_seconds'] ?? null;
+    if (($a['scheduler_status'] ?? '') === 'waiting' && is_numeric($schedulerAge) &&
+        $schedulerAge >= 0 && $schedulerAge <= 36*3600) {
+        $reason = is_string($a['scheduler_reason'] ?? null) ? trim(substr($a['scheduler_reason'], 0, 180)) : '';
+        $retry = is_numeric($a['scheduler_retry_at'] ?? null) ? ' Retry after '.gmdate('Y-m-d H:i', (int)$a['scheduler_retry_at']).' UTC.' : '';
+        return $view('yellow', 'latest run checked rollout/activity and is waiting'.($reason ? ': '.$reason : '.').$retry);
+    }
     $age = $a['last_run_age_seconds'] ?? null;
-    if (!is_numeric($age) || $age < 0 || $age > 36*3600)
+    if (!is_numeric($age) || $age < 0 || $age > 36*3600) {
+        $next = is_string($a['timer_next_elapse'] ?? null) ? trim(substr($a['timer_next_elapse'], 0, 80)) : '';
+        $enrollmentAge = $a['enrollment_age_seconds'] ?? null;
+        if (is_numeric($enrollmentAge) && $enrollmentAge >= 0 && $enrollmentAge <= 36*3600)
+            return $view('yellow', 'daily maintenance was enrolled recently; waiting for its first scheduled run'.
+                ($next !== '' && !in_array(strtolower($next), ['n/a','unknown','0'], true) ? '; next trigger: '.$next : '.'));
+        if ($next !== '' && !in_array(strtolower($next), ['n/a','unknown','0'], true))
+            return $view('yellow', 'no recent completed run is recorded; next timer trigger: '.$next.'. Check the managed service journal if that trigger has passed.');
         return $view('yellow', 'timer active, but no completed run within 36 hours.');
+    }
     if (($a['scheduler_status'] ?? '') === 'waiting')
         return $view('yellow', 'timer active; waiting for rollout permission or an idle node.');
     if (($a['service_result'] ?? '') !== 'success') return $view('yellow', 'last run result unavailable.');

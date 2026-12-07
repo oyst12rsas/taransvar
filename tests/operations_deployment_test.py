@@ -66,6 +66,59 @@ class DeploymentTests(unittest.TestCase):
             self.assertNotIn('tarasec-operations-agent.timer_not_active', result['findings'])
             self.assertIsNone(result['reporters'][0]['matches_deployed_source_reference'])
 
+    def test_enrolled_timer_without_run_record_becomes_actionable_deployment_issue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            enrollment=root/'etc/tarasec/managed-upgrade.json'; enrollment.parent.mkdir(parents=True)
+            enrollment.write_text('{"enabled":true}')
+            snapshot=root/'var/lib/tarasec/upgrade/automatic-status.json'; snapshot.parent.mkdir(parents=True)
+            snapshot.write_text(json.dumps({'checked_at':1000,'enrolled':True,'timer_active':'active',
+                'timer_enabled':'enabled','service_active':'inactive','service_result':'success',
+                'scheduler_status':'unknown'}))
+            units={
+                'tarasec-managed-upgrade.timer':'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n',
+                'tarasec-managed-upgrade.service':'LoadState=loaded\nActiveState=inactive\nResult=success\n'}
+            result=self.inspect(root,'',units)
+            self.assertIn('managed_upgrade_run_missing_or_stale',result['findings'])
+            self.assertEqual(result['automatic_upgrade']['scheduler_status'],'unknown')
+
+    def test_recent_reported_wait_reason_is_not_misreported_as_missing_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            enrollment=root/'etc/tarasec/managed-upgrade.json'; enrollment.parent.mkdir(parents=True)
+            enrollment.write_text('{"enabled":true}')
+            snapshot=root/'var/lib/tarasec/upgrade/automatic-status.json'; snapshot.parent.mkdir(parents=True)
+            snapshot.write_text(json.dumps({'checked_at':1000,'enrolled':True,'last_run_age_seconds':4000,
+                'scheduler_status':'waiting','scheduler_check_age_seconds':300,'scheduler_reason':'Quiet window'}))
+            units={'tarasec-managed-upgrade.timer':'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n'}
+            result=self.inspect(root,'',units)
+            self.assertNotIn('managed_upgrade_run_missing_or_stale',result['findings'])
+            self.assertEqual(result['automatic_upgrade']['scheduler_reason'],'Quiet window')
+
+    def test_recent_enrollment_waits_for_first_run_before_creating_issue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            enrollment=root/'etc/tarasec/managed-upgrade.json'; enrollment.parent.mkdir(parents=True)
+            enrollment.write_text('{"enabled":true}')
+            snapshot=root/'var/lib/tarasec/upgrade/automatic-status.json'; snapshot.parent.mkdir(parents=True)
+            snapshot.write_text(json.dumps({'checked_at':1000,'enrolled':True,'enrollment_age_seconds':600,
+                'timer_active':'active','timer_enabled':'enabled','scheduler_status':'unknown'}))
+            units={'tarasec-managed-upgrade.timer':'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n'}
+            result=self.inspect(root,'',units)
+            self.assertNotIn('managed_upgrade_run_missing_or_stale',result['findings'])
+
+    def test_stale_monitor_report_becomes_its_own_issue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            enrollment=root/'etc/tarasec/managed-upgrade.json'; enrollment.parent.mkdir(parents=True)
+            enrollment.write_text('{"enabled":true}')
+            snapshot=root/'var/lib/tarasec/upgrade/automatic-status.json'; snapshot.parent.mkdir(parents=True)
+            snapshot.write_text(json.dumps({'checked_at':500,'enrolled':True,'last_run_age_seconds':1000}))
+            units={'tarasec-upgrade-monitor.timer':'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n',
+                'tarasec-managed-upgrade.timer':'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n'}
+            result=self.inspect(root,'',units)
+            self.assertIn('automatic_upgrade_monitor_report_stale',result['findings'])
+
     def test_cron_failure_is_unknown_not_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             result = deployment_inventory(lambda *args: {'exit_code': 1, 'output': 'PRIVATE ERROR'}, Path(directory))
