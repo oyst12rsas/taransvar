@@ -20,6 +20,7 @@ from operations_reporting import local_report, stage_error
 from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, event as issue_event, security_check_findings
 import operations_issue_catalog as issue_catalog
 import operations_evidence as evidence_flow
+import operations_report_evidence as report_evidence
 from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
@@ -275,7 +276,12 @@ def start_command_approvals(state, policy, path, record):
         registry.save()  # record first, then DB
         ran = []
         for entry in approved:
-            if (entry.get('manual_review')
+            evidence = report_evidence.owned(entry['ask_id'])
+            if evidence is not None:
+                # A read-only diagnostic the report AI asked for: its output goes
+                # back to the dispatcher, so it has its own runner.
+                outcome = report_evidence.run_approved(evidence, entry, run, record)
+            elif (entry.get('manual_review')
                     and command_rules.evaluate(entry['argv'], registry.rules, registry.record)[0] == 'never'):
                 outcome = {'outcome': 'policy_refused'}
             else:
@@ -397,6 +403,10 @@ def main():
         save(path, state)
 
     registry = start_command_approvals(state, policy, path, record)
+    try:
+        report_evidence.process(registry, command_rules.evaluate, command_flow.ask_for, run, record)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        record({'report_evidence_unavailable': type(error).__name__})
     # Set when this assessment started from evidence the worker collected itself.
     evidence_run = {}
 
