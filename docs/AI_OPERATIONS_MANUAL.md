@@ -460,8 +460,16 @@ cooldowns or call history to bypass owner spending limits.
 
 Request work by writing a root-owned mode-0600
 `/var/lib/tarasec-operations/assessment-request.json` with a fresh string `id`.
+To assess one specific open AI-managed issue, include its exact `issue_key`, for
+example `security_check:broad_vpn_input_acceptance`. The worker selects only that
+issue for the requested assessment, even if its normal retry time has not arrived.
+Unknown, solved, locally handled, or ignored issue keys are reported as unavailable.
 Request text cannot grant execution authority; existing local policy still governs
-all actions. This request only asks for assessment of the configured task.
+all actions.
+
+```json
+{"id":"replace-with-a-fresh-request-id","issue_key":"security_check:broad_vpn_input_acceptance"}
+```
 
 Worker heartbeat and last completed AI assessment have distinct timestamps and
 statuses. A fresh heartbeat must not represent the cached model assessment as new.

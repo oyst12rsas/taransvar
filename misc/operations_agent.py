@@ -492,9 +492,15 @@ def main():
         request_path = directory / 'assessment-request.json'
         requested = not args.tick
         request_id = None
+        requested_issue_key = None
         if request_path.exists():
             request = json.loads(trusted(request_path).read_text())
+            if not isinstance(request, dict):
+                raise ValueError('Assessment request must be a JSON object')
             request_id = request.get('id')
+            requested_issue_key = request.get('issue_key')
+            if requested_issue_key is not None and not isinstance(requested_issue_key, str):
+                raise ValueError('Assessment request issue_key must be text')
             requested = requested or (isinstance(request_id, str) and request_id != state.get('completed_request_id'))
         if automatic_log_rotation(policy, snapshot['resource_pressure'], state, now, run,
                                   lambda: save(path, state), record):
@@ -570,7 +576,16 @@ def main():
             save(path, state)
             record({'lightweight_tick': state['status']})
             return
-        activate_issue(state, choose_issue(state, now, requested))
+        selected_issue = choose_issue(state, now, requested, requested_issue_key if requested else None)
+        if requested and requested_issue_key is not None and selected_issue is None:
+            state['status'] = 'requested_issue_unavailable'
+            state['summary'] = 'Requested issue is not open or is not eligible for AI assessment: ' + requested_issue_key[:256]
+            if isinstance(request_id, str):
+                state['completed_request_id'] = request_id
+            save(path, state)
+            record({'requested_issue_unavailable': requested_issue_key[:256]})
+            return
+        activate_issue(state, selected_issue)
         state.pop('issue_decision', None)
         previous_attempt_at = state.get('last_model_attempt_at', 0)
         state['last_model_attempt_at'] = now

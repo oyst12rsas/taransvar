@@ -94,8 +94,11 @@ def escalation_policy(policy):
     return merged
 
 
-def choose_issue(state, now, requested=False):
+def choose_issue(state, now, requested=False, requested_issue_key=None):
     """Rotate due work by last assessment; discovery order only breaks ties."""
+    if requested_issue_key is not None:
+        item = state.get('issues', {}).get(requested_issue_key)
+        return requested_issue_key if item and item.get('status') != 'solved' and ai_eligible(item) else None
     # Ignored and locally handled issues never reach the model.
     pending = [item for item in state.get('issues', {}).values()
                if item.get('status') != 'solved' and ai_eligible(item)]
