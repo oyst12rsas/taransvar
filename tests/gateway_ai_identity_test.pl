@@ -17,4 +17,9 @@ for my $case (
     my $ok = eval { validate_unit_identities({unit_assessments=>$case->[0]}, $question); 1 };
     is($ok ? 1 : 0, $case->[1], 'Only supplied local identities accepted');
 }
+my $exhausted = {status=>429, content=>encode_json({ok=>JSON::PP::false, error=>'daily_quota_exhausted', used=>12, limit=>12})};
+is(quota_exhausted($exhausted), 1, 'Daily quota exhaustion is a skip');
+is(quota_exhausted({status=>429, content=>encode_json({error=>'rate_limit_exceeded'})}), 0, 'Other 429 errors still fail');
+is(quota_exhausted({status=>500, content=>encode_json({error=>'daily_quota_exhausted'})}), 0, 'Only HTTP 429 counts');
+is(quota_exhausted({status=>429, content=>'not json'}), 0, 'Unreadable body still fails');
 done_testing();
