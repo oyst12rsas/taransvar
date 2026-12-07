@@ -160,8 +160,17 @@ def model(policy, prompt, trace=None):
     if (parsed.scheme != 'https' and not (parsed.scheme == 'http' and policy.get('allow_insecure_model_http') is True)) or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError('Configure an HTTPS Flowise agent prediction URL without embedded credentials')
     key = trusted(policy['model_key_file']).read_text().strip()
-    payload = {'question': prompt, 'request_id': trace['request_id'],
-               'source_ip': trace.get('source_ip') or 'unknown',
+    source_ip = trace.get('source_ip') or 'unknown'
+    # The Flowise socket adapter forwards only `question` to the dispatcher.
+    # Keep trace metadata in that forwarded value as a JSON array so the next
+    # hop can recover it without relying on proxy-derived client IP headers.
+    question = json.dumps([
+        {'type': 'tarasec_request_trace', 'version': 1,
+         'request_id': trace['request_id'], 'source_ip': source_ip},
+        prompt,
+    ], ensure_ascii=False, separators=(',', ':'))
+    payload = {'question': question, 'request_id': trace['request_id'],
+               'source_ip': source_ip,
                'chatId': trace['request_id']}
     request = urllib.request.Request(url, data=json.dumps(payload).encode(),
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key,
