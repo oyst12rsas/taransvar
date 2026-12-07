@@ -204,7 +204,7 @@ Do not report that already supplied diagnostics still need diagnosing.
 Always assess deployment_status findings, even while another maintenance task runs.
 When resource_pressure.triggered is true, investigate the cause and advance a
 permitted remedy. A completed or deferred reboot does not resolve disk pressure.
-Use current reboot evidence: do not select reboot when reboot.required is false.
+Reboot only when required and blockers are empty. A missing service alone does not justify reboot or mean reboot will fix it.
 If no permitted cleanup target exists, report that concrete prerequisite rather
 than inventing permission to delete logs or database files.
 Distinguish the security/approval agent from the operations agent and the gateway AI.
@@ -276,6 +276,27 @@ def progress_feedback(decision, policy, results, snapshot=None):
     focus = snapshot.get('focus_issue_key', '')
     issue = next((item for item in snapshot.get('issues', [])
                   if isinstance(item, dict) and item.get('key') == focus), {})
+    if focus == 'reboot:required':
+        reboot = snapshot.get('reboot', {})
+        blockers = reboot.get('blockers', [])
+        if reboot.get('required') is True and isinstance(blockers, list) and blockers:
+            kernel_blockers = {'target_tarakernel_missing_or_mismatched',
+                               'target_dkms_installation_unverified',
+                               'target_module_dependencies_failed'}
+            if kernel_blockers.intersection(blockers) and experimental_enabled(policy):
+                return ('The governed reboot is blocked by the target-kernel module checks: '
+                        + ', '.join(sorted(kernel_blockers.intersection(blockers)))
+                        + '. Do not recommend reboot or blame unrelated not-found services. '
+                        'Propose one command now: argv ["/usr/local/sbin/tarasec", "upgrade"], '
+                        'expected_result that DKMS builds/verifies tarakernel for the running and '
+                        'newest installed kernels without loading it or rebooting, and a recovery_plan '
+                        'to inspect sudo tarasec upgrade --status and the reboot blockers. The normal '
+                        'command approval flow will put this proposal in Gatekeeper.')
+            return ('The governed reboot is blocked by the exact readiness findings: '
+                    + ', '.join(str(value) for value in blockers[:8])
+                    + '. Do not claim a reboot will clear these findings or use unrelated missing '
+                    'service names as its rationale. Advance a permitted repair for the listed blocker '
+                    'or report the concrete prerequisite.')
     if (isinstance(focus, str) and focus.startswith('manual:')
             and re.search(r'\bssh\b', str(issue.get('description', '')), re.I)
             and 'ssh_access' not in results):
@@ -376,6 +397,9 @@ def reboot_decision_feedback(decision, policy, snapshot, state, now=None):
         reason = 'The current OS evidence says no reboot is required.'
     elif state.get('reboot_checkpoint'):
         reason = 'A reboot is already awaiting boot or post-boot verification.'
+    elif reboot.get('blockers'):
+        reason = ('The dedicated reboot readiness check has unresolved blockers: '
+                  + ', '.join(str(value) for value in reboot.get('blockers', [])[:8]) + '.')
     else:
         blocker = reboot_permission(policy, state, time.time() if now is None else now)
         if not blocker:
@@ -387,5 +411,6 @@ def reboot_decision_feedback(decision, policy, snapshot, state, now=None):
                 'logging_policy diagnostic, then select a permitted resource remedy. '
                 'If cleanup scope or evidence is missing, report the specific prerequisite. '
                 'Do not invent disposable files, remove database data or bypass action guards.')
-    return (reason + ' Choose another useful permitted diagnostic/action or report the current '
-            'evidence. Do not repeat the unavailable reboot or claim it executed.')
+    return (reason + ' Choose a permitted repair for the listed blocker or report that exact '
+            'blocker. A reboot does not repair unrelated missing services; do not repeat the '
+            'unavailable reboot or claim it executed.')

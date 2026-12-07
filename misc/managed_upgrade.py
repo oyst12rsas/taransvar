@@ -37,6 +37,7 @@ PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dm
                     'misc/enroll_google_manager.py', 'misc/enroll_gatekeeper_google.py'),
          'operations': ('misc/operations*.py', 'misc/install_operations*.py', 'misc/install_operations_agent.sh',
                         'misc/server_ai_report_client.py'),
+         'tarakernel': ('tarakernel/', 'misc/install_tarakernel_dkms.sh'),
          'honeypot': ('misc/setup_ssh_honeypot.sh', 'misc/tarasec_ssh_honeypot.py')}
 
 
@@ -190,7 +191,8 @@ def feature_plan(policy, release, cohort='fleet'):
         if name in ('database', 'gatekeeper') and not set(policy['roles']) & {'database', 'gateway'}:
             continue
         status = tasks.get(name, 'requires_local_testing')
-        if status == 'ready' or (status == 'being_tested' and cohort in ('canary', 'manual')):
+        manual_kernel = name == 'tarakernel' and status == 'requires_local_testing' and cohort == 'manual'
+        if status == 'ready' or (status == 'being_tested' and cohort in ('canary', 'manual')) or manual_kernel:
             selected.append(name)
         else: skipped.append({'component':name, 'state':status})
     # New tasks require an implemented adapter; unknown IDs can never become commands.
@@ -227,7 +229,26 @@ def active(*units):
 
 
 def healthy(name, u, policy):
-    if name == 'tarakernel': return Path('/sys/module/tarakernel').is_dir()
+    if name == 'tarakernel':
+        kernels = [p.name[8:] for p in Path('/boot').glob('vmlinuz-*') if p.is_file()]
+        if not kernels: return False
+        target = kernels[0]
+        for candidate in kernels[1:]:
+            newer = subprocess.run(['dpkg', '--compare-versions', candidate, 'gt', target],
+                                   capture_output=True, timeout=10)
+            if newer.returncode == 0: target = candidate
+        try:
+            module = subprocess.run(['modinfo', '-k', target, '-F', 'vermagic', 'tarakernel'],
+                                    capture_output=True, text=True, timeout=20)
+            dkms = subprocess.run(['dkms', 'status', '-m', 'tarakernel', '-k', target],
+                                  capture_output=True, text=True, timeout=20)
+            dependencies = subprocess.run(['modprobe', '--dry-run', '--set-version', target, 'tarakernel'],
+                                          capture_output=True, text=True, timeout=20)
+            installed = any(target in line and line.rstrip().endswith(': installed')
+                            for line in dkms.stdout.splitlines())
+            return (module.returncode == 0 and module.stdout.split()[:1] == [target]
+                    and dkms.returncode == 0 and installed and dependencies.returncode == 0)
+        except (OSError, subprocess.SubprocessError): return False
     if name == 'telemetry':
         try:
             result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
@@ -287,7 +308,10 @@ class Prerequisite(Exception): pass
 
 def apply_component(name, u, policy, backup):
     # All adapters are noninteractive. A missing real prerequisite is an issue, not an input prompt.
-    if name == 'tarakernel': raise Prerequisite('Experimental kernel adapter requires a deployment-tested procedure')
+    if name == 'tarakernel':
+        run(['bash', u.REPO/'misc/install_tarakernel_dkms.sh', '--managed-upgrade'])
+        return {'dkms': 'installed_for_running_and_next_kernel', 'running_module_reloaded': False,
+                'reboot_requested': False}
     if name == 'telemetry':
         run(['python3', u.REPO/'misc/install_telemetry_workers.py'])
         return {'collectors': 'installed_and_active'}
@@ -544,6 +568,10 @@ def daily(policy, *, manual=False):
         decision = dict(decision, allowed=True, target_revision=offered, cohort='manual',
                         reason='Owner-requested manual upgrade')
         print('Manual upgrade requested: overriding the automatic test-cohort promotion delay.')
+    elif manual and decision.get('allowed') is True:
+        # Manual task overrides apply only after the central gate has allowed the
+        # offered/pinned revision. Central pause and failed-candidate holds still win.
+        decision = dict(decision, cohort='manual')
     target = decision.get('target_revision')
     generation = decision.get('generation', 0)
     if decision.get('allowed') is not True or not isinstance(target, str) or not SHA.fullmatch(target):

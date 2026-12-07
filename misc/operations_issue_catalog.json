@@ -21,7 +21,7 @@
       "title": "The operating system needs a reboot",
       "action": "send_inhouse_ai",
       "source": "operations_agent.py: /var/run/reboot-required",
-      "handling": "The agent's governed reboot routine reboots in a quiet window when local policy allows it. If it stays blocked, check the reported blockers (active demo, traffic, sessions) and reboot by hand at a suitable time.",
+      "handling": "The agent's governed reboot routine dispatches only when the readiness inspector reports no blockers and quiet-time/session checks pass. Treat reboot.blockers as authoritative; a missing service alone is not a reason to reboot. If target_tarakernel_missing_or_mismatched, target_dkms_installation_unverified, or target_module_dependencies_failed is reported, propose the owner-approved manual upgrade command so the DKMS adapter can prepare and verify the running and target kernels. Do not claim the reboot will fix module or service findings.",
       "verification": "After the reboot, the post-boot checks pass and no reboot is required."
     },
     "upgrade:*": {
@@ -42,8 +42,8 @@
       "title": "Kernel module needs local testing",
       "action": "send_inhouse_ai",
       "source": "managed_upgrade.py: release.json managed_tasks.tarakernel",
-      "handling": "The daily upgrade never installs tarakernel: release.json marks it requires_local_testing. Build and load it by hand as docs/TARAKERNEL_DKMS.md describes, then check that taralink runs and traffic is tagged. Known gap: the flag stays on even when the module is loaded, because the daily upgrade never records a locally tested module. Until that is fixed, a person confirms that the module is loaded (lsmod | grep tarakernel) and works.",
-      "verification": "The next daily upgrade run no longer withholds tarakernel."
+      "handling": "Nightly upgrades continue to withhold tarakernel for local testing. An explicit owner-run `sudo tarasec upgrade` selects its reviewed DKMS adapter, which prepares and verifies the currently running and newest installed kernels without replacing the loaded module or rebooting. If DKMS, build tools, or matching headers are missing, resolve that prerequisite and rerun the manual upgrade. The nightly task remains withheld until a separately reviewed release changes its state.",
+      "verification": "The manual upgrade receipt reports tarakernel completed, and the reboot readiness inspector no longer reports target-kernel module/DKMS blockers."
     },
     "upgrade_task:operations": {
       "title": "Operations agent update is still being tested",
