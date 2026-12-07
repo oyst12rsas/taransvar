@@ -31,6 +31,23 @@ the same scheduler without an immediate run; `--roles` can set the first scope.
 Saved roles require `--enable-daily --assign-roles --roles ...` to change.
 Existing Never exclusions are retained during initial automatic enrollment.
 
+## Standalone upgrades from the public repository
+
+Any owner with local sudo access can upgrade the installed core from a reviewed
+TaraSec checkout:
+
+```bash
+cd ~/taransvar
+sudo ./tarasec upgrade --standalone
+```
+
+This applies the local database, runtime, Taralink and Gatekeeper steps as
+applicable. The existing owner confirmation and backup procedures apply.
+Standalone upgrades use no central activity credential, Google approval or
+fleet rollout decision. They leave automatic fleet enrollment and optional
+integrations to their respective setup commands. Use `--no-pull` with a
+reviewed, pinned checkout.
+
 The older interactive setup workflow is available explicitly with
 `sudo ./tarasec upgrade --interactive` on an unenrolled installation. The
 mode/risk prompts and guided setup described below refer to that workflow.
