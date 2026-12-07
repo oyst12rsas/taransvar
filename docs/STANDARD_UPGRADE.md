@@ -15,7 +15,8 @@ not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
 A manual invocation skips the quiet-activity and idle-session checks. It also
-overrides the automatic test-cohort promotion delay and runs tasks marked
+selects the newest offered `main` revision when the central gate otherwise
+permits only the older stable fleet revision, and runs tasks marked
 `being_tested` on the requested node. The central pause, failed-candidate hold,
 AI collaboration freeze, and local prerequisites still apply. Scheduled fleet
 runs and invocations with `--automatic` keep the quiet-activity, inactive-session,
