@@ -78,16 +78,21 @@ def reserve_call(state, policy, now=None):
 
 
 def escalation_policy(policy):
-    """Paid-tier policy for issues the routine model declares beyond its paygrade.
+    """Optional locally configured model route after the default operator handoff.
 
-    The routine (self-hosted) model never calls a paid model itself; it returns
-    action=escalate and the worker makes one budgeted call here. Returns None
-    when no paid tier is configured."""
+    A further model is called only when local policy explicitly sets
+    escalation.route to ``configured_model`` and supplies its configuration.
+    """
     config = policy.get('escalation')
     if not isinstance(config, dict):
         return None
-    if config.get('model_provider') != 'openai':
-        raise ValueError('Escalation requires the direct OpenAI provider')
+    route = config.get('route', 'operator')
+    if route not in ('operator', 'configured_model'):
+        raise ValueError('Escalation route must be operator or configured_model')
+    if route == 'operator':
+        return None
+    if config.get('model_provider', policy.get('model_provider', 'flowise')) not in ('openai', 'flowise'):
+        raise ValueError('Escalation requires a supported locally configured model provider')
     merged = dict(policy, **config)
     merged.pop('escalation', None)
     merged['_tier'] = 'escalated'

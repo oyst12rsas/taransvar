@@ -32,15 +32,6 @@
     "resource_retry_seconds": 900,
     "disk_growth_bytes_per_hour": 268435456
   },
-  "escalation": {
-    "model_provider": "openai",
-    "openai_model": "gpt-5-mini",
-    "openai_key_file": "/etc/tarasec/operations-openai.key",
-    "model_schedule": {
-      "max_calls_per_hour": 2,
-      "max_calls_per_day": 6
-    }
-  },
   "reboot_verification_probe": "/usr/local/lib/tarasec-operations/reboot-verification-probe",
   "reboot_required_services": [
     "taralink.service",

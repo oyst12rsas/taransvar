@@ -841,26 +841,26 @@ previous task state are clipped step by step (4000 down to 200 characters, each
 marked `...[N chars clipped]`). Open issues are clipped last, and the focus
 issue is also restated near the end of the request, where small models look.
 
-## Routine and escalated tiers
+## Routine assessment and escalation
 
 The configured model (Flowise in front of a local Ollama model) is the routine
 tier. It is free per call and has no call budget. It handles monitoring and
-issues it can finish with the permitted actions. When an issue is beyond it
-(unclear root cause, security impact, repeated failed attempts) it returns
-`action=escalate` with a reason. Flowise never calls a paid model itself.
+issues it can finish with the permitted actions. It gets the first opportunity
+to assess and advance every issue. When it gives up, it returns `action=escalate`
+with a reason and proposed actions. By default, the worker sends that evidence
+to Gatekeeper as `awaiting_operator`; it does not silently switch providers or
+make an extra model call. An operator can review the evidence and proposals, or
+send a candidate back through **Send to in-house AI** for assistance.
 
-The worker then gives the same evidence and that reason to the paid tier
-configured under `escalation` in `/etc/tarasec/operations-agent.json`
-(currently direct OpenAI). Only paid calls count against a budget, and that
-budget is the `model_schedule` inside `escalation`. The paid tier cannot
-escalate again. If no paid tier is configured or its budget is spent, the
-worker sends the routine in-house model one bounded follow-up with the collected
-evidence and candidate actions. Any command it proposes goes to Gatekeeper's
-**Waiting for a decision** list and is forced to a one-time operator decision.
-If in-house assistance is unavailable or still cannot produce a reviewable
-action, the issue is stored as `awaiting_operator` with proposed actions and a
-clear next step in Gatekeeper. The agent retries after an hour; an operator can
-send one candidate back through **Send to in-house AI**. A top-level
+An installation may choose a different follow-up by setting
+`escalation.route` to `configured_model` in
+`/etc/tarasec/operations-agent.json` and supplying the desired locally
+configured provider and its settings under `escalation`. The follow-up provider
+is installation policy; the default configuration leaves it unset. Any command
+proposed by a model goes to Gatekeeper's **Waiting for a decision** list and is
+forced to a one-time operator decision. If the configured follow-up model is
+unavailable or cannot advance the issue, the evidence and proposals are handed
+to the operator. A top-level
 `model_schedule.max_calls_per_day: 0` still disables every model request, so
 the issue remains an explicit human action until the owner reenables requests
 or resolves it.

@@ -519,6 +519,9 @@ def main():
             requested = requested or is_new_request
             if is_new_request:
                 state['accepted_request_id'] = request_id
+                # Assistance requested by an operator must still produce a
+                # one-time decision for any mutating command it suggests.
+                state['human_review_fallback'] = True
                 save(path, state)
                 record({'operator_assessment_request_received': {
                     'id': request_id, 'issue_key': requested_issue_key,
@@ -720,34 +723,9 @@ def main():
                 _available_tools=list(gateway_tools(policy, diagnostic_results, snapshot)))
             escalated = active is not policy
             if not reserve_call(state, active):
-                if escalated and not routine_fallback_used and reserve_call(state, policy):
-                    routine_fallback_used = True
-                    state['human_review_fallback'] = True
-                    state['human_escalation'] = {
-                        'reason': (routine_escalation_reason or 'Routine model requested escalation')[:3000],
-                        'proposed_actions': routine_proposals[:8],
-                        'status': 'routine_assistance_requested'}
-                    snapshot['worker_feedback'] = (
-                        'The paid escalation budget is exhausted. Continue with the configured in-house '
-                        'model and the collected evidence. The original escalation reason is: '
-                        + str(routine_escalation_reason or 'not supplied')[:1000]
-                        + '. Candidate actions from the escalation are: '
-                        + json.dumps(routine_proposals[:8], ensure_ascii=False)
-                        + '. For the selected broad VPN INPUT firewall issue, propose one concrete, '
-                        'bounded command now as action="command", with exact argv, expected_result, '
-                        'and an exact recovery_plan. This fallback proposal will be routed to a human '
-                        'operator in Gatekeeper for a one-time decision; it will not run automatically. '
-                        'Do not ask for another paid escalation. If no safe command can be proposed, '
-                        'return action="report" with concrete candidate actions and the evidence needed '
-                        'for a human to choose among them.')
-                    active = policy
-                    record({'paid_escalation_budget_exhausted': True,
-                            'routine_human_review_fallback': True})
-                    save(path, state)
-                    continue
                 state['status'] = 'escalation_budget_deferred' if escalated else 'model_budget_deferred'
                 if escalated:
-                    state['summary'] = 'Paid escalation budget exhausted; in-house assistance was unavailable. Human review is required.'
+                    state['summary'] = 'The locally configured follow-up model is unavailable or over budget. Human review is required.'
                     state['human_escalation'] = {
                         'reason': (routine_escalation_reason or 'Routine model requested escalation')[:3000],
                         'proposed_actions': routine_proposals[:8],
@@ -783,8 +761,8 @@ def main():
                 decision = normalize_tool_reference(decision, gateway_tools(policy, diagnostic_results, snapshot))
                 decision = validate_decision(decision, allow_escalate=not escalated)
                 if decision['action'] == 'escalate':
-                    # Beyond the routine model's paygrade: hand the same evidence to
-                    # the paid tier in the next round, or park it for an operator.
+                    # Ollama's give-up ends its assessment. By default, hand its
+                    # evidence and proposals to a human; paid routing is opt-in locally.
                     record({'model_escalation_requested': state['model_provider']})
                     if routine_fallback_used:
                         state['status'] = 'needs_escalation'
@@ -800,31 +778,9 @@ def main():
                     routine_proposals = decision_proposals(decision)
                     paid = paid_tier
                     if paid is None or round_number == 3:
-                        if paid is None and not routine_fallback_used and round_number < 3 and reserve_call(state, policy):
-                            routine_fallback_used = True
-                            state['human_review_fallback'] = True
-                            state['human_escalation'] = {
-                                'reason': routine_escalation_reason[:3000],
-                                'proposed_actions': routine_proposals[:8],
-                                'status': 'routine_assistance_requested'}
-                            snapshot['worker_feedback'] = (
-                                'No paid escalation model is configured. Use the collected evidence and your '
-                                'own in-house capabilities to propose one concrete, bounded command for the '
-                                'selected issue. Candidate actions are: '
-                                + json.dumps(routine_proposals[:8], ensure_ascii=False)
-                                + '. For broad VPN INPUT firewall findings, provide one command only, with '
-                                'exact argv, expected_result, and an exact recovery_plan. It will be sent to '
-                                'the human operator in Gatekeeper for a one-time decision and will not run '
-                                'automatically. Do not ask for paid escalation again. If you cannot propose '
-                                'a safe command, return action="report" with concrete options for the operator.')
-                            record({'paid_escalation_unavailable': True,
-                                    'routine_human_review_fallback': True})
-                            active = policy
-                            save(path, state)
-                            continue
                         state['status'] = 'needs_escalation'
-                        state['summary'] = ('Routine model escalated; ' + ('no paid model configured: ' if paid is None
-                            else 'no rounds left for the paid model: ') + decision['reason'][:3000])
+                        state['summary'] = ('Ollama handed off this assessment; ' + ('no follow-up model is configured: ' if paid is None
+                            else 'the configured follow-up limit was reached: ') + decision['reason'][:3000])
                         state['task_state'] = decision['task_state']
                         state['human_escalation'] = {'reason': state['summary'],
                             'proposed_actions': decision_proposals(decision),
@@ -842,15 +798,15 @@ def main():
                 firewall_operator_handoff = focus_key in (
                     'security_check:broad_vpn_input_acceptance',
                     'security_check:broad_vpn_ipv6_input_acceptance')
-                if decision['action'] == 'report' and (routine_fallback_used or firewall_operator_handoff):
+                if decision['action'] == 'report' and (routine_fallback_used or escalated or firewall_operator_handoff):
                     state['task_state'] = decision['task_state']
                     state['human_escalation'] = {
                         'reason': decision['reason'][:3000],
                         'proposed_actions': decision_proposals(decision),
                         'status': 'awaiting_operator'}
                     state['status'] = 'needs_escalation'
-                    state['summary'] = ('In-house assistance could not produce a reviewable action. Human review is required: '
-                        if routine_fallback_used else 'The AI could not safely advance this firewall finding. Human review is required: ') + decision['reason'][:2500]
+                    state['summary'] = ('The follow-up model could not produce a reviewable action. Human review is required: '
+                        if escalated else 'The AI could not safely advance this firewall finding. Human review is required: ') + decision['reason'][:2500]
                     save(path, state)
                     return
             except ValueError as error:
@@ -860,8 +816,13 @@ def main():
                 snapshot['worker_feedback'] = feedback
                 if round_number < 3:
                     continue
-                state['status'] = 'model_stalled'
-                state['summary'] = feedback
+                state['status'] = 'needs_escalation' if escalated else 'model_stalled'
+                state['summary'] = ('Configured follow-up model could not return a usable assessment. Human review is required: '
+                    if escalated else '') + feedback
+                if escalated:
+                    state['human_escalation'] = {
+                        'reason': state['summary'], 'proposed_actions': routine_proposals[:8],
+                        'status': 'awaiting_operator'}
                 save(path, state)
                 return
             if decision.get('action') == 'reboot':
