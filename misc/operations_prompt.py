@@ -204,7 +204,7 @@ Do not report that already supplied diagnostics still need diagnosing.
 Always assess deployment_status findings, even while another maintenance task runs.
 When resource_pressure.triggered is true, investigate the cause and advance a
 permitted remedy. A completed or deferred reboot does not resolve disk pressure.
-Use current reboot evidence: do not select reboot when reboot.required is false or reboot.blockers is nonempty. A missing service, by itself, is not a reason to reboot; never claim reboot will repair or verify an unrelated not-found service.
+Reboot only when required and blockers are empty. A missing service alone does not justify reboot or mean reboot will fix it.
 If no permitted cleanup target exists, report that concrete prerequisite rather
 than inventing permission to delete logs or database files.
 Distinguish the security/approval agent from the operations agent and the gateway AI.
