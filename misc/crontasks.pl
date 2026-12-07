@@ -268,7 +268,7 @@ sub reportStatus {
 	my %json;
 	$json{"software"} = softwareForReport();
 
-	my $sthSetup = $dbh->prepare("select adminIP as nAdminIp, LPAD(HEX(adminIP), 8, '0') as adminIP, nettmask as aNettmask, LPAD(HEX(nettmask), 8, '0') as nettmask, secondsSinceBoot, TIMESTAMPDIFF(SECOND, dmesgUpdated, NOW()) AS dmesg, inet_ntoa(globalDb1ip) as Db1, inet_ntoa(globalDb2ip) as Db2, inet_ntoa(globalDb3ip) as Db3, systemError, coalesce(systemErrorSeverity,0) as systemErrorSeverity, TIMESTAMPDIFF(SECOND, systemErrorSet, NOW()) AS systemErrorAge, CAST(isGlobalDbServer AS UNSIGNED) as isGlobalDbServer, CAST(hotspot AS UNSIGNED) as hotspot, coalesce(internalNic,'') as internalNic from setup") or die "prepare statement failed: $dbh->errstr()";
+	my $sthSetup = $dbh->prepare("select adminIP as nAdminIp, publicIP as nPublicIp, nettmask as aNettmask, LPAD(HEX(nettmask), 8, '0') as nettmask, secondsSinceBoot, TIMESTAMPDIFF(SECOND, dmesgUpdated, NOW()) AS dmesg, inet_ntoa(globalDb1ip) as Db1, inet_ntoa(globalDb2ip) as Db2, inet_ntoa(globalDb3ip) as Db3, systemError, coalesce(systemErrorSeverity,0) as systemErrorSeverity, TIMESTAMPDIFF(SECOND, systemErrorSet, NOW()) AS systemErrorAge, CAST(isGlobalDbServer AS UNSIGNED) as isGlobalDbServer, CAST(hotspot AS UNSIGNED) as hotspot, coalesce(internalNic,'') as internalNic from setup") or die "prepare statement failed: $dbh->errstr()";
 	$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
 	my $cSetup = $sthSetup->fetchrow_hashref();
 	$sthSetup->finish();
@@ -291,7 +291,22 @@ sub reportStatus {
 	my $agentStatus = agentStatusForReport();
 	$json{"aiAgent"} = $agentStatus if defined $agentStatus;
 
-	$json{"ip"} = (defined $cSetup->{"nAdminIP"}?$cSetup->{"nAdminIP"}+0:0);
+	my $adminIp = netbirdIPv4();
+	my $publicIp = defaultRouteIPv4();
+	my $adminNumber = defined($adminIp) ? unpack('N', Socket::inet_aton($adminIp)) : undef;
+	my $publicNumber = defined($publicIp) ? unpack('N', Socket::inet_aton($publicIp)) : undef;
+	if ((!defined($cSetup->{nAdminIp}) && defined($adminNumber)) ||
+		(defined($cSetup->{nAdminIp}) && (!defined($adminNumber) || $cSetup->{nAdminIp} != $adminNumber)) ||
+		(!defined($cSetup->{nPublicIp}) && defined($publicNumber)) ||
+		(defined($cSetup->{nPublicIp}) && (!defined($publicNumber) || $cSetup->{nPublicIp} != $publicNumber))) {
+		my $updateAddress = $dbh->prepare('UPDATE setup SET adminIP = INET_ATON(?), publicIP = INET_ATON(?)');
+		$updateAddress->execute($adminIp, $publicIp);
+		$updateAddress->finish();
+	}
+	# Keep the stable management identity as the report key; expose the default-route address separately.
+	$json{"ip"} = (defined($adminNumber) ? $adminNumber : 0);
+	$json{"adminIP"} = (defined($adminNumber) ? $adminNumber : 0);
+	$json{"publicIP"} = (defined($publicNumber) ? $publicNumber : 0);
 	$json{"nett"} = (defined $cSetup->{"nNettmask"}?$cSetup->{"nNettmask"}:0);
 	$json{"boot"} = $cSetup->{"secondsSinceBoot"}+0;
 	$json{"msg"} = $cSetup->{"dmesg"};

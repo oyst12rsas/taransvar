@@ -756,8 +756,11 @@ UPDATE setup SET globalDb1ip = INET_ATON('100.68.126.0')
 WHERE isGlobalDbServer = b'0';
 UPDATE setup SET dbVersion = 104;
 
-#******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 105;
+#version 105 (261205)
+# Keep the node's NetBird management identity separate from its Internet route.
+ALTER TABLE setup ADD COLUMN publicIP int(10) unsigned DEFAULT NULL AFTER adminIP;
+UPDATE setup SET publicIP = adminIP WHERE publicIP IS NULL AND adminIP IS NOT NULL;
+UPDATE setup SET dbVersion = 105;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

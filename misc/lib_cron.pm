@@ -393,14 +393,14 @@ sub checkWhoIs {
 
 sub getNewUnknownUnitId {
 	my ($dbh, $szInternalIp) = @_;
-	my $sthSetup = $dbh->prepare("select adminIP, nettmask from setup") or die "prepare statement failed: $dbh->errstr()";
+	my $sthSetup = $dbh->prepare("select internalIP, nettmask from setup") or die "prepare statement failed: $dbh->errstr()";
 	$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
 	#my $bNicsUpdated = 0; #No need to update network devices (and IP address) for all demo records because all records are being updated first time.. (no "where demoId = n in where clause)
 	my $cSetup = $sthSetup->fetchrow_hashref();
 	my $nNettmask = $cSetup->{"nettmask"};
 	my $uintNewIp = unpack("L", inet_aton($szInternalIp));
 	my $description = "";
-	if (($uintNewIp & $nNettmask) == ($cSetup->{"adminIP"} & $nNettmask)) {
+	if (($uintNewIp & $nNettmask) == (($cSetup->{"internalIP"} // 0) & $nNettmask)) {
 		$description = "WG client?";
 	} else {
 		$description = 'Unknown not via DHCP?';
@@ -637,7 +637,7 @@ sub fixDevicesOldWay {
 	if ($cSetup) #Defined in func.pm - Note: Only fetched selected fields
 	{
 		my $bChanged = 0;
-		my $szCurrentExternal = $cSetup->{'adminIP'};
+		my $szCurrentExternal = $cSetup->{'publicIP'};
 		my $szCurrentInternal = $cSetup->{'internalIP'};
 		my $szCurrentExternalNic = $cSetup->{'externalNic'};
 		my $szCurrentInternalNic = $cSetup->{'internalNic'};
@@ -647,8 +647,8 @@ sub fixDevicesOldWay {
 
 		if (0 == 1) { #$szExternalIP ne "" && $szCurrentExternal ne $szExternalIP) {
 			#9d2c59 - ******* Don't change the network setup this way... May ruin correct setup if there's multiple NICs
-			print "****************** About to change adminIP: $szCurrentExternal -> $setExtern\n";  
-			my $szSQL = "update setup set adminIP = $setExtern, internalIP = $setIntern, handled = b'0'";
+			print "****************** About to change publicIP: $szCurrentExternal -> $setExtern\n";
+			my $szSQL = "update setup set publicIP = $setExtern, internalIP = $setIntern, handled = b'0'";
 			my $sth = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
 			$sth->execute() or die "execution failed: $dbh->errstr()";
 			my $szMsg = "";
@@ -659,7 +659,7 @@ sub fixDevicesOldWay {
 				}
 			}
 			if ($szExternalIP ne "") {
-				if (checkChangeSomething($dbh, "IP", "adminIP", $szCurrentExternal, $szExternalIP)) {
+				if (checkChangeSomething($dbh, "IP", "publicIP", $szCurrentExternal, $szExternalIP)) {
 		                	$szMsg = "External IP addresses changed from $szCurrentExternal to $szExternalIP";
 				}
 			}
