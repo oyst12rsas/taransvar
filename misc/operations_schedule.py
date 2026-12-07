@@ -106,7 +106,7 @@ def choose_issue(state, now, requested=False, requested_issue_key=None):
         return requested_issue_key if item and item.get('status') != 'solved' and ai_eligible(item) else None
     # Ignored and locally handled issues never reach the model.
     pending = [item for item in state.get('issues', {}).values()
-               if item.get('status') != 'solved' and ai_eligible(item)]
+               if item.get('status') not in ('solved', 'awaiting_operator') and ai_eligible(item)]
     due = [item for item in pending if isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
     candidates = due or (pending if requested else [])

@@ -849,8 +849,9 @@ issues it can finish with the permitted actions. It gets the first opportunity
 to assess and advance every issue. When it gives up, it returns `action=escalate`
 with a reason and proposed actions. By default, the worker sends that evidence
 to Gatekeeper as `awaiting_operator`; it does not silently switch providers or
-make an extra model call. An operator can review the evidence and proposals, or
-send a candidate back through **Send to in-house AI** for assistance.
+make an extra model call. The issue waits there instead of being retried on the
+normal assessment schedule. An operator can review the evidence and proposals,
+or send a candidate back through **Send to in-house AI** for assistance.
 
 An installation may choose a different follow-up by setting
 `escalation.route` to `configured_model` in

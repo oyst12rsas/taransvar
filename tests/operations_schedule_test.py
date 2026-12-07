@@ -148,6 +148,14 @@ class FairIssueQueueTests(unittest.TestCase):
         state['issues']['reboot:required']['action']='ignore'
         self.assertIsNone(choose_issue(state,100,requested=True,requested_issue_key='reboot:required'))
 
+    def test_operator_handoff_waits_for_a_targeted_request(self):
+        from operations_schedule import choose_issue
+        state=self.state()
+        item=state['issues']['manual:ssh']
+        item.update(status='awaiting_operator',next_action_at=1)
+        self.assertIsNone(choose_issue(state,100))
+        self.assertEqual(choose_issue(state,100,requested=True,requested_issue_key='manual:ssh'),'manual:ssh')
+
     def test_selection_does_not_consume_turn_before_budget_granted(self):
         from operations_schedule import choose_issue, activate_issue
         state=self.state()
