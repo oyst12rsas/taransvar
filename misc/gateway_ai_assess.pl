@@ -7,6 +7,7 @@ use HTTP::Tiny;
 use JSON::PP qw(encode_json decode_json);
 use Time::HiRes qw(time);
 use func;
+use request_trace qw(new_request_trace);
 
 sub read_tarasec_config {
     my %cfg;
@@ -36,8 +37,11 @@ sub response_detail {
 
 sub post_json {
     my ($http,$url,$data) = @_;
+    my $headers = {'content-type'=>'application/json'};
+    $headers->{'X-Request-ID'} = $data->{request_id}
+        if ref($data) eq 'HASH' && ($data->{request_id} // '') =~ /^[a-f0-9]{32}$/;
     return $http->post($url, {
-        headers => {'content-type'=>'application/json'},
+        headers => $headers,
         content => encode_json($data),
     });
 }
@@ -221,7 +225,12 @@ $question .= "\nREQUIRED OUTPUT CONTRACT:\n".
              "botnet_clusters must distinguish member identity classes explicitly.\n";
 
 my $started = time();
-my $assessRes = post_json($http, "$base/aiGatewayAssess.php", {question=>$question});
+my $trace = new_request_trace();
+my $assessRes = post_json($http, "$base/aiGatewayAssess.php", {
+    question=>$question,
+    request_id=>$trace->{request_id},
+    source_ip=>$trace->{source_ip} || 'unknown',
+});
 die "Sponsored gateway AI call failed: ".response_detail($assessRes)."\n"
     unless $assessRes->{success};
 my $reply = eval { decode_json($assessRes->{content}//'') };
@@ -234,6 +243,10 @@ my $elapsed = int(time() - $started + 0.5);
 
 my $localEnvelope = {
     source => 'gateway_local',
+    request_id => $trace->{request_id},
+    source_ip => $trace->{source_ip} || 'unknown',
+    flowise_chat_id => ($reply->{flowise_chat_id}//''),
+    flowise_message_id => ($reply->{flowise_message_id}//''),
     fundingMode => 'tarasec_test',
     gatewayAssessmentId => ($reply->{gatewayAssessmentId}//''),
     quota => $reply->{quota},
@@ -255,6 +268,8 @@ $dbh->disconnect();
 
 my $reportRes = post_json($http, "$base/aiGatewayReport.php", {
     fundingMode => 'tarasec_test',
+    request_id => $trace->{request_id},
+    source_ip => $trace->{source_ip} || 'unknown',
     gatewayAssessmentId => ($reply->{gatewayAssessmentId}//''),
     assessment => $assessment,
     evidenceSummary => \%evidence,

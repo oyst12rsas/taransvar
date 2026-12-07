@@ -13,6 +13,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 from operations_model_errors import read_model_http_error
+from operations_request_trace import new_request_trace
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
@@ -146,11 +147,12 @@ def unfenced(answer):
     return answer
 
 
-def model(policy, prompt):
+def model(policy, prompt, trace=None):
+    trace = trace or new_request_trace()
     provider = policy.get('model_provider', 'flowise')
     if provider == 'openai':
         from operations_model import direct_model
-        return direct_model(policy, prompt, trusted)
+        return direct_model(policy, prompt, trusted, trace=trace)
     if provider != 'flowise':
         raise ValueError('Unknown model provider')
     url = policy.get('model_url', '')
@@ -158,17 +160,25 @@ def model(policy, prompt):
     if (parsed.scheme != 'https' and not (parsed.scheme == 'http' and policy.get('allow_insecure_model_http') is True)) or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError('Configure an HTTPS Flowise agent prediction URL without embedded credentials')
     key = trusted(policy['model_key_file']).read_text().strip()
-    request = urllib.request.Request(url, data=json.dumps({'question': prompt}).encode(),
-        headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
+    payload = {'question': prompt, 'request_id': trace['request_id'],
+               'source_ip': trace.get('source_ip') or 'unknown',
+               'chatId': trace['request_id']}
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(),
+        headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key,
+                 'X-Request-ID': trace['request_id']})
     # Do not follow redirects with the bearer credential.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
     with urllib.request.build_opener(NoRedirect).open(request, timeout=max(30, min(180, int(policy.get("model_timeout_seconds", 180))))) as response:
         body = response.read(256001)
+        trace['flowise_chat_id'] = response.headers.get('x-flowise-chat-id')
+        trace['provider_request_id'] = response.headers.get('x-request-id')
     if len(body) > 256000:
         raise ValueError('Model response too large')
     content = json.loads(body)
+    trace['flowise_chat_id'] = content.get('chatId') or trace.get('flowise_chat_id')
+    trace['flowise_message_id'] = content.get('chatMessageId')
     answer = content.get('text', content.get('answer', ''))
     decision = json.loads(unfenced(answer))
     if not isinstance(decision, dict):
@@ -660,11 +670,17 @@ def main():
             state['model_provider'] = 'openai' if active.get('model_provider') == 'openai' else 'flowise'
             save(path, state)
             request_started = time.monotonic()
+            request_trace = new_request_trace()
             record({'model_request_start': state['model_provider'], 'round': round_number,
+                    'request_id': request_trace['request_id'], 'source_ip': request_trace['source_ip'],
                     'prompt_bytes': len(prompt.encode()),
                     'evidence_supplied': sorted(name for name in collect if name in diagnostic_results)})
-            decision = model(request_policy, prompt)
+            decision = model(request_policy, prompt, request_trace)
             record({'model_request_complete': state['model_provider'],
+                    'request_id': request_trace['request_id'], 'source_ip': request_trace['source_ip'],
+                    'flowise_chat_id': request_trace.get('flowise_chat_id'),
+                    'flowise_message_id': request_trace.get('flowise_message_id'),
+                    'provider_request_id': request_trace.get('provider_request_id'),
                     'duration_seconds': round(time.monotonic() - request_started, 3)})
             state['current_stage'] = 'decision_validation'
 
@@ -885,6 +901,11 @@ def main():
         save(path, state)
     except Exception as error:
         # Do not log HTTP payloads, auth headers or configuration secrets.
+        if state.get('current_stage') == 'model_request' and isinstance(locals().get('request_trace'), dict):
+            record({'model_request_failed': state.get('model_provider'),
+                    'request_id': request_trace.get('request_id'),
+                    'source_ip': request_trace.get('source_ip'),
+                    'error_type': type(error).__name__})
         state['status'] = 'blocked'
         state['error_type'] = type(error).__name__
         state['error_stage'] = state.get('current_stage', 'initialization')
