@@ -685,7 +685,10 @@ sub reportStatus {
 			
 			if ($bUserAgentPost) {
 				my $ua = LWP::UserAgent->new(
-   					timeout => 1,
+					# The central status receiver commits a transaction and returns a
+					# receipt; a one-second timeout caused healthy heartbeats to be
+					# discarded when the DB server was briefly busy.
+					timeout => 5,
 				);
 
 				my $url = "http://$ip/script/statusReport.php";
@@ -700,7 +703,7 @@ sub reportStatus {
 				upgradeReceipt($response, $i == 1);
 
 				if (!$response->is_success) {
-					my $msg = "Status report failed for DB server $1 ($ip): "
+					my $msg = "Status report failed for DB server $ip: "
       					. $response->status_line. "\n".$szReply;
    					addWarningRecord($dbh, $msg);
 					print $msg;
