@@ -784,6 +784,18 @@ def main():
                 record({'command_blocked_by_owner': command_rules.argv_sha256(argv)})
                 save(path, state)
                 return
+            # Demo mode is the owner's authorization for experimental maintenance.
+            # Do not create a per-command approval request for an unclassified
+            # command or a learned default ask. Explicit owner asks remain binding.
+            if (verdict == 'ask' and policy.get('mode') == 'demo'
+                    and (approval_rule is None or (
+                        approval_rule.get('source') == 'learned'
+                        and not approval_rule.get('flag_changed_via')))):
+                record({'demo_command_authorized': {
+                    'argv_sha256': command_rules.argv_sha256(argv),
+                    'issue': state.get('active_issue_key'),
+                    'rule_source': approval_rule.get('source') if approval_rule else 'unmatched'}})
+                verdict = 'run'
             if verdict == 'ask':
                 entry, created = command_flow.ask_for(registry, argv, approval_rule, decision,
                                                       state.get('active_issue_key'), record)

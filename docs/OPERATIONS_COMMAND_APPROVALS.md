@@ -25,7 +25,7 @@ When a command needs a decision, the approver chooses one of five options:
 
 So a rule in the command list carries one of three flags: `always_run`, `always_ask` or `never`. Strictness order: `never` > `always_ask` > `always_run`.
 
-**A command the model proposes that matches no rule** is added as an exact rule with the flag `always_ask`, and then asked about.
+**A command the model proposes that matches no rule** is added as an exact learned rule. In Demo mode, an unmodified learned rule follows the owner's Demo authorization and runs through the normal validation and quiet-time checks; in other modes it is asked about. An owner can make a learned rule explicitly `always_ask` or `never`.
 
 **A command that matches a `never` rule** is not asked about. The worker tells the model, as a fixed correction, that the owner blocked that command, so the model picks another step. The event is recorded.
 
@@ -137,7 +137,8 @@ Unverified channels may offer only the choices listed for them in the authority 
 2. The worker matches the command against the DB rules, cross-checked with the root record:
    - **`never`:** feedback to the model, record the event, stop.
    - **`always_run`** (and present in the root record): the normal mode and quiet-time gates, run, verify.
-   - **`always_ask`**, or no match (then insert an exact `always_ask` rule): write the pending ask to the root record, then to the DB, then post it to the configured approver role's identities on their channels. An AI ask waits `ai_delay_seconds`. The issue shows `awaiting_approval`, and other issues keep being checked meanwhile.
+   - In **Demo**, an unclassified command or an untouched learned rule uses the owner's mode authorization and the normal validation and quiet-time gates. Explicit owner `always_ask` and `never` choices still apply. The worker records the authorization and result.
+   - In **Production**, an unclassified command is added as an exact learned `always_ask` rule. An explicit **`always_ask`** in any mode writes a pending ask to the root record, then to the DB, then posts it to the configured approver role's identities on their channels. An AI ask waits `ai_delay_seconds`. The issue shows `awaiting_approval`, and other issues keep being checked meanwhile.
 3. A decision arrives and is verified (section 5):
    - **No:** not run.
    - **Never:** not run, and the rule becomes `never`.

@@ -105,6 +105,9 @@ class Registry:
             try:
                 rule = oc.normalize_rule({'argv': row.get('argv'), 'params': row.get('params') or {},
                                           'flag': row.get('flag')}, row.get('source') or 'local')
+                # Distinguish an untouched learned rule from an owner's explicit
+                # always_ask decision. Demo automation may honor the former only.
+                rule['flag_changed_via'] = row.get('flag_changed_via')
             except (ValueError, TypeError, AttributeError):
                 findings.append(('invalid_rule_row', str(row.get('key'))[:64]))
                 continue
