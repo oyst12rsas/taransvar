@@ -14,15 +14,16 @@ without role, mode or per-component prompts. Merely having tarasecfw.conf does
 not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
-A manual invocation skips the quiet-activity and idle-session checks. On test
-units (cohort `canary` in the central rollout decision) the scheduled 03:00 run
-also skips them, and skips the AI collaboration freeze: a test unit upgrades every
-night no matter what, so a busy demo, an open SSH session or a tunnel never holds
-a candidate back. Fleet units' scheduled runs and invocations with `--automatic`
-still require quiet activity, inactive sessions and no open freeze. All paths respect paused rollouts, test cohorts, the 24-hour
-promotion gate, failed candidates and missing local credentials. A held check
-reports its reason instead of asking for a terminal decision. Initial secrets,
-manager/key enrollment and experimental kernel testing remain explicit setup.
+A manual invocation skips the quiet-activity and idle-session checks. It also
+overrides the automatic test-cohort promotion delay and runs tasks marked
+`being_tested` on the requested node. The central pause, failed-candidate hold,
+AI collaboration freeze, and local prerequisites still apply. Scheduled fleet
+runs and invocations with `--automatic` keep the quiet-activity, inactive-session,
+freeze and promotion checks. Test-cohort nightly runs continue to skip activity
+checks and the collaboration freeze. Local tasks marked for manual installation
+or local testing remain withheld. A held check reports its reason instead of
+asking for a terminal decision. Initial secrets and manager/key enrollment remain
+explicit setup.
 
 `--plan`, `--status` and `--help` remain read-only. `--enable-daily` configures
 the same scheduler without an immediate run; `--roles` can set the first scope.
