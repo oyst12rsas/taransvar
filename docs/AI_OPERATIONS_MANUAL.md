@@ -223,15 +223,13 @@ command as its recovery plan:
 3. set the IPv6 INPUT policy to DROP once the explicit IPv6 rules exist;
 4. persist with `netfilter-persistent save`.
 
-In Demo mode, selecting the mode authorizes unclassified experimental commands
-without a second per-command approval. Explicit `always_ask` and `never` rules
-remain in force; unknown commands and untouched learned asks run only after
-normal validation, quiet-time and one-command-per-assessment checks. Production
-does not offer experimental commands and retains its confirmation policy. Risk
-alone is not a reason to report a blocker, because leaving the VPN interface
-fully open is also a risk. Chain flushes stay blocked by the base rule pack, and
-rules must not bypass the SSH gate chains for `SSH_PORT`. See
-`docs/OPERATIONS_COMMAND_APPROVALS.md` for explicit approval rules.
+Every command goes through command approvals (`docs/OPERATIONS_COMMAND_APPROVALS.md`),
+so the operator approves each step. Risk alone is not a reason to report a
+blocker, because leaving the VPN interface fully open is also a risk. Chain
+flushes stay blocked by the base rule pack, and rules must not bypass the SSH
+gate chains for `SSH_PORT`. The command action exists only where commands
+are enabled (demo mode). In other modes the worker cannot run these steps, and
+the change stays with the operator.
 
 Add this to the Flowise Response Prompt (the worker also supplies it):
 Allow action diagnostic in addition to report, procedure and reboot. For a

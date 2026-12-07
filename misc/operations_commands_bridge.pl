@@ -82,8 +82,8 @@ sub sync_commands {
 
     my $decode = sub { my ($text) = @_; my $v = eval { $JSON->decode($text) }; return $v };
     my @rules = map { {key=>$_->{ruleKey}, argv=>$decode->($_->{argvTemplate}), params=>$decode->($_->{params}),
-                       flag=>$_->{flag}, source=>$_->{source}, flag_changed_via=>$_->{flagChangedVia}} }
-        @{ $db->selectall_arrayref('SELECT ruleKey,argvTemplate,params,flag,source,flagChangedVia FROM operationsCommand LIMIT 20000', {Slice=>{}}) };
+                       flag=>$_->{flag}, source=>$_->{source}} }
+        @{ $db->selectall_arrayref('SELECT ruleKey,argvTemplate,params,flag,source FROM operationsCommand LIMIT 20000', {Slice=>{}}) };
     my @asks = map { {ask_id=>$_->{askId}, argv=>$decode->($_->{argv}), argv_sha256=>$_->{argvSha256},
                       approver=>$_->{approverRole}, decision=>$_->{decision}, outcome=>$_->{outcome}, decided_by=>$_->{decidedBy},
                       decided_via=>$_->{decidedVia}, decided_at=>$_->{decidedAt}} }
