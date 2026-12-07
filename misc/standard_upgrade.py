@@ -1138,6 +1138,9 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
         if cleanup.returncode:
             print('Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic')
+        # Older installers added a DHCP server to every machine; turn off unused ones.
+        if subprocess.run(['python3', str(REPO / 'misc/disable_unused_dhcp.py')]).returncode:
+            print('Unused DHCP check failed. Retry: sudo python3 misc/disable_unused_dhcp.py')
         # The manager SSH timer runs a separate installed copy; refresh it when present.
         if Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php').exists():
             run(['bash', REPO / 'misc/setup_manager_ssh.sh', '--refresh-only'])
