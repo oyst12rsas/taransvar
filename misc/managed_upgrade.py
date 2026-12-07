@@ -230,7 +230,6 @@ def active(*units):
 
 def healthy(name, u, policy):
     if name == 'tarakernel':
-        if not Path('/sys/module/tarakernel').is_dir(): return False
         kernels = [p.name[8:] for p in Path('/boot').glob('vmlinuz-*') if p.is_file()]
         if not kernels: return False
         target = kernels[0]
