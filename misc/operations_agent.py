@@ -162,13 +162,13 @@ def model(policy, prompt, trace=None):
     key = trusted(policy['model_key_file']).read_text().strip()
     source_ip = trace.get('source_ip') or 'unknown'
     # The Flowise socket adapter forwards only `question` to the dispatcher.
-    # Keep trace metadata in that forwarded value as a JSON array so the next
+    # Keep trace metadata in that forwarded value as a JSON object so the next
     # hop can recover it without relying on proxy-derived client IP headers.
-    question = json.dumps([
-        {'type': 'tarasec_request_trace', 'version': 1,
-         'request_id': trace['request_id'], 'source_ip': source_ip},
-        prompt,
-    ], ensure_ascii=False, separators=(',', ':'))
+    question = json.dumps({
+        'type': 'tarasec_request_trace', 'version': 1,
+        'request_id': trace['request_id'], 'source_ip': source_ip,
+        'question': prompt,
+    }, ensure_ascii=False, separators=(',', ':'))
     payload = {'question': question, 'request_id': trace['request_id'],
                'source_ip': source_ip,
                'chatId': trace['request_id']}
