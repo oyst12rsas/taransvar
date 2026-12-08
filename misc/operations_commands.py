@@ -304,6 +304,9 @@ def new_ask(record, argv, rule, decision, issue_key, authority, now=None):
     return entry
 
 
+MAINTENANCE_QUESTION = ['/usr/local/lib/tarasec-operations/owner-choice', 'core-upgrades']
+
+
 def verify_decision(entry, row, authority, now=None):
     """Return the accepted choice, or raise ValueError with a fixed reason."""
     now = time.time() if now is None else now
@@ -312,6 +315,10 @@ def verify_decision(entry, row, authority, now=None):
     if now > entry['deadline']:
         raise ValueError('Ask expired')
     choice, via = row.get('decision'), row.get('decided_via')
+    if entry['argv'] == MAINTENANCE_QUESTION:
+        if (via != 'gatekeeper' or choice not in ('run', 'no')
+                or choice not in channel_choices(authority, entry['approver']).get(via, [])):
+            raise ValueError('Maintenance choice requires an allowed Gatekeeper answer')
     if entry.get('manual_review') and (via == 'ai' or choice not in ('no', 'run')):
         raise ValueError('Reopened ask requires a manual one-time decision')
     if via == 'ai':

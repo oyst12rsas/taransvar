@@ -1405,6 +1405,17 @@ def print_upgrade_details(state):
         print('Host mode is not configured; finish explicit mode setup before enabling automatic maintenance.')
 
 
+def manual_core_upgrade_preference():
+    from managed_upgrade import POLICY, private_json
+    if POLICY.exists():
+        return False
+    try:
+        state = private_json(Path('/var/lib/tarasec-operations/state.json'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(state, dict) and state.get('maintenance_upgrade_choice') == 'manual'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('upgrade',))
@@ -1447,6 +1458,12 @@ def main(argv=None):
                     print(error)
                     return 1
         return 0
+    if (not any((args.enable_daily, args.assign_roles, args.interactive, args.automatic,
+                 args.configure_activity, args.configure_operations, args.configure_ssh_window,
+                 args.mode, args.review_declined, args.status, args.plan))
+            and manual_core_upgrade_preference()):
+        args.standalone = True
+        print('Core upgrade preference: Manual. Running the standalone core upgrade.')
     state = load_state()
     roles = args.roles.split(',') if args.roles else (state.get('roles') or detect_roles())
     if not roles or any(r not in ROLES for r in roles): parser.error('Invalid roles')

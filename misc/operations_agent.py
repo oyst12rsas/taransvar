@@ -279,6 +279,63 @@ def owner_block_feedback(decision, registry):
     return None
 
 
+def missing_upgrade_timer():
+    result = run(['/usr/bin/systemctl', 'show', 'tarasec-managed-upgrade.timer',
+                  '--property=LoadState', '--value'])
+    return result['output'].strip() == 'not-found'
+
+
+def maintenance_owner_question(state, policy, registry, now, persist, record):
+    """Report the finding and obtain a bounded recommendation before presenting the choice."""
+    mode = Path('/etc/tarasec-deployment-mode')
+    configured = mode.is_file() and mode.read_text().strip() in ('demo', 'production')
+    missing = missing_upgrade_timer()
+    choice = state.get('maintenance_upgrade_choice')
+    findings = {}
+    if not configured:
+        description = 'Operations maintenance mode is unconfigured.'
+        if missing:
+            description += ' The automatic core upgrade timer is not installed.'
+            if choice == 'automatic':
+                description += ' The owner selected Automatic. A local administrator must run sudo tarasec upgrade --enable-daily.'
+            elif choice == 'manual':
+                description += ' The owner chose to keep core upgrades manual.'
+        findings['mode_unconfigured'] = description
+    observe_issues(state, 'maintenance', findings, now)
+    persist()
+    if configured or not missing or choice or registry is None:
+        return
+    # Ask the model once for this setup finding. The only supported reply
+    # is a proposal to present the fixed question. Local evidence also
+    # permits presenting it if the model is unavailable or returns bad data.
+    if (not state.get('maintenance_question_assessment_id')
+            and policy.get('model_provider', 'flowise') == 'flowise'
+            and reserve_call(state, policy, now)):
+        trace = new_request_trace()
+        state['maintenance_question_assessment_id'] = trace['request_id']
+        prompt = json.dumps({'type': 'tarasec_owner_question', 'version': 1,
+                             'topic_key': command_flow.MAINTENANCE_ISSUE,
+                             'core_upgrade_timer': 'not_found'})
+        persist()
+        try:
+            decision = model(policy, prompt, trace)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            record({'maintenance_question_assessment_failed': trace['request_id'],
+                    'error_type': type(error).__name__})
+        else:
+            proposed = decision == {'action': 'ask_owner', 'question_id': 'core_upgrade_schedule'}
+            record({'maintenance_question_assessment': trace['request_id'], 'valid_proposal': proposed})
+    try:
+        command_flow.ask_for(
+            registry, command_flow.MAINTENANCE_QUESTION, None,
+            {'reason': 'Choose how this node receives core upgrades.',
+             'expected_result': 'Automatic requests local enrollment. Manual keeps scheduled core upgrades off.',
+             'recovery_plan': 'Deployment mode and reboot permissions remain separate.'},
+            command_flow.MAINTENANCE_ISSUE, record)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        record({'maintenance_question_sync_failed': type(error).__name__})
+
+
 def start_command_approvals(state, policy, path, record):
     """Sync approvals, report tampering, apply verified decisions and run approved commands.
 
@@ -297,7 +354,15 @@ def start_command_approvals(state, policy, path, record):
         ran = []
         for entry in approved:
             evidence = report_evidence.owned(entry['ask_id'])
-            if evidence is not None:
+            if entry['argv'] == command_flow.MAINTENANCE_QUESTION:
+                if entry.get('issue_key') != command_flow.MAINTENANCE_ISSUE or not missing_upgrade_timer():
+                    outcome = {'outcome': 'maintenance_choice_stale'}
+                else:
+                    automatic = entry['choice'] == 'run'
+                    state['maintenance_upgrade_choice'] = 'automatic' if automatic else 'manual'
+                    save(path, state)
+                    outcome = {'outcome': 'local_enrollment_required' if automatic else 'manual_recorded'}
+            elif evidence is not None:
                 # A read-only diagnostic the report AI asked for: its output goes
                 # back to the dispatcher, so it has its own runner.
                 outcome = report_evidence.run_approved(evidence, entry, run, record)
@@ -456,6 +521,8 @@ def main():
     evidence_run = {}
 
     try:
+        state['current_stage'] = 'maintenance_owner_question'
+        maintenance_owner_question(state, policy, registry, now, lambda: save(path, state), record)
         state['current_stage'] = 'snapshot'
         save(path, state)
         # Bounded, explicit inspection outputs only; never send arbitrary logs/configs.
@@ -809,6 +876,8 @@ def main():
             if state.get('command_pending'):
                 raise ValueError('Interrupted command requires owner reconciliation before more commands: run operations_agent.py --reconcile after checking it')
             argv = validate_command(decision, policy)
+            if argv == command_flow.MAINTENANCE_QUESTION:
+                raise ValueError('The maintenance question requires local detection')
             if read_only_command(argv, diagnostic_results):
                 record({'read_only_command_start': argv})
                 result = run(argv, 20)
