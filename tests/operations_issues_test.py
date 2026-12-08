@@ -20,7 +20,12 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(item['status'], 'solved')
         observe(state, 'service', {'a.service': 'Failed'}, 40)
         self.assertEqual(item['status'], 'open')
-        self.assertEqual(item['history'][-1]['kind'], 'reopened')
+        self.assertEqual(item['history'][-1]['kind'], 'flapping')
+        observe(state, 'service', {}, 50)
+        observe(state, 'service', {'a.service': 'Failed again'}, 60)
+        self.assertEqual(item['seen_count'], 4)
+        self.assertEqual([event['kind'] for event in item['history']],
+                         ['discovered', 'progress', 'verified_solved', 'flapping'])
 
     def test_failed_command_remains_pending_and_retries(self):
         state = {}
