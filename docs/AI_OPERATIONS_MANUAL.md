@@ -212,24 +212,13 @@ and records each finding as a `security_check:<finding>` issue, for example
 not evidence, so it neither opens nor closes issues. An issue closes only when a
 fresh assessment stops reporting it.
 
-For a broad VPN INPUT finding the model uses the read-only `firewall_input`
-diagnostic: IPv4/IPv6 INPUT rules with packet counters, `iptables -S INPUT`,
-TCP/UDP listeners and the configured `WAN_INTERFACE` and `SSH_PORT`. It then
-proposes the narrowing as commands, one per step, each with the exact restore
-command as its recovery plan:
-
-1. insert explicit ACCEPT rules on the VPN interface for the ports that carry traffic;
-2. delete the exact `-A INPUT -i <interface> -j ACCEPT` rule (IPv4 and IPv6 separately);
-3. set the IPv6 INPUT policy to DROP once the explicit IPv6 rules exist;
-4. persist with `netfilter-persistent save`.
-
-Every command goes through command approvals (`docs/OPERATIONS_COMMAND_APPROVALS.md`),
-so the operator approves each step. Risk alone is not a reason to report a
-blocker, because leaving the VPN interface fully open is also a risk. Chain
-flushes stay blocked by the base rule pack, and rules must not bypass the SSH
-gate chains for `SSH_PORT`. The command action exists only where commands
-are enabled (demo mode). In other modes the worker cannot run these steps, and
-the change stays with the operator.
+Broad IPv4 and IPv6 VPN INPUT findings are handed to the node owner with
+configuration instructions. A handoff finishes the agent's handling. The
+finding remains pending until fresh firewall evidence verifies the fix. On a
+gateway, decide whether to keep blanket IPv6 acceptance on the VPN interface.
+If the owner chooses to remove it, review any manually configured service
+exceptions and apply the existing `firewall.sh --ipv6-only` procedure.
+On regular nodes, review the NetBird rules with the owner. See [Gateway IPv6 INPUT policy](GATEWAY_IPV6_INPUT.md).
 
 Add this to the Flowise Response Prompt (the worker also supplies it):
 Allow action diagnostic in addition to report, procedure and reboot. For a

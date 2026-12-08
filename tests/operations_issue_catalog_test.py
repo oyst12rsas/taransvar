@@ -61,10 +61,30 @@ class ShippedCatalogTests(unittest.TestCase):
                 self.assertTrue((ROOT / doc).is_file(), pattern + ' refers to missing ' + doc)
 
     def test_shipped_defaults_keep_today_behaviour(self):
-        # Only being_tested tasks are ignored by default; everything else still goes to the AI.
         actions = {p: e['action'] for p, e in self.catalog['entries'].items()}
-        self.assertEqual({p for p, a in actions.items() if a != 'send_inhouse_ai'}, {'upgrade_task:operations'})
+        self.assertEqual({p: a for p, a in actions.items() if a != 'send_inhouse_ai'}, {
+            'upgrade_task:operations': 'ignore',
+            'security_check:broad_vpn_input_acceptance': 'escalate_manual',
+            'security_check:broad_vpn_ipv6_input_acceptance': 'escalate_manual',
+        })
         self.assertEqual(self.catalog['unknown_action'], 'send_inhouse_ai')
+
+    def test_ipv6_handoff_stops_ai_work_until_fresh_verification(self):
+        state = {}
+        key = 'broad_vpn_ipv6_input_acceptance'
+        observe(state, 'security_check', {key: 'Broad VPN IPv6 INPUT acceptance'}, 100)
+        annotate(state, self.catalog, ['gateway'])
+        annotate(state, self.catalog, ['gateway'])
+        issue = state['issues']['security_check:' + key]
+        self.assertEqual(issue['status'], 'pending')
+        self.assertIn('Allow all inbound IPv6 traffic from the VPN interface?', issue['blocker'])
+        self.assertIn('firewall.sh --ipv6-only', issue['blocker'])
+        self.assertEqual([e['kind'] for e in issue['history']], ['discovered', 'manual_handoff'])
+        self.assertIsNone(choose_issue(state, 101))
+        observe(state, 'security_check', {}, 102, complete=False)
+        self.assertEqual(issue['status'], 'pending')
+        observe(state, 'security_check', {}, 103)
+        self.assertEqual(issue['status'], 'solved')
 
     def test_generated_document_is_current(self):
         self.assertEqual((ROOT / 'docs/ISSUES.md').read_text(), markdown(self.catalog) + '\n',
@@ -140,7 +160,7 @@ class LocalCatalogTests(unittest.TestCase):
             'entries': {'security_check:broad_vpn_ipv6_input_acceptance': {
                 'roles': {'gateway': {'action': 'handle_locally', 'handler': 'narrow'}}}}})
         key = 'security_check:broad_vpn_ipv6_input_acceptance'
-        self.assertEqual(resolve(catalog, key, ['database'])['action'], 'send_inhouse_ai')
+        self.assertEqual(resolve(catalog, key, ['database'])['action'], 'escalate_manual')
         gateway = resolve(catalog, key, ['database', 'gateway'])
         self.assertEqual((gateway['action'], gateway['handler'], gateway['role']), ('handle_locally', 'narrow', 'gateway'))
 

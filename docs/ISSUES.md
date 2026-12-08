@@ -11,6 +11,7 @@ what happens to it:
 | `ignore` | Shown, but not worked on. Needs a reason. |
 | `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |
 | `send_inhouse_ai` | Sent to the AI this unit is configured to use. |
+| `escalate_manual` | Handed to the operator. A fresh check verifies resolution. |
 
 Keys not listed here get `send_inhouse_ai`. An entry `category:*`
 covers every key in that category without an entry of its own.
@@ -276,20 +277,18 @@ an operator with the evidence and the remaining blocker.
 
 **All IPv4 traffic from the VPN interface is accepted**
 
-- Action: `send_inhouse_ai`
+- Action: `escalate_manual`
 - Raised by: agent_approval_worker.py: health()
-- Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
-- How to fix: The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.
+- How to fix: Manual handoff to the node owner. Confirm recovery access and the VPN services this host needs. For a TaraSec gateway, back up the firewall and /etc/tarasecfw.conf, set SSH_ALLOWED_SOURCES to the trusted IPv4 management addresses, and review TCP_PORTS and UDP_PORTS. With rollback ready, run sudo bash ~/taransvar/misc/firewall.sh, then verify access from a second session. On a regular node, review the earlier blanket INPUT rule and NetBird ACLs with the owner. The node-mode script only adds logging.
 - Solved when: The next server manager assessment no longer reports the finding.
 
 ### `security_check:broad_vpn_ipv6_input_acceptance`
 
 **All IPv6 traffic from the VPN interface is accepted**
 
-- Action: `send_inhouse_ai`
+- Action: `escalate_manual`
 - Raised by: agent_approval_worker.py: health()
-- Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
-- How to fix: On a gateway, firewall_ipv6.sh replaces the broad rule with explicit IPv6 rules: back up with ip6tables-save, schedule a rollback, run sudo bash misc/firewall.sh --ipv6-only, check connectivity, then save to /etc/iptables/rules.v6 and cancel the rollback (docs/GATEWAY_IPV6_INPUT.md). On other units, narrow the rule by hand the same way as for IPv4.
+- How to fix: Manual handoff to the node owner. Allow all inbound IPv6 traffic from the VPN interface? Yes: keep the blanket rule only as an explicit owner decision; the broad-access finding remains visible. No: remove the blanket allowance. On a gateway, review any service exceptions manually in /etc/tarasecfw.conf, confirm recovery access, back up IPv6 rules and prepare rollback, then run sudo bash ~/taransvar/misc/firewall.sh --ipv6-only. Verify required connectivity before persisting. On a regular node, review the blanket INPUT rule and NetBird ACLs with the owner; the node-mode script only adds logging.
 - Solved when: The next server manager assessment no longer reports the finding.
 
 ### `security_check:ipv6_input_policy_accepts_traffic_by_default`
