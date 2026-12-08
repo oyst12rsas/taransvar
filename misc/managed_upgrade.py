@@ -25,6 +25,11 @@ INSTALL = Path('/usr/local/lib/tarasec-upgrade')
 CORE = ('telemetry', 'tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
         'ssh-key', 'ssh-auth', 'ssh-window', 'honeypot')
 SHA = re.compile(r'[a-f0-9]{40}')
+# Components whose health check proves the release's version is in place, so no
+# recorded fingerprint is needed to skip them.
+EFFECTIVE_ONLY = ('database', 'tarakernel', 'ssh-key', 'ssh-auth', 'ssh-window')
+# Exit code of install_tarakernel_dkms.sh for a missing prerequisite (dkms, make, headers).
+DKMS_PREREQUISITE = 3
 HEALTH_FAILED = 'Post-deployment health failed'
 PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dmesg.pl',
                        'misc/worker_conntrack.pl', 'misc/systemd/worker_read_dmesg.service',
@@ -116,7 +121,8 @@ def retry_when_due():
     due = scheduler.get('retry_at')
     if scheduler.get('status') != 'waiting' or type(due) not in (int, float) or time.time() < due: return False
     # Claim it first, so a run which ends without a new notice is not started every minute.
-    scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300])
+    keep = {k: scheduler[k] for k in ('fetch_failing_since',) if k in scheduler}
+    scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300], **keep)
     subprocess.run(['systemctl', 'start', '--no-block', 'tarasec-managed-upgrade.service'], check=False)
     return True
 
@@ -228,6 +234,35 @@ def active(*units):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 for unit in units)
 
 
+def tarakernel_source_version(repo):
+    """DKMS version of the release's module source, as the installer names it."""
+    answer = run(['bash', Path(repo)/'misc/install_tarakernel_dkms.sh', '--print-version'],
+                 capture_output=True, timeout=30).stdout.strip()
+    if not re.fullmatch(r'src-[a-f0-9]{12}', answer): raise ValueError('Invalid tarakernel source version')
+    return answer
+
+
+def tarakernel_installed(kernel, version):
+    """The DKMS build of this exact version is installed for the kernel and loadable."""
+    module = subprocess.run(['modinfo', '-k', kernel, '-F', 'vermagic', 'tarakernel'],
+                            capture_output=True, text=True, timeout=20)
+    dkms = subprocess.run(['dkms', 'status', '-m', 'tarakernel', '-k', kernel],
+                          capture_output=True, text=True, timeout=20)
+    dependencies = subprocess.run(['modprobe', '--dry-run', '--set-version', kernel, 'tarakernel'],
+                                  capture_output=True, text=True, timeout=20)
+    prefix = 'tarakernel/' + version + ', ' + kernel + ',' if version else 'tarakernel/'
+    installed = any(line.startswith(prefix) and (version or kernel in line) and line.rstrip().endswith((': installed', ': installed (Original modules exist)'))
+                    for line in dkms.stdout.splitlines())
+    return (module.returncode == 0 and module.stdout.split()[:1] == [kernel]
+            and dkms.returncode == 0 and installed and dependencies.returncode == 0)
+
+
+def working(name, u, policy):
+    """The component does its job now, even if a newer version is waiting to be installed."""
+    if name == 'tarakernel': return Path('/sys/module/tarakernel').is_dir()
+    return healthy(name, u, policy)
+
+
 def healthy(name, u, policy):
     if name == 'tarakernel':
         kernels = [p.name[8:] for p in Path('/boot').glob('vmlinuz-*') if p.is_file()]
@@ -238,17 +273,14 @@ def healthy(name, u, policy):
                                    capture_output=True, timeout=10)
             if newer.returncode == 0: target = candidate
         try:
-            module = subprocess.run(['modinfo', '-k', target, '-F', 'vermagic', 'tarakernel'],
-                                    capture_output=True, text=True, timeout=20)
-            dkms = subprocess.run(['dkms', 'status', '-m', 'tarakernel', '-k', target],
-                                  capture_output=True, text=True, timeout=20)
-            dependencies = subprocess.run(['modprobe', '--dry-run', '--set-version', target, 'tarakernel'],
-                                          capture_output=True, text=True, timeout=20)
-            installed = any(target in line and line.rstrip().endswith((': installed', ': installed (Original modules exist)'))
-                            for line in dkms.stdout.splitlines())
-            return (module.returncode == 0 and module.stdout.split()[:1] == [target]
-                    and dkms.returncode == 0 and installed and dependencies.returncode == 0)
-        except (OSError, subprocess.SubprocessError): return False
+            # Current means this release's source is installed for the running and newest kernels.
+            # The post-deployment check has no module source: it uses the version recorded at deployment
+            # (a target written before versioned builds accepts any installed version).
+            version = getattr(u, 'TARAKERNEL_VERSION', None)
+            if version is None and (Path(u.REPO)/'misc/install_tarakernel_dkms.sh').is_file():
+                version = tarakernel_source_version(u.REPO)
+            return all(tarakernel_installed(kernel, version) for kernel in dict.fromkeys((os.uname().release, target)))
+        except (OSError, ValueError, subprocess.SubprocessError): return False
     if name == 'telemetry':
         try:
             result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
@@ -309,9 +341,17 @@ class Prerequisite(Exception): pass
 def apply_component(name, u, policy, backup):
     # All adapters are noninteractive. A missing real prerequisite is an issue, not an input prompt.
     if name == 'tarakernel':
-        run(['bash', u.REPO/'misc/install_tarakernel_dkms.sh', '--managed-upgrade'])
-        return {'dkms': 'installed_for_running_and_next_kernel', 'running_module_reloaded': False,
-                'reboot_requested': False}
+        answer = subprocess.run(['bash', str(u.REPO/'misc/install_tarakernel_dkms.sh'), '--managed-upgrade'],
+                                capture_output=True, text=True, timeout=1800)
+        if answer.returncode == DKMS_PREREQUISITE:
+            raise Prerequisite((answer.stderr.strip().splitlines() or ['DKMS prerequisite missing'])[-1][:160])
+        if answer.returncode:
+            error = subprocess.CalledProcessError(answer.returncode, 'install_tarakernel_dkms.sh')
+            error.safe_reason = 'DKMS installation failed: ' + (answer.stderr.strip().splitlines() or ['no output'])[-1][:120]
+            raise error
+        return {'dkms': 'installed_for_running_and_next_kernel', 'version': tarakernel_source_version(u.REPO),
+                'running_module_reloaded': False, 'reboot_requested': False,
+                'active_after_reboot': 'next reboot' in answer.stdout}
     if name == 'telemetry':
         run(['python3', u.REPO/'misc/install_telemetry_workers.py'])
         return {'collectors': 'installed_and_active'}
@@ -338,10 +378,10 @@ def apply_component(name, u, policy, backup):
         run(['bash', u.REPO/'misc/setup_ssh_honeypot.sh', '--refresh-only'])
         return {'administrator_ssh': 'unchanged', 'honeypot': 'installed_or_refreshed'}
     if name == 'taralink' and not Path('/usr/local/sbin/taralink').exists():
-        # The legacy combined installer also installs a kernel module. Never let
-        # a ready taralink task silently deploy a requires_local_testing kernel.
+        # The legacy combined installer also installs a kernel module. taralink only
+        # starts on a unit where the tarakernel task has already loaded the module.
         if not Path('/sys/module/tarakernel').is_dir():
-            raise Prerequisite('A locally tested tarakernel must be installed before starting taralink')
+            raise Prerequisite('tarakernel must be installed and loaded before starting taralink')
         helper=shutil.which('mariadb_config') or shutil.which('mysql_config')
         if not helper: raise Prerequisite('MariaDB build headers are missing')
         import shlex
@@ -378,6 +418,7 @@ def apply_component(name, u, policy, backup):
 def converge(policy, revision, generation, repo, cohort='fleet'):
     import standard_upgrade as u
     u.REPO = repo
+    u.TARAKERNEL_VERSION = None  # converge has the source and computes it
     state = u.load_state()
     previous_result = state.get('managed_upgrade', {})
     if state.get('roles') != policy['roles']: raise ValueError('Assigned roles changed; explicit reassignment required')
@@ -397,21 +438,22 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
         record(result)
         for task in excluded:
             name=task['component']
+            ok=False
             try:
                 current=healthy(name,u,policy)
                 old=state.get('features',{}).get(name,{})
-                effective_only=name in ('database','ssh-key','ssh-auth','ssh-window')
-                if current and (effective_only or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
+                if current and (name in EFFECTIVE_ONLY or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
                     continue
+                ok=current or working(name,u,policy)
             except (OSError,ValueError,KeyError,subprocess.SubprocessError): pass
-            result['withheld_tasks'].append(task)
+            # working tells central whether this is a broken component or only a waiting update.
+            result['withheld_tasks'].append(dict(task,working=ok))
         for name in selected:
             old = state.setdefault('features', {}).get(name, {})
             content = fingerprint(repo, name)
             try:
-                working = healthy(name, u, policy)
-                effective_only = name in ('database', 'ssh-key', 'ssh-auth', 'ssh-window')
-                if working and (effective_only or component_unchanged(policy,old,revision,name,content)):
+                current = healthy(name, u, policy)
+                if current and (name in EFFECTIVE_ONLY or component_unchanged(policy,old,revision,name,content)):
                     state['features'][name]=dict(old,status='completed',managed_fingerprint=content,installed_version=release['version'],installed_revision=revision)
                     u.save(state)
                     continue
@@ -424,7 +466,10 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 u.save(state)
             except Prerequisite as error:
                 result['pending'].append({'component':name, 'reason':str(error)})
-                result['withheld_tasks'].append({'component':name,'state':'requires_local_testing' if name in ('tarakernel','ssh-auth','ssh-window') else 'requires_manual_installation'})
+                try: ok = working(name, u, policy)
+                except (OSError, ValueError, KeyError, subprocess.SubprocessError): ok = False
+                result['withheld_tasks'].append({'component':name,'working':ok,
+                    'state':'requires_local_testing' if name in ('ssh-auth','ssh-window') else 'requires_manual_installation'})
                 # Stop dependents after a missing core dependency; never run against a guessed schema.
                 if name in ('database', 'runtime', 'google'): break
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -456,7 +501,9 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 destination.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copyfile(source,destination)
             shutil.copyfile(repo/'misc/install.sql',health_source/'install.sql')
-            atomic(INSTALL/'health-target.json',dict(revision=revision,generation=generation,features=selected))
+            target=dict(revision=revision,generation=generation,features=selected)
+            if 'tarakernel' in selected: target['tarakernel_version']=tarakernel_source_version(repo)
+            atomic(INSTALL/'health-target.json',target)
     return result
 
 
@@ -478,6 +525,9 @@ def check_health(policy):
             if (target.get('revision'),target.get('generation'))!=(result.get('revision'),result.get('generation')):
                 raise ValueError('Health target mismatch')
             u.REPO=INSTALL/'health-source'
+            version=target.get('tarakernel_version')
+            if version is not None and not re.fullmatch(r'src-[a-f0-9]{12}',str(version)): raise ValueError('Invalid tarakernel version')
+            u.TARAKERNEL_VERSION=version
             failed=[name for name in target['features'] if not healthy(name,u,policy)]
         except (OSError,ValueError,KeyError,subprocess.SubprocessError): failed=['health_evidence']
         result['health']={'ok':not failed,'checked_at':time.time()}
@@ -496,9 +546,31 @@ def check_health(policy):
 
 class DailyBlocked(ValueError):
     def __init__(self, stage, error):
+        self.stage = stage
         code = getattr(error, 'returncode', None)
         suffix = '; exit ' + str(code) if type(code) is int else ''
         super().__init__(stage + ' failed (' + type(error).__name__ + suffix + ')')
+
+
+# A fetch can fail for a moment (network, GitHub, a concurrent fetch holding a ref
+# lock). Retry hourly like a busy unit; only a lasting failure blocks the scheduler.
+FETCH_BLOCK_AFTER_SECONDS = 24 * 3600
+
+
+def fetch_failed(reason, now=None):
+    """Record a failed source fetch; returns True while it still counts as transient."""
+    now = time.time() if now is None else now
+    try: previous = json.loads(STATE.read_text()).get('managed_upgrade', {}).get('scheduler', {})
+    except (OSError, ValueError): previous = {}
+    since = previous.get('fetch_failing_since')
+    if type(since) not in (int, float) or not 0 <= now - since <= 30 * 86400: since = now
+    if now - since < FETCH_BLOCK_AFTER_SECONDS:
+        scheduler_notice('waiting', reason + '; retrying in one hour', retry_at=now + BUSY_RETRY_SECONDS,
+                         fetch_failing_since=since)
+        return True
+    scheduler_notice('blocked', reason + '; failing since ' + time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(since)),
+                     fetch_failing_since=since)
+    return False
 
 
 def collab_freeze(policy):
@@ -775,6 +847,9 @@ def main(argv=None):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'
+            if getattr(error,'stage',None)=='Source fetch' and fetch_failed(reason):
+                print('Daily maintenance waiting: '+reason+'; retrying in one hour')
+                return 0  # transient: not a failed run
             scheduler_notice('blocked',reason)
             print('Daily maintenance blocked: '+reason)
             return 1

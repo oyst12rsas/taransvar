@@ -44,11 +44,13 @@ function taraSecUpgradeView(array $status): array
     $assessment = taraSecUpgradeAssessment($status);
     $color = $assessment['catalog_status'] !== 'ok' ? 'yellow' : 'green';
     $messages = [];
+    $urgent = [];  // reasons for red, shown first
     foreach ($assessment['pending'] as $item) {
-        if (in_array($item['severity'], ['security','important'], true)) $color = 'red';
-        elseif ($color !== 'red') $color = 'yellow';
-        $messages[] = strtoupper($item['severity']).': '.$item['note'].' '.($item['network_impact'] ?? '').
+        $line = strtoupper($item['severity']).': '.$item['note'].' '.($item['network_impact'] ?? '').
             ' Required release: '.$item['minimum_version'].'.';
+        if (in_array($item['severity'], ['security','important'], true)) { $color = 'red'; $urgent[] = $line; continue; }
+        if ($color !== 'red') $color = 'yellow';
+        $messages[] = $line;
     }
     $google = $status['software']['components']['google']['details'] ?? null;
     if (is_array($google) && ($google['approval_worker'] ?? '') === 'needs_configuration') {
@@ -57,23 +59,27 @@ function taraSecUpgradeView(array $status): array
     }
     $managed=$status['software']['managed_upgrade']??[];
     if (is_array($managed)&&($managed['status']??'')==='failed') {
-        $color='red';$messages[]='Daily upgrade failed verification; the fleet is held for this candidate until it recovers. See Upgrade rollout on the central server.';
+        $color='red';$urgent[]='Daily upgrade failed verification; the fleet is held for this candidate until it recovers. See Upgrade rollout on the central server.';
     } elseif (is_array($managed)&&($managed['status']??'')==='pending') {
         if ($color==='green')$color='yellow';
         foreach($managed['pending']??[] as $entry) if(is_array($entry))
             $messages[]='Daily setup prerequisite: '.substr((string)($entry['component']??''),0,32).': '.substr((string)($entry['reason']??''),0,180);
     }
-    if (is_array($managed)&&!empty($managed['withheld_tasks'])) {
-        $color='red';
-        foreach($managed['withheld_tasks'] as $task) if(is_array($task))
-            $messages[]='Task skipped: '.substr((string)($task['component']??''),0,40).' — '.substr((string)($task['state']??''),0,40).'.';
+    if (is_array($managed)&&is_array($managed['withheld_tasks']??null)) {
+        foreach($managed['withheld_tasks'] as $task) if(is_array($task)) {
+            [$taskColor,$line]=taraSecWithheldTaskView($task);
+            if ($taskColor==='red') { $color='red'; $urgent[]=$line; continue; }
+            if ($taskColor==='yellow' && $color==='green') $color='yellow';
+            $messages[]=$line;
+        }
     }
     if (is_array($managed)&&($managed['scheduler']['status']??'')==='blocked') {
-        $color='red';$messages[]='Daily upgrade scheduler blocked: '.substr((string)($managed['scheduler']['reason']??''),0,160).'.';
+        $color='red';$urgent[]='Daily upgrade scheduler blocked: '.substr((string)($managed['scheduler']['reason']??''),0,160).'.';
     }
     $version = $assessment['installed_version'];
     if ($version === null && $color === 'green') $color = 'yellow';
-    $text = 'Installed TaraSec release: '.($version === null ? 'not reported' : $version).'.';
+    $text = ($urgent ? 'ACTION NEEDED: '.implode(' ', $urgent).' ' : '').
+        'Installed TaraSec release: '.($version === null ? 'not reported' : $version).'.';
     $partial = [];
     foreach (($status['software']['components'] ?? []) as $name=>$component) {
         if (!is_array($component) || ($component['status'] ?? '') !== 'partial') continue;
@@ -95,6 +101,32 @@ function taraSecUpgradeView(array $status): array
     elseif ($automatic['color'] === 'yellow' && $color === 'green') $color = 'yellow';
     $text .= ' '.$automatic['message'];
     return ['color'=>$color, 'message'=>$text, 'assessment'=>$assessment];
+}
+
+// A task the daily upgrade did not install. Red only when the component does not
+// work; a working component with a newer version waiting is not an emergency.
+// Returns [color, sentence].
+function taraSecWithheldTaskView(array $task): array
+{
+    $name = preg_replace('/[^a-z0-9-]/', '', substr((string)($task['component'] ?? ''), 0, 40));
+    $state = (string)($task['state'] ?? '');
+    $working = $task['working'] ?? null;
+    $how = [
+        'ready' => 'the next daily upgrade installs it',
+        'being_tested' => 'it is being tested on the test units and is installed by the normal daily upgrade once released',
+        'requires_local_testing' => 'automatic upgrades do not install it; install and test it by hand (sudo tarasec upgrade)',
+        'requires_manual_installation' => 'automatic upgrades do not install it; install it by hand',
+    ][$state] ?? 'automatic upgrades do not install it';
+    if ($working === false)
+        return ['red', $name.' is not working. '.([
+            'ready' => 'The daily upgrade could not install it; see its prerequisite or failure reason.',
+            'being_tested' => 'Its update is still being tested, so install it by hand (sudo tarasec upgrade).',
+        ][$state] ?? 'Automatic upgrades do not install it; install it by hand (sudo tarasec upgrade).')];
+    if ($working !== true)  // reporter from before working was reported
+        return ['yellow', 'Daily upgrade skipped '.$name.' ('.str_replace('_', ' ', substr($state, 0, 40)).'); this unit does not report whether it works.'];
+    if (in_array($state, ['ready', 'being_tested'], true))
+        return ['green', $name.' works; a newer version is waiting: '.$how.'.'];
+    return ['yellow', $name.' works; a newer version is available, but '.$how.'.'];
 }
 
 // Enrollment/scheduler health is independent of the installed release notice.

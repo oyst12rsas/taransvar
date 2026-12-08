@@ -256,6 +256,17 @@ class WithheldUpgradeTaskTests(unittest.TestCase):
         self.maintain(3000, withheld_tasks=[])
         self.assertEqual(item['status'], 'solved')
 
+    def test_working_task_on_the_normal_schedule_is_not_an_issue(self):
+        for state in ('ready', 'being_tested'):
+            self.state = {}
+            self.maintain(2000, withheld_tasks=[{'component': 'tarakernel', 'state': state, 'working': True}])
+            self.assertNotIn('upgrade_task:tarakernel', self.state.get('issues', {}), state)
+        for task in ({'component': 'tarakernel', 'state': 'ready', 'working': False},
+                     {'component': 'tarakernel', 'state': 'requires_local_testing', 'working': True}):
+            self.state = {}
+            self.maintain(2000, withheld_tasks=[task])
+            self.assertEqual(self.state['issues']['upgrade_task:tarakernel']['status'], 'open', task)
+
     def test_stale_running_or_invalid_result_is_no_evidence(self):
         self.maintain(2000)
         for result in ({'checked_at': 2000 - upgrade.MANAGED_MAX_AGE - 1, 'withheld_tasks': []},

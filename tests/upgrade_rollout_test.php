@@ -23,7 +23,15 @@ upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+8000);
 for($t=$now+8000;$t<=$now+12000;$t+=60){$r['100.68.176.110']['received_at']=$t;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$t);}verify(!$a['allowed'],'Stale health cannot promote');
 $p['paused']=true;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+7700);verify(!$a['allowed'],'Pause blocks test dispatch too');
 $view=taraSecUpgradeView(['software'=>['version'=>999,'managed_upgrade'=>['status'=>'verified','withheld_tasks'=>[['component'=>'tarakernel','state'=>'requires_local_testing']]]]]);
-verify($view['color']==='red'&&str_contains($view['message'],'requires_local_testing'),'Skipped tasks have a red dot');
+verify($view['color']==='yellow'&&str_contains($view['message'],'does not report whether it works'),'Skipped task from an older reporter is visible but not red');
+$timer=['enrolled'=>true,'checked_at'=>time(),'timer_enabled'=>'enabled','timer_active'=>'active','service_active'=>'inactive','service_result'=>'success','last_run_age_seconds'=>3600];
+$withheld=fn(array $task)=>taraSecUpgradeView(['software'=>['version'=>999,'automatic_upgrade'=>$timer,'managed_upgrade'=>['status'=>'verified','withheld_tasks'=>[$task]]]]);
+$view=$withheld(['component'=>'tarakernel','state'=>'being_tested','working'=>true]);
+verify($view['color']==='green'&&str_contains($view['message'],'normal daily upgrade'),'Working task waiting for the normal schedule is green');
+$view=$withheld(['component'=>'tarakernel','state'=>'requires_local_testing','working'=>true]);
+verify($view['color']==='yellow'&&str_contains($view['message'],'by hand'),'Working task needing a manual install is yellow');
+$view=$withheld(['component'=>'tarakernel','state'=>'ready','working'=>false]);
+verify($view['color']==='red'&&str_starts_with($view['message'],'ACTION NEEDED: tarakernel is not working'),'Broken withheld task is red and explained first');
 
 // Authenticated central-local transport must match the selected server identity.
 $addresses=['10.10.10.20','100.68.126.0'];$tests=['100.68.126.0'];
