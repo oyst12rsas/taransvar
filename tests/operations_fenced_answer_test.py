@@ -8,10 +8,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'misc'))
 import operations_agent as agent
 
 
+class Response(io.BytesIO):
+    """A model HTTP response; the worker reads its trace headers."""
+    headers = {}
+
+
 class FencedAnswerTest(unittest.TestCase):
     def ask(self, text):
         opener = Mock()
-        opener.open.return_value = io.BytesIO(json.dumps({'text': text}).encode())
+        opener.open.return_value = Response(json.dumps({'text': text}).encode())
         key = Mock(); key.read_text.return_value = 'test'
         with patch.object(agent, 'trusted', return_value=key), \
                 patch.object(agent.urllib.request, 'build_opener', return_value=opener):

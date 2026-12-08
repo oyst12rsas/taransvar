@@ -147,6 +147,10 @@ def unfenced(answer):
     return answer
 
 
+MODEL_QUEUE_RETRIES = 2
+MODEL_QUEUE_BACKOFF = 30  # seconds; doubled on the second retry
+
+
 def model(policy, prompt, trace=None):
     trace = trace or new_request_trace()
     provider = policy.get('model_provider', 'flowise')
@@ -179,7 +183,19 @@ def model(policy, prompt, trace=None):
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
-    with urllib.request.build_opener(NoRedirect).open(request, timeout=max(30, min(180, int(policy.get("model_timeout_seconds", 180))))) as response:
+    timeout = max(30, min(180, int(policy.get("model_timeout_seconds", 180))))
+    # The dispatcher serves one model call at a time and answers 503 when a
+    # call could not start within its queue wait. Nothing is urgent: retry.
+    for attempt in range(MODEL_QUEUE_RETRIES + 1):
+        try:
+            response = urllib.request.build_opener(NoRedirect).open(request, timeout=timeout)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code != 503 or attempt == MODEL_QUEUE_RETRIES:
+                raise
+            exc.close()
+            time.sleep(MODEL_QUEUE_BACKOFF * (attempt + 1))
+    with response:
         body = response.read(256001)
         trace['flowise_chat_id'] = response.headers.get('x-flowise-chat-id')
         trace['provider_request_id'] = response.headers.get('x-request-id')
