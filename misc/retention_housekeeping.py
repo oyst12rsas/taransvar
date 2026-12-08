@@ -33,9 +33,16 @@ def run_retention(directory, script, run=logged_run):
     else:
         code, output = run(['/usr/bin/perl', str(script), '--apply'], 70)
         retention = {'exit_code': code}
-        counts = re.findall(r'^([A-Za-z_]+): (\d+) deleted;', output, re.MULTILINE)
+        counts = re.findall(
+            r'^([A-Za-z_]+): (\d+) deleted; keep \d+ days; batches=(\d+)(; batch limit reached)?$',
+            output, re.MULTILINE)
         if counts:
-            retention['rows_deleted'] = sum(int(count) for _, count in counts)
+            retention['tables'] = {
+                table: {'rows_deleted': int(rows), 'batches': int(batches),
+                        'batch_limit_reached': bool(limit)}
+                for table, rows, batches, limit in counts
+            }
+            retention['rows_deleted'] = sum(table['rows_deleted'] for table in retention['tables'].values())
         if output.startswith('Retention disabled by local policy'):
             retention['status'] = 'disabled'
         elif output.startswith('Retention already running'):

@@ -76,6 +76,21 @@ function diskStatusIssue($reported, $threshold = 85, $status = array())
                 $message .= ' '.$name.' '.$outcome.
                     (is_numeric($step['rows_deleted'] ?? null) ? ' ('.(int)$step['rows_deleted'].' rows deleted)' : '').'.';
         }
+        if ($label === 'Scheduled retention') {
+            $tables = $report['steps']['database_retention']['tables'] ?? null;
+            if (is_array($tables)) {
+                foreach ($tables as $table => $details) {
+                    if (preg_match('/^[A-Za-z_]+$/D', (string)$table) &&
+                        ($details['batch_limit_reached'] ?? null) === true &&
+                        is_numeric($details['rows_deleted'] ?? null) &&
+                        is_numeric($details['batches'] ?? null)) {
+                        $message .= ' '.$table.' reached its retention batch limit ('.
+                            (int)$details['rows_deleted'].' rows deleted in '.(int)$details['batches'].
+                            ' batches). Remaining eligible rows were not measured.';
+                    }
+                }
+            }
+        }
         if (is_array($report['largest_categories'] ?? null) && $report['largest_categories'] && $report['checked_at'] >= ($inventory['checked_at'] ?? 0))
             $inventory = $report;
     }
