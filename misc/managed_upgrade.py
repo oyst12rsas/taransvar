@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -80,7 +81,7 @@ def record(result, scheduler_only=False):
 
 def note_failure(result):
     # Survives recovery, so central sees a failure that cleared between two reports.
-    result['last_failure'] = {'at': time.time(), 'failed': result['failed'][:5]}
+    result['last_failure'] = {'at': time.time(), 'failed': result['failed'][:16]}
 
 
 def scheduler_notice(status, reason, **extra):
@@ -229,9 +230,24 @@ def active(*units):
 
 
 def healthy(name, u, policy):
+    return health_problem(name, u, policy) is None
+
+
+def health_cause(name, u, policy):
+    """The cause text for a component already found unhealthy; never raises."""
+    try: return health_problem(name, u, policy) or 'recovered on recheck'
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        return 'check failed (' + type(error).__name__ + ')'
+
+
+def health_problem(name, u, policy):
+    """None when the component is healthy, otherwise a short operator-readable cause.
+
+    Causes are fixed phrases plus unit names or numbers: never command output.
+    """
     if name == 'tarakernel':
         kernels = [p.name[8:] for p in Path('/boot').glob('vmlinuz-*') if p.is_file()]
-        if not kernels: return False
+        if not kernels: return 'no kernel image in /boot'
         target = kernels[0]
         for candidate in kernels[1:]:
             newer = subprocess.run(['dpkg', '--compare-versions', candidate, 'gt', target],
@@ -246,61 +262,79 @@ def healthy(name, u, policy):
                                           capture_output=True, text=True, timeout=20)
             installed = any(target in line and line.rstrip().endswith((': installed', ': installed (Original modules exist)'))
                             for line in dkms.stdout.splitlines())
-            return (module.returncode == 0 and module.stdout.split()[:1] == [target]
-                    and dkms.returncode == 0 and installed and dependencies.returncode == 0)
-        except (OSError, subprocess.SubprocessError): return False
-    if name == 'telemetry':
+            if module.returncode != 0 or module.stdout.split()[:1] != [target]:
+                return 'module not built for kernel ' + target
+            if dkms.returncode != 0 or not installed: return 'DKMS module not installed for kernel ' + target
+            if dependencies.returncode != 0: return 'module dependencies unresolved for kernel ' + target
+            return None
+        except (OSError, subprocess.SubprocessError) as error: return 'module check failed (' + type(error).__name__ + ')'
+    if name in ('telemetry', 'runtime'):
+        if name == 'runtime' and not Path('/root/taransvar/perl/crontasks.pl').is_file():
+            return '/root/taransvar/perl/crontasks.pl missing'
         try:
             result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
                          capture_output=True, timeout=30)
-            return result.returncode == 0
-        except (OSError, subprocess.SubprocessError): return False
-    if name == 'runtime':
-        if not Path('/root/taransvar/perl/crontasks.pl').is_file(): return False
-        try:
-            result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
-                         capture_output=True, timeout=30)
-            return result.returncode == 0
-        except (OSError, subprocess.SubprocessError): return False
+            return None if result.returncode == 0 else 'telemetry worker check exit ' + str(result.returncode)
+        except subprocess.CalledProcessError as error: return 'telemetry worker check exit ' + str(error.returncode)
+        except (OSError, subprocess.SubprocessError) as error: return 'telemetry worker check failed (' + type(error).__name__ + ')'
     if name == 'database':
         try:
             client = shutil.which('mariadb') or shutil.which('mysql')
-            if not client:
-                return False
-            value = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
-                         'SELECT dbVersion FROM setup LIMIT 1'], capture_output=True).stdout.strip()
+            if not client: return 'no mariadb/mysql client'
             versions = re.findall(r'^#version\s+(\d+)\b', (u.REPO/'misc/install.sql').read_text(), re.M)
-            return value.isdigit() and int(value) == max(map(int, versions))
-        except (OSError, ValueError, subprocess.SubprocessError): return False
-    if name == 'taralink': return active('taralink.service')
+            expected = max(map(int, versions))
+            try:
+                value = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
+                             'SELECT dbVersion FROM setup LIMIT 1'], capture_output=True).stdout.strip()
+            except subprocess.CalledProcessError:
+                value = ''
+            if not value:
+                return 'database query failed' + ('' if active('mariadb.service', 'mysql.service') else '; mariadb inactive')
+            if not value.isdigit(): return 'schema version unreadable'
+            return None if int(value) == expected else 'schema ' + value + ', release expects ' + str(expected)
+        except (OSError, ValueError, subprocess.SubprocessError) as error: return 'database check failed (' + type(error).__name__ + ')'
+    if name == 'taralink': return None if active('taralink.service') else 'taralink.service inactive'
     if name == 'gatekeeper':
-        if not Path('/var/www/html/gatekeeper/index.php').is_file() or not active('apache2.service','nginx.service'): return False
+        if not Path('/var/www/html/gatekeeper/index.php').is_file(): return 'gatekeeper/index.php missing'
+        if not active('apache2.service','nginx.service'): return 'web server inactive'
         try:
             class NoRedirect(urllib.request.HTTPRedirectHandler):
                 def redirect_request(self,*args,**kwargs): return None
             with urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect()).open('http://127.0.0.1/gatekeeper/index.php',timeout=5) as response:
                 body=response.read(65536)
-                return response.status==200 and b'tarasec-product' in body and not body.lstrip().startswith(b'<?')
-        except (OSError,ValueError): return False
+                if response.status!=200: return 'gatekeeper HTTP ' + str(response.status)
+                if body.lstrip().startswith(b'<?'): return 'gatekeeper served PHP source'
+                return None if b'tarasec-product' in body else 'gatekeeper page incomplete'
+        except urllib.error.HTTPError as error: return 'gatekeeper HTTP ' + str(error.code)
+        except (OSError,ValueError) as error: return 'gatekeeper unreachable (' + type(error).__name__ + ')'
     if name == 'google':
-        if not u.existing_google_setup() or not u.approval_worker_current(): return False
-        if not active('tarasec-agent-approvals.timer'): return False
+        if not u.existing_google_setup(): return 'Google setup missing'
+        if not u.approval_worker_current(): return 'approval worker outdated'
+        if not active('tarasec-agent-approvals.timer'): return 'tarasec-agent-approvals.timer inactive'
         try:
             snapshot=json.loads(Path('/var/lib/tarasec/agent-status.json').read_text())
-            return 0<=time.time()-snapshot.get('checked_at',0)<=180 and snapshot.get('approval_service') in ('connected','checking')
-        except (OSError,ValueError): return False
-    if name == 'operations': return u.operations_installed() and active('tarasec-operations-agent.timer')
-    if name == 'ssh-window': return u.ssh_window_current()
-    if name == 'ssh-auth': return u.ssh_auth_policy(policy['admin_user']).get('authenticationmethods') == 'publickey,password'
+            age=time.time()-snapshot.get('checked_at',0)
+            if not 0<=age<=180: return 'approval status stale'
+            service=snapshot.get('approval_service')
+            return None if service in ('connected','checking') else 'approval service ' + str(service)[:24]
+        except (OSError,ValueError): return 'approval status unreadable'
+    if name == 'operations':
+        if not u.operations_installed(): return 'operations agent not installed'
+        return None if active('tarasec-operations-agent.timer') else 'tarasec-operations-agent.timer inactive'
+    if name == 'ssh-window': return None if u.ssh_window_current() else 'SSH window not current'
+    if name == 'ssh-auth':
+        return None if u.ssh_auth_policy(policy['admin_user']).get('authenticationmethods') == 'publickey,password' else 'SSH authentication policy differs'
     if name == 'ssh-key':
         account = pwd.getpwnam(policy['admin_user'])
         path = Path(account.pw_dir)/'.ssh/authorized_keys'
-        return path.is_file() and any(re.match(r'^(ssh-|ecdsa-)', line) for line in path.read_text().splitlines())
+        ok = path.is_file() and any(re.match(r'^(ssh-|ecdsa-)', line) for line in path.read_text().splitlines())
+        return None if ok else 'no administrator SSH key'
     if name == 'honeypot':
-        if not active('tarasec-ssh-honeypot.service'): return False
+        if not active('tarasec-ssh-honeypot.service'): return 'tarasec-ssh-honeypot.service inactive'
         port=u.settings(Path('/etc/tarasecfw.conf')).get('SSH_HONEYPOT_PORT','22')
-        return port.isdigit() and bool(run(['ss','-H','-ltn','sport = :'+port],capture_output=True).stdout.strip())
-    return False
+        if not port.isdigit(): return 'honeypot port invalid'
+        return None if run(['ss','-H','-ltn','sport = :'+port],capture_output=True).stdout.strip() else 'honeypot not listening'
+    return 'unknown component'
 
 
 class Prerequisite(Exception): pass
@@ -418,7 +452,10 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 answer = apply_component(name, u, policy, backup/name)
                 if isinstance(answer, dict) and (answer.get('pending_configuration') or answer.get('activation') in ('pending_model_configuration', 'pending_model_connection')):
                     raise Prerequisite('Component configuration or web activation pending')
-                if not healthy(name, u, policy): raise ValueError('Post-upgrade health check failed')
+                if not healthy(name, u, policy):
+                    error = ValueError('Post-upgrade health check failed')
+                    error.safe_reason = 'Post-upgrade health check failed: ' + health_cause(name, u, policy)
+                    raise error
                 state['features'][name] = dict(old, status='completed', managed_fingerprint=content,
                     installed_version=release['version'], installed_revision=revision, details=answer or {})
                 u.save(state)
@@ -435,7 +472,7 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
         if result['status'] == 'verified':
             # Recheck the whole eligible set after all installers have finished.
             for name in selected:
-                if not healthy(name,u,policy): result['failed'].append({'component':name,'reason':'Final health check failed'})
+                if not healthy(name,u,policy): result['failed'].append({'component':name,'reason':('Final health check failed: '+health_cause(name,u,policy))[:160]})
             if result['failed']: result['status']='failed'
         if result['status'] == 'verified':
             result['health']={'ok':True,'checked_at':time.time()}
@@ -443,6 +480,9 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
             result['verified_at'] = prior.get('verified_at', time.time()) if prior.get('revision') == revision else time.time()
         if result['failed']: note_failure(result)
         record(result)
+        if result['status']=='verified':
+            try: align_os_package_updates()
+            except (OSError, subprocess.SubprocessError): pass  # OS package timing never fails a release
         if result['status']=='verified' and 'runtime' in selected and INSTALL.exists():
             for source in (repo/'misc').glob('*.py'):
                 shutil.copyfile(source,INSTALL/source.name);(INSTALL/source.name).chmod(0o644)
@@ -460,6 +500,55 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
     return result
 
 
+# A failing check becomes a failure only after it persists this long with no package
+# maintenance running: apt/needrestart restart mariadb, apache and taralink, and a
+# check that lands inside that restart must not reset central's observation period.
+HEALTH_CONFIRM_SECONDS = 150
+# Never defer longer than this, whatever maintenance appears to be running.
+HEALTH_CONFIRM_LIMIT_SECONDS = 1800
+PACKAGE_MAINTENANCE = ('apt', 'apt-get', 'dpkg', 'unattended-upgr', 'needrestart')
+
+
+def package_maintenance_active():
+    """True while apt, dpkg, unattended-upgrades or needrestart is running (read-only probe)."""
+    for comm in Path('/proc').glob('[0-9]*/comm'):
+        try:
+            if comm.read_text().strip() in PACKAGE_MAINTENANCE: return True
+        except OSError: continue
+    # unattended-upgrades.service is a long-running shutdown helper, not evidence of an upgrade.
+    return active('apt-daily-upgrade.service')
+
+
+def health_items(problems):
+    return [{'component':name,'reason':(HEALTH_FAILED+': '+problem)[:160]} for name,problem in problems]
+
+
+def health_failure(item):
+    return str(item.get('reason','')).startswith(HEALTH_FAILED)
+
+
+APT_UPGRADE_TIMER = Path('/etc/systemd/system/apt-daily-upgrade.timer.d/tarasec-managed-window.conf')
+# Ubuntu's unattended upgrade runs 06:00-07:00 and needrestart then restarts mariadb, apache
+# and taralink outside any TaraSec control. Run it just before the 03:00-03:10 window so the
+# release run and its health checks see the restarted services, not services mid-restart.
+APT_UPGRADE_SCHEDULE = '[Timer]\nOnCalendar=\nOnCalendar=*-*-* 02:40 Europe/Oslo\nRandomizedDelaySec=10m\n'
+
+
+def align_os_package_updates(reload=True):
+    """Schedule Ubuntu's unattended package upgrade before the managed window. Idempotent."""
+    if not Path('/lib/systemd/system/apt-daily-upgrade.timer').exists() and not Path('/usr/lib/systemd/system/apt-daily-upgrade.timer').exists():
+        return False
+    try:
+        if APT_UPGRADE_TIMER.read_text() == APT_UPGRADE_SCHEDULE: return False
+    except OSError: pass
+    APT_UPGRADE_TIMER.parent.mkdir(parents=True, exist_ok=True)
+    APT_UPGRADE_TIMER.write_text(APT_UPGRADE_SCHEDULE)
+    if reload:
+        run(['systemctl', 'daemon-reload'])
+        run(['systemctl', 'try-restart', 'apt-daily-upgrade.timer'])
+    return True
+
+
 def check_health(policy):
     import standard_upgrade as u
     STATE.parent.mkdir(parents=True,exist_ok=True)
@@ -471,27 +560,43 @@ def check_health(policy):
         # A health failure keeps being rechecked and may recover. A failed installation may not:
         # only a new upgrade run can show that the release was installed.
         failures=result.get('failed') or []
-        rechecking=result.get('status')=='failed' and bool(failures) and all(f.get('reason')==HEALTH_FAILED for f in failures)
+        rechecking=result.get('status')=='failed' and bool(failures) and all(health_failure(f) for f in failures)
         if result.get('status')!='verified' and not rechecking: return 0
         try:
             target=private_json(INSTALL/'health-target.json')
             if (target.get('revision'),target.get('generation'))!=(result.get('revision'),result.get('generation')):
                 raise ValueError('Health target mismatch')
             u.REPO=INSTALL/'health-source'
-            failed=[name for name in target['features'] if not healthy(name,u,policy)]
-        except (OSError,ValueError,KeyError,subprocess.SubprocessError): failed=['health_evidence']
-        result['health']={'ok':not failed,'checked_at':time.time()}
-        if failed:
+            problems=[(name,problem) for name in target['features']
+                      for problem in [health_problem(name,u,policy)] if problem is not None]
+        except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+            problems=[('health_evidence','health target unreadable ('+type(error).__name__+')')]
+        now=time.time()
+        items=health_items(problems)
+        if problems and not rechecking:
+            suspect=result.get('health_suspect') if isinstance(result.get('health_suspect'),dict) else {}
+            first=suspect.get('first',now); since=suspect.get('since',now)
+            # Restarts in progress: the confirmation period starts after maintenance ends.
+            if package_maintenance_active(): since=now
+            if now-since<HEALTH_CONFIRM_SECONDS and now-first<HEALTH_CONFIRM_LIMIT_SECONDS:
+                result['health_suspect']={'first':first,'since':since,'failed':items}
+                # Unconfirmed: still healthy for rollout purposes, with the evidence attached.
+                result['health']={'ok':True,'checked_at':now,'unconfirmed':items}
+                record(result)
+                return 0
+        result.pop('health_suspect',None)
+        result['health']={'ok':not problems,'checked_at':now}
+        if problems:
             result['status']='failed'
-            result['failed']=[{'component':name,'reason':HEALTH_FAILED} for name in failed]
+            result['failed']=items
             if not rechecking: note_failure(result)
         elif rechecking:
-            result.update(status='verified',failed=[],verified_at=time.time())
+            result.update(status='verified',failed=[],verified_at=now)
             # An older controller latched the failure without last_failure.
-            result.setdefault('last_failure',{'at':result.get('checked_at',time.time()),'failed':failures[:5]})
-            result['last_failure']['recovered_at']=time.time()
+            result.setdefault('last_failure',{'at':result.get('checked_at',now),'failed':failures[:16]})
+            result['last_failure']['recovered_at']=now
         record(result)
-        return 1 if failed else 0
+        return 1 if problems else 0
 
 
 class DailyBlocked(ValueError):
@@ -743,6 +848,7 @@ def enroll_locked(source, roles, admin_user, reassign=False):
     Path('/etc/systemd/system/tarasec-managed-upgrade.timer').write_text(timer)
     Path('/etc/systemd/system/tarasec-managed-health.service').write_text('[Unit]\nDescription=Verify the deployed TaraSec release\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/usr/bin/python3 /usr/local/lib/tarasec-upgrade/managed_upgrade.py check\nTimeoutStartSec=60\n')
     Path('/etc/systemd/system/tarasec-managed-health.timer').write_text('[Unit]\nDescription=Observe staged TaraSec release health every minute\n[Timer]\nOnBootSec=2min\nOnUnitInactiveSec=60s\n[Install]\nWantedBy=timers.target\n')
+    align_os_package_updates(reload=False)
     run(['systemctl', 'daemon-reload']); run(['systemctl','enable','--now','tarasec-managed-upgrade.timer','tarasec-managed-health.timer'])
     print('Daily maintenance enabled: 03:00–03:10 Europe/Oslo. Roles retained. Central rollout policy selects test units and holds fleet promotion.')
 
