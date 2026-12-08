@@ -36,6 +36,18 @@ machine where a kernel failure or network interruption is acceptable:
 
 Run `make clean` to remove generated build output.
 
+Logging
+-------
+Taralink resends the configuration every second, and every packet whose partner
+tag changes is a separate event. Their trace lines ("Received: CONFIG",
+"Instruction found", "IPs in array", "<PR|FW> to partner (changed)" and others)
+use pr_debug, so normal operation does not fill the kernel log, the journal or
+the dmesg table. Use pr_info only for state changes and errors. To see the
+trace on a test machine (dynamic debug, no rebuild):
+
+    echo 'module tarakernel +p' | sudo tee /sys/kernel/debug/dynamic_debug/control
+    echo 'module tarakernel -p' | sudo tee /sys/kernel/debug/dynamic_debug/control
+
 Before production use
 ---------------------
 The kernel path needs a dedicated security review covering at least memory
