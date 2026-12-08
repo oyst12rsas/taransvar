@@ -106,11 +106,22 @@ function commands()
     if (!isAdmin()) { print '<p>Administrator login required.</p>'; return; }
     $conn = getConnection();
     $_SESSION['commandsCsrf'] ??= bin2hex(random_bytes(32));
-    print '<h1>Commands proposed by the operations agent</h1>';
+    print '<style>
+        .operations-commands { max-width: 70rem; margin: 1.5rem auto; padding: 0 1rem; text-align: left; }
+        .operations-commands h1, .operations-commands h2 { text-align: left; }
+        .operations-commands h1 { color: inherit; }
+        .operations-commands .command-ask { border: 1px solid #777d6d; border-radius: 6px; background: #f6f7f2; color: #1d241a; padding: 1rem; margin: .75rem 0; }
+        .operations-commands .command-ask h3 { margin: 0 0 .5rem; text-align: left; overflow-wrap: anywhere; }
+        .operations-commands .command-meta { display: block; margin-top: .75rem; overflow-wrap: anywhere; }
+        .operations-commands .command-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+        .operations-commands button { padding: .35rem .65rem; cursor: pointer; }
+        .operations-commands .command-table { overflow-x: auto; }
+        .operations-commands .command-table table { width: 100%; }
+    </style><section class="operations-commands"><h1>Operations decisions</h1>';
     try {
         $version = (int)($conn->query('SELECT dbVersion FROM setup LIMIT 1')->fetch_assoc()['dbVersion'] ?? 0);
         if ($version < 101) {
-            print '<p>Command approvals need database version 101 or later (this server has '.$version.'). Run the standard upgrade.</p>';
+            print '<p>Command approvals need database version 101 or later (this server has '.$version.'). Run the standard upgrade.</p></section>';
             $conn->close();
             return;
         }
@@ -124,28 +135,30 @@ function commands()
         $now = microtime(true);
 
         print '<h2>Waiting for a decision</h2>';
-        print '<p>Check the exact command before choosing. Gatekeeper cannot grant "Always run": that needs the verified TaraSec app. The worker checks every choice against its own record before running anything.</p>';
+        print '<p>Review each question or command before choosing.</p>';
         $stmt = $conn->prepare("SELECT askId,argv,approverRole,allowedChoices,outcome,reason,expectedResult,recoveryPlan,createdAt,deadline,issueKey FROM operationsCommandAsk WHERE decision='pending' AND deadline>? AND consumedAt IS NULL ORDER BY createdAt LIMIT 100");
         $stmt->bind_param('d', $now); $stmt->execute();
         $asks = $stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();
         if (!$asks) print '<p>No commands are waiting.</p>';
         foreach ($asks as $ask) {
             $allowed = (array)(json_decode((string)$ask['allowedChoices'], true)['gatekeeper'] ?? []);
-            print '<div class="command-ask" style="border:1px solid #ccc;padding:8px;margin:8px 0">';
+            print '<article class="command-ask">';
             $ipv6Question = commandsIsIpv6OwnerQuestion($ask['argv']);
             if ($ipv6Question) {
                 $allowed = array_intersect($allowed, ['run', 'no']);
-                print '<p><strong>Allow all inbound IPv6 traffic from the VPN interface?</strong></p>';
+                print '<h3>Allow all inbound IPv6 traffic from the VPN interface?</h3>';
+                print '<p>Yes records your decision to keep broad access. No records that access should be restricted manually. The firewall stays as it is when you answer.</p>';
             } else {
-                print '<p><code>'.commandsEscape(commandsArgvText($ask['argv'])).'</code></p>';
+                print '<h3><code>'.commandsEscape(commandsArgvText($ask['argv'])).'</code></h3>';
+                print '<p>Why: '.commandsEscape($ask['reason']).'<br>Expected result: '.commandsEscape($ask['expectedResult'])
+                    .'<br>Recovery: '.commandsEscape($ask['recoveryPlan']).'</p>';
             }
-            print '<p>Why: '.commandsEscape($ask['reason']).'<br>Expected result: '.commandsEscape($ask['expectedResult'])
-                .'<br>If it goes wrong: '.commandsEscape($ask['recoveryPlan']).'<br>Issue: '.commandsEscape($ask['issueKey'])
-                .' · Routed to: '.commandsEscape($ask['approverRole']).' · Open until '.commandsEscape(gmdate('Y-m-d H:i', (int)$ask['deadline'])).' UTC</p>';
+            print '<small class="command-meta">Issue: '.commandsEscape($ask['issueKey'])
+                .' · Routed to: '.commandsEscape($ask['approverRole']).' · Open until '.commandsEscape(gmdate('Y-m-d H:i', (int)$ask['deadline'])).' UTC</small>';
             if ($ask['outcome'] === 'reopened') $allowed = array_intersect($allowed, ['no', 'run']);
             if (!$allowed) print '<p>This command cannot be answered from Gatekeeper.</p>';
             else {
-                print '<form method="post" action="index.php?f=commands"><input type="hidden" name="csrf" value="'.$csrf.'">'
+                print '<form class="command-actions" method="post" action="index.php?f=commands"><input type="hidden" name="csrf" value="'.$csrf.'">'
                     .'<input type="hidden" name="action" value="decide"><input type="hidden" name="ask" value="'.commandsEscape($ask['askId']).'">';
                 $labels = $ipv6Question ? [
                     'run' => ['Yes, keep broad access', 'Record the decision and keep the finding visible.'],
@@ -156,14 +169,14 @@ function commands()
                         print '<button name="choice" value="'.$choice.'" title="'.commandsEscape($help).'">'.commandsEscape($label).'</button> ';
                 print '</form>';
             }
-            print '</div>';
+            print '</article>';
         }
 
         print '<h2>Recent decisions</h2>';
         $rows = $conn->query("SELECT askId,argv,decision,decidedBy,decidedVia,decidedAt,outcome,exitCode,deadline,consumedAt,allowedChoices FROM operationsCommandAsk WHERE decision<>'pending' ORDER BY COALESCE(decidedAt,createdAt) DESC LIMIT 20")->fetch_all(MYSQLI_ASSOC);
         if (!$rows) print '<p>None yet.</p>';
         else {
-            print '<table><tr><th>Command</th><th>Choice</th><th>By</th><th>Outcome</th><th>Review</th></tr>';
+            print '<div class="command-table"><table><tr><th>Command</th><th>Choice</th><th>By</th><th>Outcome</th><th>Review</th></tr>';
             foreach ($rows as $row) {
                 print '<tr><td><code>'.commandsEscape(commandsArgvText($row['argv'])).'</code></td><td>'.commandsEscape(str_replace('_', ' ', $row['decision']))
                     .'</td><td>'.commandsEscape(trim(($row['decidedBy'] ?? '').' '.($row['decidedVia'] ? 'via '.$row['decidedVia'] : '')))
@@ -175,7 +188,7 @@ function commands()
                         .'<button name="action" value="reopen">Reopen for review</button></form>';
                 print '</td></tr>';
             }
-            print '</table>';
+            print '</table></div>';
         }
 
         print '<h2>Command rules</h2>';
@@ -183,7 +196,7 @@ function commands()
         $rules = $conn->query('SELECT ruleKey,argvTemplate,params,flag,source,timesProposed,timesRun,lastProposed,flagChangedBy FROM operationsCommand ORDER BY source, flag DESC, timesProposed DESC LIMIT 500')->fetch_all(MYSQLI_ASSOC);
         if (!$rules) print '<p>No rules yet. They appear when the agent proposes commands, and after the next worker check.</p>';
         else {
-            print '<table><tr><th>Command</th><th>Rule</th><th>From</th><th>Proposed / run</th><th>Make stricter</th></tr>';
+            print '<div class="command-table"><table><tr><th>Command</th><th>Rule</th><th>From</th><th>Proposed / run</th><th>Make stricter</th></tr>';
             foreach ($rules as $rule) {
                 $params = json_decode((string)$rule['params'], true);
                 $paramText = is_array($params) && $params ? ' <small>'.commandsEscape(json_encode($params, JSON_UNESCAPED_SLASHES)).'</small>' : '';
@@ -195,11 +208,12 @@ function commands()
                         .'<button name="flag" value="'.$flag.'">'.commandsEscape(str_replace('_', ' ', $flag)).'</button></form> ';
                 print '</td></tr>';
             }
-            print '</table>';
+            print '</table></div>';
         }
     } catch (Throwable $e) {
         error_log('Command approvals page unavailable: '.get_class($e));
         print '<p>Command approvals are unavailable right now.</p>';
     }
+    print '</section>';
     $conn->close();
 }
