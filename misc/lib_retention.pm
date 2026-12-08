@@ -212,8 +212,10 @@ sub run_retention {
     }
     for my $p (@$plan) {
         my $table = $p->{table};
+        my $batch_limit_reached = ($batches{$table} // 0) >= $cfg->{BATCHES_PER_TABLE};
         $emit->("$table: " . ($total{$table} // 0) . ($apply ? ' deleted' : ' eligible in preview')
-            . "; keep $p->{days} days; batches=" . ($batches{$table} // 0));
+            . "; keep $p->{days} days; batches=" . ($batches{$table} // 0)
+            . ($apply && $batch_limit_reached ? "; batch limit reached" : ""));
     }
     return $state;
 }
