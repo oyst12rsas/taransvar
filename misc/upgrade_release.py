@@ -45,6 +45,9 @@ def deployment_status(state, release):
     for role in state.get('roles', []):
         required.update(release['components'][role])
     features = state.get('features', {})
+    # A component the owner declined for good is never installed, so it cannot hold the
+    # unit's release version at 0 (central would resend every upgrade notice forever).
+    required = {name for name in required if features.get(name, {}).get('choice') != 'never'}
     versions = [features.get(name, {}).get('installed_version', 0) for name in required]
     if any(type(v) is not int or v < 0 for v in versions):
         raise ValueError('Invalid installed component version')

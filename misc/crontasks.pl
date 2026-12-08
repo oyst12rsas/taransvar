@@ -372,6 +372,13 @@ sub reportStatus {
 		}
 		$json{"knl"} = (moduleRunning("tarakernel")?"1":0);
 	}
+	# Protection is running again: an old protection error is no longer current.
+	if ($json{"knl"} eq "1" && $json{"lnk"} && clearSystemError()) {
+		saveWarning("Cleared system error after tarakernel and taralink were running: $json{err}\n") if $json{"err"} ne "";
+		$json{"err"} = "";
+		$json{"errSev"} = 0;
+		$json{"errAge"} = -1;
+	}
 
 	# Data age measures activity, not pipeline health: an idle machine may
 	# legitimately have no new kernel or traffic records. Report the processes

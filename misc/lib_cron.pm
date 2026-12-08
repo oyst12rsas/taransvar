@@ -17,7 +17,7 @@ our @ISA= qw( Exporter );
 our @EXPORT_OK = qw();
 
 # these are exported by default.
-our @EXPORT = qw( getActiveLink setCronLibDbh runningAsCron runningBootCheck saveWarning isInternal createDirectories columnExists url_encode getWgetResult sendStatus updateStatus logDmesg updateWhoIsId checkWhoIs sendPendingWgets systemBootedMinutesAgo fixDevicesOldWay updateGlobalDemo startTaraKernelOk startTaraLinkOk startTaraSystemsOk checkDbVersion workshopSetup checkRequests );
+our @EXPORT = qw( getActiveLink setCronLibDbh runningAsCron runningBootCheck saveWarning isInternal createDirectories columnExists url_encode getWgetResult sendStatus updateStatus logDmesg updateWhoIsId checkWhoIs sendPendingWgets systemBootedMinutesAgo fixDevicesOldWay updateGlobalDemo startTaraKernelOk startTaraLinkOk startTaraSystemsOk checkDbVersion workshopSetup checkRequests setSystemError clearSystemError );
 
 use autodie;
 use DBI;
@@ -1033,6 +1033,14 @@ sub setSystemError {
 	}
 }
 
+
+# Every setSystemError caller reports lost protection (tarakernel or taralink).
+# Clear the latched error once both run again; returns 1 when an error was cleared.
+sub clearSystemError {
+	my $dbh = getConnection();
+	my $nRows = $dbh->do("update setup set systemError = NULL, systemErrorSeverity = 0, systemErrorSet = NULL where systemError is not null or coalesce(systemErrorSeverity,0) <> 0");
+	return ($nRows && $nRows > 0) ? 1 : 0;
+}
 
 sub startTaraKernelOk_old_code {
 	if (!moduleRunning("tarakernel")) {
