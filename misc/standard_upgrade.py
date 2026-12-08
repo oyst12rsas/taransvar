@@ -387,6 +387,17 @@ def ssh_auth_policy(user=None):
     return dict(line.split(None, 1) for line in output.splitlines() if ' ' in line)
 
 
+def stop_ssh_rollback_unit(unit):
+    try:
+        run(['systemctl', 'stop', unit], capture_output=True, text=True)
+    except subprocess.CalledProcessError:
+        # Stopping the timer can garbage-collect its never-started service.
+        result = run(['systemctl', 'show', unit, '--property=LoadState', '--value'],
+                     capture_output=True, text=True)
+        if result.stdout.strip() != 'not-found':
+            raise
+
+
 def require_ssh_key_password(directory):
     user = input('Administrator Linux username ON THIS SERVER [blank = postpone]: ').strip()
     if not user:
@@ -439,15 +450,15 @@ def require_ssh_key_password(directory):
         print('  ssh -o ControlMaster=no -o ControlPath=none YOUR_SSH_ALIAS')
         print('It must accept your key AND ask for the SERVER ACCOUNT password. A private-key passphrase is not this password.')
         confirm_verified('Confirm the NEW key-plus-account-password login succeeded', lambda: feature_guidance('ssh-auth'))
-        run(['systemctl', 'stop', unit + '.timer'])
-        run(['systemctl', 'stop', unit + '.service'])
+        stop_ssh_rollback_unit(unit + '.timer')
+        stop_ssh_rollback_unit(unit + '.service')
         if ssh_auth_policy(user).get('authenticationmethods') != 'publickey,password':
             raise ValueError('SSH policy changed or rollback already ran; retry verification')
     except BaseException:
         # Restore immediately on failure, refusal or Ctrl+C. Timer remains a fallback
         # if the session disappears before restoration can run.
         run(['/bin/sh', rollback])
-        run(['systemctl', 'stop', unit + '.timer'])
+        stop_ssh_rollback_unit(unit + '.timer')
         raise
     return {'authentication_methods': 'publickey,password', 'changed': True, 'new_login_confirmed': True}
 
