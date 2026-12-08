@@ -93,8 +93,11 @@ fi
 
 # Version of tarakernel installed for a kernel, if any ("tarakernel/V, K, arch: installed").
 installed_version() {
-    dkms status -m tarakernel -k "$1" 2>/dev/null \
-        | sed -n 's|^tarakernel/\([^,]*\), [^:]*: installed.*|\1|p' | head -n 1
+    # No early-exit reader on a pipe (head, grep -q): with pipefail a SIGPIPE
+    # would fail the caller under set -e, possibly after an uninstall.
+    local out
+    out="$(dkms status -m tarakernel -k "$1" 2>/dev/null || true)"
+    sed -n 's|^tarakernel/\([^,]*\), [^:]*: installed.*|\1|p' <<<"$out" | sed -n 1p
 }
 
 backup_conflicting_module() {
@@ -131,6 +134,32 @@ install_version() {
             return 1
         fi
     fi
+}
+
+# Keep the new version, the one it replaced (for rollback, remembered across
+# runs) and any version still installed for some kernel; remove the rest.
+# Arguments: current version, then versions replaced in this run.
+prune_old_versions() {
+    local current="$1" previous_file="${TARAKERNEL_PREVIOUS_FILE:-/var/lib/tarasec/upgrade/tarakernel-dkms-previous}"
+    shift
+    local replaced=("$@") remembered keep other other_status listing
+    if (( ${#replaced[@]} )); then
+        install -d -m 0755 "${previous_file%/*}"
+        printf '%s\n' "${replaced[0]}" > "$previous_file"
+    fi
+    remembered="$(cat "$previous_file" 2>/dev/null || true)"
+    keep=" $current ${replaced[*]:-} $remembered "
+    # Capture output first: with pipefail, a reader that stops early (grep -q,
+    # head) makes dkms die of SIGPIPE and the test read as false.
+    listing="$(dkms status -m tarakernel 2>/dev/null || true)"
+    while read -r other; do
+        [[ -n "$other" && "$keep" != *" $other "* ]] || continue
+        other_status="$(dkms status -m tarakernel -v "$other" 2>/dev/null || true)"
+        [[ "$other_status" == *": installed"* ]] && continue
+        dkms remove -m tarakernel -v "$other" --all >/dev/null 2>&1 || continue
+        [[ "$other" =~ ^[A-Za-z0-9._-]+$ ]] && rm -rf -- "/usr/src/tarakernel-${other}"
+        echo "Removed old tarakernel DKMS version $other."
+    done < <(sed -n 's|^tarakernel/\([^,:]*\).*|\1|p' <<<"$listing" | sort -u)
 }
 
 previous=()
@@ -170,16 +199,7 @@ for target in "${targets[@]}"; do
     }
 done
 
-# Keep the new version and the one it replaced (for rollback); remove older
-# versions that are not installed for any kernel.
-keep=" $version ${previous[*]:-} "
-while read -r other; do
-    [[ -n "$other" && "$keep" != *" $other "* ]] || continue
-    if dkms status -m tarakernel -v "$other" 2>/dev/null | grep -q ': installed'; then continue; fi
-    dkms remove -m tarakernel -v "$other" --all >/dev/null 2>&1 || continue
-    [[ "$other" =~ ^[A-Za-z0-9._-]+$ ]] && rm -rf -- "/usr/src/tarakernel-${other}"
-    echo "Removed old tarakernel DKMS version $other."
-done < <(dkms status -m tarakernel 2>/dev/null | sed -n 's|^tarakernel/\([^,:]*\).*|\1|p' | sort -u)
+prune_old_versions "$version" ${previous[@]+"${previous[@]}"}
 
 if (( ! managed_upgrade )); then
     # The check is diagnostic: a remote DB outage or schema mismatch cannot
