@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
-from operations_issues import observe, progress, report
+from operations_issues import observe, progress, report, central_report, SOLVED_REPORT_SECONDS
 from operations_schedule import choose_trigger
 
 class IssueTests(unittest.TestCase):
@@ -51,6 +51,35 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(second['history'][0]['event_id'], 17)
         self.assertNotIn('SECRET', str(first))
         self.assertEqual(report(state, {item['incarnation']: 41})[0]['history'], [])
+
+    def test_central_report_drops_solved_issues_central_has_stored(self):
+        state = {}
+        observe(state, 'service', {'a.service': 'Failed', 'b.service': 'Failed'}, 10)
+        observe(state, 'service', {'b.service': 'Failed'}, 20)
+        solved = state['issues']['service:a.service']
+        self.assertEqual(solved['status'], 'solved')
+        last = solved['history'][-1]['event_id']
+        # Not yet acknowledged: central still needs the solved event.
+        self.assertEqual({i['key'] for i in central_report(state, {}, now=30)}, {'service:a.service', 'service:b.service'})
+        # Acknowledged: central stored it; only the open issue is resent.
+        acks = {solved['incarnation']: last}
+        self.assertEqual([i['key'] for i in central_report(state, acks, now=30)], ['service:b.service'])
+        # An open issue whose events are all acknowledged is still reported.
+        open_item = state['issues']['service:b.service']
+        acks[open_item['incarnation']] = open_item['history'][-1]['event_id']
+        self.assertEqual([i['key'] for i in central_report(state, acks, now=30)], ['service:b.service'])
+        # The full local report keeps everything.
+        self.assertEqual(len(report(state, acks)), 2)
+
+    def test_central_report_drops_long_solved_issues_without_receipt(self):
+        state = {}
+        observe(state, 'service', {'a.service': 'Failed'}, 10)
+        observe(state, 'service', {}, 20)
+        item = state['issues']['service:a.service']
+        item['history'] = []  # e.g. history pruned locally
+        solved_at = item['solved_at']
+        self.assertEqual(len(central_report(state, {}, now=solved_at + SOLVED_REPORT_SECONDS - 1)), 1)
+        self.assertEqual(central_report(state, {}, now=solved_at + SOLVED_REPORT_SECONDS), [])
 
     def test_other_check_cannot_close_issue(self):
         state = {}

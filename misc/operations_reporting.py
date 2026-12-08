@@ -1,6 +1,6 @@
 """Deterministic local reporting survives model transport failure; no model text."""
 import time
-from operations_issues import report as issue_report
+from operations_issues import central_report as issue_report
 
 LABELS = {
     'minute_reporter_missing_security_status_field': 'Minute reporter lacks security-agent status.',

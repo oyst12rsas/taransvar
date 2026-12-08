@@ -120,6 +120,41 @@ def progress(state, now=None):
         event(item, 'progress', now, detail)
 
 
+# A solved issue stays in the minute report until central has stored it (its last event
+# acknowledged) or for this long, whichever comes first. Central keeps solved issues in its
+# issue table, so resending them every minute only grows the report.
+SOLVED_REPORT_SECONDS = 86400
+
+
+def central_report(state, acknowledgements=None, now=None):
+    """report() without solved issues central already has."""
+    acknowledgements = load_acknowledgements(acknowledgements)
+    now = time.time() if now is None else now
+    def stored(item):
+        if item.get('status') != 'solved' or item['history']:
+            return False
+        solved = item.get('solved_at')
+        old = isinstance(solved, (int, float)) and now - solved >= SOLVED_REPORT_SECONDS
+        return ack_value(acknowledgements, item.get('incarnation')) > 0 or old
+    return [item for item in report(state, acknowledgements) if not stored(item)]
+
+
+def load_acknowledgements(acknowledgements):
+    if acknowledgements is None:
+        try:
+            acknowledgements = json.loads(Path('/var/lib/tarasec-operations/issue-ack.json').read_text())
+        except (OSError, ValueError):
+            acknowledgements = {}
+    return acknowledgements if isinstance(acknowledgements, dict) else {}
+
+
+def ack_value(acknowledgements, incarnation):
+    ack = acknowledgements.get(incarnation, 0)
+    if isinstance(ack, str) and ack.isascii() and ack.isdigit() and len(ack) <= 20:
+        ack = int(ack)
+    return ack if isinstance(ack, int) and not isinstance(ack, bool) else 0
+
+
 def report(state, acknowledgements=None):
     if acknowledgements is None:
         try:
