@@ -215,10 +215,10 @@ fresh assessment stops reporting it.
 Broad IPv4 and IPv6 VPN INPUT findings are handed to the node owner with
 configuration instructions. A handoff finishes the agent's handling. The
 finding remains pending until fresh firewall evidence verifies the fix. On a
-gateway, answer whether SSH over IPv6 is needed and set
-`SSH_ALLOWED_IPV6_SOURCES` accordingly before applying the existing
-`firewall.sh --ipv6-only` procedure. On regular nodes, review the NetBird
-rules with the owner. See [Gateway IPv6 INPUT policy](GATEWAY_IPV6_INPUT.md).
+gateway, decide whether to keep blanket IPv6 acceptance on the VPN interface.
+If the owner chooses to remove it, review any manually configured service
+exceptions and apply the existing `firewall.sh --ipv6-only` procedure.
+On regular nodes, review the NetBird rules with the owner. See [Gateway IPv6 INPUT policy](GATEWAY_IPV6_INPUT.md).
 
 Add this to the Flowise Response Prompt (the worker also supplies it):
 Allow action diagnostic in addition to report, procedure and reboot. For a

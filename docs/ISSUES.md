@@ -288,7 +288,7 @@ an operator with the evidence and the remaining blocker.
 
 - Action: `escalate_manual`
 - Raised by: agent_approval_worker.py: health()
-- How to fix: Manual handoff to the node owner. Does this host need SSH over IPv6? Yes: put the trusted IPv6 addresses or CIDRs in SSH_ALLOWED_IPV6_SOURCES in /etc/tarasecfw.conf. No: leave that allowlist empty and check for earlier IPv6 SSH allow rules. On a gateway, confirm recovery access, back up the configuration and IPv6 rules and prepare rollback, then run sudo bash ~/taransvar/misc/firewall.sh --ipv6-only. Verify connectivity and required services before persisting the rules. On a regular node, review the earlier blanket INPUT rule and NetBird ACLs with the owner; the node-mode script only adds logging.
+- How to fix: Manual handoff to the node owner. Allow all inbound IPv6 traffic from the VPN interface? Yes: keep the blanket rule only as an explicit owner decision; the broad-access finding remains visible. No: remove the blanket allowance. On a gateway, review any service exceptions manually in /etc/tarasecfw.conf, confirm recovery access, back up IPv6 rules and prepare rollback, then run sudo bash ~/taransvar/misc/firewall.sh --ipv6-only. Verify required connectivity before persisting. On a regular node, review the blanket INPUT rule and NetBird ACLs with the owner; the node-mode script only adds logging.
 - Solved when: The next server manager assessment no longer reports the finding.
 
 ### `security_check:ipv6_input_policy_accepts_traffic_by_default`

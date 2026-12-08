@@ -77,7 +77,7 @@ class ShippedCatalogTests(unittest.TestCase):
         annotate(state, self.catalog, ['gateway'])
         issue = state['issues']['security_check:' + key]
         self.assertEqual(issue['status'], 'pending')
-        self.assertIn('Does this host need SSH over IPv6?', issue['blocker'])
+        self.assertIn('Allow all inbound IPv6 traffic from the VPN interface?', issue['blocker'])
         self.assertIn('firewall.sh --ipv6-only', issue['blocker'])
         self.assertEqual([e['kind'] for e in issue['history']], ['discovered', 'manual_handoff'])
         self.assertIsNone(choose_issue(state, 101))
