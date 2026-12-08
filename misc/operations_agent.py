@@ -479,7 +479,10 @@ def main():
         # A missing or stale assessment is no evidence either way, so nothing is observed.
         security = security_check_findings(now)
         if security is not None:
-            observe_issues(state, 'security_check', security, now)
+            firewall_unavailable = {'ipv4_firewall_evidence_unavailable',
+                                    'ipv6_firewall_evidence_unavailable'}
+            observe_issues(state, 'security_check', security, now,
+                           complete=not firewall_unavailable.intersection(security))
         snapshot['activity_observer'] = maintain_activity(state, policy, now, run, trusted, lambda: save(path, state))
         # Inventory is independent of model budget and is refreshed every 15 minutes.
         if now - state.get('issue_inventory_checked_at', 0) >= 900:

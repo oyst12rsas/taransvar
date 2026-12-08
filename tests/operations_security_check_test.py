@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
 from operations_issues import observe, security_check_findings
 from operations_diagnostics import CATALOG, diagnose, firewall_input
-from operations_prompt import progress_feedback
+from agent_approval_worker import health
 
 
 def snapshot(folder, checked_at, findings):
@@ -84,22 +84,23 @@ class FirewallInputDiagnosticTest(unittest.TestCase):
         self.assertEqual(result['listeners']['exit_code'], 127)
 
 
-class FirewallFeedbackTest(unittest.TestCase):
-    focus = {'focus_issue_key': 'security_check:broad_vpn_input_acceptance'}
-
-    def test_asks_for_diagnostic_first(self):
-        text = progress_feedback({'action': 'report'}, {'mode': 'demo'}, {}, self.focus)
-        self.assertIn('diagnostic=firewall_input', text)
-
-    def test_risk_alone_is_not_a_blocker_in_demo(self):
-        text = progress_feedback({'action': 'report'}, {'mode': 'demo'}, {'firewall_input': {}}, self.focus)
-        self.assertIn('Propose the next narrowing step as a command', text)
-
-    def test_no_command_nudge_when_commands_are_disabled(self):
-        self.assertIsNone(progress_feedback({'action': 'report'}, {'mode': 'production'}, {'firewall_input': {}}, self.focus))
-
-    def test_other_actions_are_untouched(self):
-        self.assertIsNone(progress_feedback({'action': 'command'}, {'mode': 'demo'}, {}, self.focus))
+class FirewallFindingTest(unittest.TestCase):
+    def test_broad_ipv6_input_is_reported_without_an_ipv6_ssh_listener(self):
+        firewall_rule = '-A INPUT -i wt0 -j ACCEPT'
+        evidence = {
+            'tarasecfw_selected_fields': {},
+            'ssh_listeners': {'stdout': 'LISTEN 0.0.0.0:22 sshd'},
+            'sshd_effective_selected_fields': {'stdout': ''},
+            'sshd_syntax': {'exit_code': 0},
+            'filter_rules': {'exit_code': 0, 'stdout': '-P INPUT DROP'},
+            'ipv6_filter_rules': {'exit_code': 0, 'stdout': firewall_rule},
+            'services': {'tarasec-gateway.service': {'stdout': ''}},
+        }
+        self.assertIn('Broad VPN IPv6 INPUT acceptance', health(evidence))
+        evidence['ipv6_filter_rules'] = {'exit_code': 1, 'stdout': ''}
+        self.assertIn('IPv6 firewall evidence unavailable', health(evidence))
+        evidence['ipv6_filter_rules'] = {'exit_code': 0, 'stdout': '-P INPUT DROP'}
+        self.assertNotIn('Broad VPN IPv6 INPUT acceptance', health(evidence))
 
 
 if __name__ == '__main__':
