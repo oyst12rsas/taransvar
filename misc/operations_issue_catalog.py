@@ -255,10 +255,16 @@ def annotate(state, catalog, roles):
         else:
             item.pop('catalog_escalated', None)
         if action == 'escalate_manual':
+            handling = result['handling']
+            decision = item.get('owner_decision')
+            if decision == 'keep_blanket_allow':
+                handling = 'Owner chose to keep broad VPN IPv6 access. The finding remains visible.'
+            elif decision == 'restrict_manually':
+                handling = 'Owner requested restricted VPN IPv6 access. Manual verification is pending. ' + handling
             if (item.get('action') != action or item.get('status') == 'open'
-                    or item.get('blocker') != result['handling']):
-                event(item, 'manual_handoff', item['checked_at'], result['handling'])
-            item.update(status='pending', blocker=result['handling'], next_action_at=None, commands=[])
+                    or item.get('blocker') != handling):
+                event(item, 'manual_handoff', item['checked_at'], handling)
+            item.update(status='pending', blocker=handling, next_action_at=None, commands=[])
         elif item.get('action') == 'escalate_manual':
             item.update(status='open', blocker=None, next_action_at=item['checked_at'])
         item['action'] = action

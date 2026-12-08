@@ -185,6 +185,10 @@ def collect_decisions(registry, record_event):
             finish.append({'ask_id': ask_id, 'decision': 'rejected', 'outcome': str(error)[:64], 'at': now})
             record_event({'command_decision_rejected': ask_id, 'reason': str(error)})
             continue
+        if entry['argv'] == oc.IPV6_OWNER_QUESTION:
+            record['pending'].pop(ask_id)
+            record['approved'][ask_id] = dict(entry, choice=choice, approved_at=now)
+            continue
         new_flag = oc.apply_choice(record, entry, choice)
         by = str(row.get('decided_by') or '')[:255]
         record_event({'command_decision': ask_id, 'choice': choice, 'via': row.get('decided_via'), 'by': by})
@@ -212,8 +216,18 @@ def ask_for(registry, argv, rule, decision, issue_key, record_event):
     digest = oc.argv_sha256(argv)
     for entry in list(registry.record['pending'].values()) + list(registry.record.get('approved', {}).values()):
         if entry['argv_sha256'] == digest:
+            if (argv == oc.IPV6_OWNER_QUESTION and entry['ask_id'] in registry.record['pending']
+                    and not any(row['ask_id'] == entry['ask_id'] for row in registry.db_asks)):
+                registry.sync({'asks_insert': [entry]})
             return entry, False
     entry = oc.new_ask(registry.record, argv, rule, decision, issue_key, registry.authority, registry.now())
+    if argv == oc.IPV6_OWNER_QUESTION:
+        allowed = oc.channel_choices(registry.authority, 'operator').get('gatekeeper', [])
+        entry.update(approver='operator', ai_after=None,
+                     choices={'gatekeeper': [choice for choice in ('run', 'no') if choice in allowed]})
+        if len(entry['choices']['gatekeeper']) != 2:
+            registry.record['pending'].pop(entry['ask_id'])
+            raise ValueError('Both IPv6 owner answers must be permitted in Gatekeeper')
     registry.save()
     changes = {'asks_insert': [entry], 'proposed': [{'key': entry['rule_key'], 'at': entry['created_at']}]}
     if rule is None:
