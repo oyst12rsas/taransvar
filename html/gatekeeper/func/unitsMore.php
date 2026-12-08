@@ -224,6 +224,8 @@ function unitsMore()
             if ($hasMoreIssues) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage+1]),ENT_QUOTES,'UTF-8').'">Next issues</a></p>';
         }
 
+        if (isAdmin()) printDatabaseStorage($status['databaseStorage'] ?? null);
+
 		// Show the issue summary only when there is something to act on.
 		// Healthy units open directly to the complete status list.
 		$issues = collectUnitIssues($status, $row["seconds_since"]+0);

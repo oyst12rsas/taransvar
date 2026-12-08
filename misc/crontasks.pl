@@ -398,15 +398,17 @@ sub reportStatus {
 		$json{"rootDiskUsedPercent"} = 100 * $disk[2] / ($disk[2] + $disk[3]);
 	}
 	# Core-only hosts may have retention without an Operations Agent.
-	my $diskReport = "/var/lib/tarasec-retention/disk-report.json";
-	if (-f $diskReport && !-l $diskReport && (-s $diskReport // 0) <= 8192) {
-		my $evidence = eval {
-			open(my $fh, "<", $diskReport);
-			local $/;
-			decode_json(<$fh>);
-		};
-		$json{"retentionDisk"} = $evidence if ref($evidence) eq "HASH";
-	}
+    my %cachedReports = (retentionDisk => 'disk-report.json', databaseStorage => 'database-storage.json');
+    for my $key (keys %cachedReports) {
+        my $path = "/var/lib/tarasec-retention/$cachedReports{$key}";
+        next unless -f $path && !-l $path && (-s $path // 0) <= 8192;
+        my $report = eval {
+            open(my $fh, '<', $path) or die "Cannot read cached measurement";
+            local $/;
+            decode_json(<$fh>);
+        };
+        $json{$key} = $report if ref($report) eq 'HASH';
+    }
 
 	$json{"ld"} = `cut -d' ' -f1-3 /proc/loadavg`;
 	chomp($json{"ld"});

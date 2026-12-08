@@ -103,3 +103,11 @@ restores and checks the copy, and only then deletes the rows here. Copy
 `ARCHIVE_TARGET`, then run `sudo bash misc/install_traffic_archive.sh`. The automatic
 cleanup above skips machines that archive. An unfinished batch stops all later runs
 until someone has looked at it. Install and upgrade do not change this job.
+
+The retention service samples database storage once daily after a successful
+collection. The minute reporter reads the cached sample, and administrators can
+see it in Gatekeeper's unit details. It shows allocated disk space in the
+TaraSec schema directory, its mount, configured traffic retention, and the five
+largest tables with data, index, and estimated row counts. Shared tablespaces,
+server logs, and files stored outside the schema directory are outside that
+directory total. Row counts are estimates of retained rows.
