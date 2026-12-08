@@ -108,3 +108,30 @@ function diskStatusIssue($reported, $threshold = 85, $status = array())
         'If database files or upgrade backups dominate, add capacity and verify available space with df -h /.';
     return array('severity' => $percent >= 90 ? 'red' : 'yellow', 'label' => 'Disk usage', 'message' => $message);
 }
+
+function printDatabaseStorage($report)
+{
+    if (!is_array($report) || !is_numeric($report['checked_at'] ?? null)) return;
+    $escape = fn($value) => htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+    $mib = fn($bytes) => is_numeric($bytes) && $bytes >= 0
+        ? number_format($bytes / 1048576, 1).' MiB' : 'Unavailable';
+    $checked = (int)$report['checked_at'];
+    $age = time() - $checked;
+    print '<h2>Database storage</h2>';
+    print '<p>Measured '.gmdate('Y-m-d H:i', $checked).' UTC'.
+        ($age > 86400 + 3600 || $age < -3600 ? ' (stale)' : '').'.</p>';
+    print '<p>TaraSec database directory uses '.$mib($report['schema_directory_bytes'] ?? null).
+        (is_string($report['mount'] ?? null) ? ' on '.$escape($report['mount']) : '').'.</p>';
+    if (is_numeric($report['traffic_retention_days'] ?? null))
+        print '<p>Configured traffic retention is '.(int)$report['traffic_retention_days'].' days.</p>';
+    if (!is_array($report['tables'] ?? null) || !$report['tables']) return;
+    print '<table><thead><tr><th>Largest tables</th><th>Data</th><th>Indexes</th><th>Estimated rows</th></tr></thead><tbody>';
+    foreach (array_slice($report['tables'], 0, 5) as $table) {
+        if (!is_string($table['name'] ?? null)) continue;
+        $rows = $table['estimated_rows'] ?? null;
+        print '<tr><td>'.$escape($table['name']).'</td><td>'.$mib($table['data_bytes'] ?? null).
+            '</td><td>'.$mib($table['index_bytes'] ?? null).'</td><td>'.
+            (is_numeric($rows) && $rows >= 0 ? number_format($rows) : 'Unavailable').'</td></tr>';
+    }
+    print '</tbody></table>';
+}
