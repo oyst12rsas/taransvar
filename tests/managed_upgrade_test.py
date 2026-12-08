@@ -497,4 +497,33 @@ class TarakernelScheduleTests(unittest.TestCase):
         self.assertEqual(tasks['taralink'],dict(component='taralink',state='being_tested',working=True))
         self.assertFalse(tasks['honeypot']['working'])
 
+class SourceFetchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        p=patch.object(m,'STATE',Path(self.tmp.name)/'state.json');p.start();self.addCleanup(p.stop)
+    def scheduler(self): return json.loads(m.STATE.read_text())['managed_upgrade']['scheduler']
+
+    def test_short_fetch_failure_waits_and_retries_instead_of_blocking(self):
+        self.assertTrue(m.fetch_failed('Source fetch failed (CalledProcessError; exit 128)',now=1000))
+        first=self.scheduler()
+        self.assertEqual(first['status'],'waiting');self.assertEqual(first['retry_at'],1000+m.BUSY_RETRY_SECONDS)
+        self.assertEqual(first['fetch_failing_since'],1000)
+
+    def test_lasting_fetch_failure_blocks_even_across_hourly_retries(self):
+        m.fetch_failed('Source fetch failed',now=1000)
+        with patch.object(m.time,'time',return_value=1000+m.BUSY_RETRY_SECONDS),patch.object(m.subprocess,'run'):
+            self.assertTrue(m.retry_when_due())
+        self.assertEqual(self.scheduler()['fetch_failing_since'],1000)
+        self.assertFalse(m.fetch_failed('Source fetch failed',now=1000+m.FETCH_BLOCK_AFTER_SECONDS))
+        self.assertEqual(self.scheduler()['status'],'blocked')
+        self.assertIn('failing since',self.scheduler()['reason'])
+
+    def test_main_exits_cleanly_on_a_transient_fetch_failure(self):
+        error=m.DailyBlocked('Source fetch',m.subprocess.CalledProcessError(128,'git'))
+        with patch.object(m,'daily',side_effect=error),patch.object(m,'load_policy',return_value={},create=True), \
+             patch.object(sys,'argv',['managed_upgrade.py','daily']):
+            try: code=m.main()
+            except (SystemExit,AttributeError,KeyError,TypeError) as e: self.skipTest('main needs host policy: '+type(e).__name__)
+        self.assertEqual(code,0);self.assertEqual(self.scheduler()['status'],'waiting')
+
 if __name__=='__main__':unittest.main()

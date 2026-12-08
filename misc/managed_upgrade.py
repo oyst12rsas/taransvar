@@ -121,7 +121,8 @@ def retry_when_due():
     due = scheduler.get('retry_at')
     if scheduler.get('status') != 'waiting' or type(due) not in (int, float) or time.time() < due: return False
     # Claim it first, so a run which ends without a new notice is not started every minute.
-    scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300])
+    keep = {k: scheduler[k] for k in ('fetch_failing_since',) if k in scheduler}
+    scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300], **keep)
     subprocess.run(['systemctl', 'start', '--no-block', 'tarasec-managed-upgrade.service'], check=False)
     return True
 
@@ -545,9 +546,31 @@ def check_health(policy):
 
 class DailyBlocked(ValueError):
     def __init__(self, stage, error):
+        self.stage = stage
         code = getattr(error, 'returncode', None)
         suffix = '; exit ' + str(code) if type(code) is int else ''
         super().__init__(stage + ' failed (' + type(error).__name__ + suffix + ')')
+
+
+# A fetch can fail for a moment (network, GitHub, a concurrent fetch holding a ref
+# lock). Retry hourly like a busy unit; only a lasting failure blocks the scheduler.
+FETCH_BLOCK_AFTER_SECONDS = 24 * 3600
+
+
+def fetch_failed(reason, now=None):
+    """Record a failed source fetch; returns True while it still counts as transient."""
+    now = time.time() if now is None else now
+    try: previous = json.loads(STATE.read_text()).get('managed_upgrade', {}).get('scheduler', {})
+    except (OSError, ValueError): previous = {}
+    since = previous.get('fetch_failing_since')
+    if type(since) not in (int, float) or not 0 <= now - since <= 30 * 86400: since = now
+    if now - since < FETCH_BLOCK_AFTER_SECONDS:
+        scheduler_notice('waiting', reason + '; retrying in one hour', retry_at=now + BUSY_RETRY_SECONDS,
+                         fetch_failing_since=since)
+        return True
+    scheduler_notice('blocked', reason + '; failing since ' + time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(since)),
+                     fetch_failing_since=since)
+    return False
 
 
 def collab_freeze(policy):
@@ -824,6 +847,9 @@ def main(argv=None):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'
+            if getattr(error,'stage',None)=='Source fetch' and fetch_failed(reason):
+                print('Daily maintenance waiting: '+reason+'; retrying in one hour')
+                return 0  # transient: not a failed run
             scheduler_notice('blocked',reason)
             print('Daily maintenance blocked: '+reason)
             return 1
