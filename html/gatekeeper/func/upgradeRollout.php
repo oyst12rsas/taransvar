@@ -33,13 +33,35 @@ function upgradeRollout() {
     print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. Automatic fleet upgrades wait until enough test units (two by default) have sent fresh, healthy reports for 23 hours (so a release healthy after one night&rsquo;s window reaches the fleet in the next); a failure on any test unit holds automatic fleet promotion until that unit recovers. An owner-requested manual upgrade can select the newest main revision and run tasks marked being_tested on that node. Central pause, failed-candidate holds, and tasks requiring manual installation or local testing still apply.</p>';
     print '<p>Status: '.(!empty($p['paused'])?'Paused':(!empty($s['failed'])?'Fleet held after test failure; test units keep running':'Running')).'</p>';
     print '<p>Candidate: '.$esc($s['candidate_revision']??'none').'<br>Fleet release: '.$esc($s['stable_revision']??'not yet promoted').'</p>';
-    upgradeRolloutPrintDiagnosis($p,is_array($s)?$s:[],$esc);
+    upgradeRolloutPrintDiagnosis($p,is_array($s)?$s:[],$esc,upgradeRolloutUnitLabel($db,$esc));
     print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><br><label>Test units that must be healthy before promotion <input type="number" name="min_healthy_units" min="1" max="16" value="'.$esc((int)($p['min_healthy_units']??2)).'"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p></form>';
     print '<p>Roles are retained on each unit. Pause prevents subsequent dispatch; it does not undo an upgrade already running. Missing reports, pending setup or failed checks cannot promote a release.</p>';
 }
 
+/** Look up each rollout address once across both tables. */
+function upgradeRolloutUnitLabel(mysqli $db, callable $esc): callable {
+    $statement = null;
+    $partners = [];
+    return static function (string $ip) use ($db, $esc, &$statement, &$partners): string {
+        if (!array_key_exists($ip, $partners)) {
+            $statement ??= $db->prepare(
+                'SELECT p.name, r.routerId FROM partnerRouter r JOIN partner p ON p.partnerId = r.partnerId
+                 WHERE r.ip = INET_ATON(?) ORDER BY r.partnerStatusReceived DESC, r.routerId DESC LIMIT 1'
+            );
+            $statement->bind_param('s', $ip);
+            $statement->execute();
+            $partners[$ip] = $statement->get_result()->fetch_assoc();
+        }
+        $partner = $partners[$ip];
+        $name = trim((string)($partner['name'] ?? ''));
+        if ($name === '') return $esc($ip);
+        return '<a href="index.php?f=unitsMore&amp;id='.(int)$partner['routerId'].'" title="'.
+            $esc($ip).'">'.$esc($name).'</a>';
+    };
+}
+
 /** Why the rollout is or isn't moving: per test unit, from the last evaluation. */
-function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc): void {
+function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc,callable $unitLabel): void {
     $now=time();
     print '<h2>Why it is or isn&rsquo;t moving</h2>';
     if (!empty($p['paused'])) { print '<p>Rollout is paused: no unit receives upgrades until you resume.</p>'; return; }
@@ -62,19 +84,19 @@ function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc): void {
     foreach ($p['canaries'] as $ip) {
         $problems=$s['units'][$ip]??null;
         $text=$problems===null ? 'Not evaluated yet' : ($problems ? implode('<br>',array_map($esc,$problems)) : 'Ready');
-        print '<tr><td>'.$esc($ip).'</td><td>'.$text.'</td></tr>';
+        print '<tr><td>'.$unitLabel($ip).'</td><td>'.$text.'</td></tr>';
     }
     print '</table>';
-    upgradeRolloutPrintFailures($s,$esc);
+    upgradeRolloutPrintFailures($s,$esc,$unitLabel);
 }
 
 /** Failures reported by test units, newest first; kept after recovery and reset. */
-function upgradeRolloutPrintFailures(array $s,callable $esc): void {
+function upgradeRolloutPrintFailures(array $s,callable $esc,callable $unitLabel): void {
     if (empty($s['failure_log'])) return;
     print '<h2>Failures reported by test units</h2><table><tr><th>Reported (UTC)</th><th>Test unit</th><th>Version</th><th>Part and reason</th><th>Recovered (UTC)</th></tr>';
     foreach (array_reverse($s['failure_log']) as $e) {
         $parts=array_map(static fn($x)=>$esc($x['component'].': '.$x['reason']),$e['parts']??[]);
-        print '<tr><td>'.$esc(gmdate('Y-m-d H:i',(int)$e['at'])).'</td><td>'.$esc($e['ip']).'</td><td>'.$esc(substr($e['revision'],0,9)).'</td><td>'
+        print '<tr><td>'.$esc(gmdate('Y-m-d H:i',(int)$e['at'])).'</td><td>'.$unitLabel($e['ip']).'</td><td>'.$esc(substr($e['revision'],0,9)).'</td><td>'
             .($parts?implode('<br>',$parts):'No details reported').'</td><td>'.(isset($e['recovered_at'])?$esc(gmdate('Y-m-d H:i',(int)$e['recovered_at'])):'Not yet').'</td></tr>';
     }
     print '</table>';
