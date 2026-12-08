@@ -33,12 +33,63 @@ function diskStatusThreshold($status)
     return is_numeric($value) && $value > 0 && $value <= 100 ? (float)$value : 85;
 }
 
-function diskStatusIssue($reported, $threshold = 85)
+function diskStatusCurrentPercent($status)
 {
-    $percent = diskStatusPercent($reported);
+    $value = $status['rootDiskUsedPercent'] ?? null;
+    return is_numeric($value) && $value >= 0 && $value <= 100
+        ? (float)$value : diskStatusPercent($status['df'] ?? '');
+}
+
+function diskStatusIssue($reported, $threshold = 85, $status = array())
+{
+    $percent = diskStatusCurrentPercent($status + array('df' => $reported));
     if ($percent < $threshold) return null;
-    return array('severity' => $percent >= 90 ? 'red' : 'yellow', 'label' => 'Disk usage',
-        'message' => $percent.'% of disk used (reported total/used/free: '.(string)$reported.'). '.
-            ($percent >= 90 ? 'Disk space is critically low; free space or increase capacity.'
-             : 'The automatic maintenance threshold ('.$threshold.'%) has been reached; check log rotation results and remaining disk pressure.'));
+    $message = round($percent, 2).'% of disk used (reported total/used/free: '.(string)$reported.').';
+    $reports = array(
+        'Scheduled retention' => $status['retentionDisk'] ?? null,
+        'Operations housekeeping' => $status['operationsAgent']['last_log_rotation'] ?? null,
+    );
+    $inventory = array();
+    foreach ($reports as $label => $report) {
+        if (!is_array($report) || !is_numeric($report['checked_at'] ?? null)) continue;
+        $before = $report['disk_available_bytes_before'] ?? null;
+        $after = $report['disk_available_bytes_after'] ?? null;
+        if (!is_numeric($before) || !is_numeric($after)) continue;
+        $message .= ' '.$label.' ('.gmdate('M j H:i', (int)$report['checked_at']).' UTC) left '.
+            (int)$after.' bytes available ('.(int)$before.' before).';
+        if ($after == $before) $message .= ' Available space was unchanged.';
+        if (($report['disk_pressure_persists'] ?? null) === true)
+            $message .= ' Disk pressure remained after cleanup.';
+        $names = array('retention_logrotate' => 'TaraSec log rotation',
+            'database_retention' => 'database retention',
+            'system_logrotate' => 'system log rotation', 'package_cache' => 'APT cache cleanup');
+        foreach ($names as $key => $name) {
+            $step = $report['steps'][$key] ?? null;
+            if (!is_array($step)) continue;
+            $outcome = match ($step['status'] ?? null) {
+                'disabled' => 'was disabled by local policy',
+                'busy' => 'was skipped because another retention run held the lock',
+                'skipped_logrotate_failed' => 'was skipped after log rotation failed',
+                default => is_numeric($step['exit_code'] ?? null) ? 'exited '.(int)$step['exit_code'] : null,
+            };
+            if ($outcome !== null)
+                $message .= ' '.$name.' '.$outcome.
+                    (is_numeric($step['rows_deleted'] ?? null) ? ' ('.(int)$step['rows_deleted'].' rows deleted)' : '').'.';
+        }
+        if (is_array($report['largest_categories'] ?? null) && $report['largest_categories'] && $report['checked_at'] >= ($inventory['checked_at'] ?? 0))
+            $inventory = $report;
+    }
+    if ($inventory) {
+        $categories = array();
+        foreach (array_slice($inventory['largest_categories'], 0, 5) as $entry) {
+            if (is_string($entry['path'] ?? null) && is_numeric($entry['bytes'] ?? null))
+                $categories[] = substr($entry['path'], 0, 100).' ('.round($entry['bytes'] / 1048576).' MiB)';
+        }
+        if ($categories) $message .= ' Largest measured categories'.
+            (($inventory['inventory_status'] ?? '') === 'partial' ? ' (partial scan)' : '').
+            ': '.implode(', ', $categories).'.';
+    }
+    $message .= ' On this host, run du -x -h --max-depth=1 / and inspect the largest directories. '.
+        'If database files or upgrade backups dominate, add capacity and verify available space with df -h /.';
+    return array('severity' => $percent >= 90 ? 'red' : 'yellow', 'label' => 'Disk usage', 'message' => $message);
 }

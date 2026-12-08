@@ -82,3 +82,21 @@ if (strpos(operationsActivityBlockerLabel('quiet_period_not_yet_elapsed'), 'accu
 
 $observerIssues = operationsStatusIssues(['status'=>'monitoring','activity_observer'=>['status'=>'unavailable','blockers'=>['demo_feed_url_not_configured']]]);
 if (strpos(implode(' ', $observerIssues), 'Activity monitoring:') === false) throw new Exception('Observer readiness must be reported without a reboot');
+
+// Audi acceptance case, using the evidence emitted by the second scheduled run.
+$audi = array('df'=>'22G 20G 1.3G', 'rootDiskUsedPercent'=>94, 'retentionDisk'=>array(
+    'checked_at'=>1796710000, 'disk_available_bytes_before'=>1300000000,
+    'disk_available_bytes_after'=>1300000000, 'disk_pressure_persists'=>true,
+    'steps'=>array('retention_logrotate'=>array('exit_code'=>0),
+        'database_retention'=>array('exit_code'=>0, 'rows_deleted'=>60000)),
+    'largest_categories'=>array(array('path'=>'/var/lib/mysql','bytes'=>15000000000))));
+$disk = array_values(array_filter(collectUnitIssues($audi, 0), fn($issue) => $issue['label'] === 'Disk usage'));
+checkOperationsView(count($disk) === 1 && $disk[0]['severity'] === 'red',
+    'Successful retention at 94% must leave the disk issue open');
+foreach (array('60000 rows deleted', 'Available space was unchanged', 'Disk pressure remained',
+               'TaraSec log rotation exited 0', '/var/lib/mysql', 'du -x -h --max-depth=1 /') as $detail) {
+    checkOperationsView(str_contains($disk[0]['message'], $detail), 'Missing disk evidence '.$detail);
+}
+$audi['rootDiskUsedPercent'] = 80;
+checkOperationsView(!array_filter(collectUnitIssues($audi, 0), fn($issue) => $issue['label'] === 'Disk usage'),
+    'Fresh recovery must clear the disk issue despite prior pressure');

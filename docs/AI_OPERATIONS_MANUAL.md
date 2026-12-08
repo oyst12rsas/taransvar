@@ -616,12 +616,20 @@ root disk usage reaches the configured `resource_protection.disk_used_percent`
 (default 85%). This happens before model scheduling and does not consume or
 require an AI call. Attempts are limited to once per 15 minutes, including failures.
 The worker uses installed owner retention rules without forcing rotation, inventing
-retention limits, or truncating logs. It measures disk usage afterwards and records
-`last_log_rotation` with exit code and before/after usage in the report and audit.
-Pressure can remain when logs are not due for rotation or other files occupy disk;
-remaining pressure continues through the existing scoped maintenance path.
-Inspection mode does not rotate logs. Deploy with `misc/install_operations_agent.sh`;
-the existing coordinator runs the updated worker on its next tick.
+retention limits, or truncating logs. If pressure persists it also runs
+`apt-get clean` to remove cached package downloads. It preserves database files
+and upgrade backups. The `last_log_rotation` report records step exit codes,
+before/after bytes available and usage, and the largest measured categories
+when pressure remains. A fresh above-threshold measurement keeps the issue open.
+
+This routine requires an installed, running worker with a trusted Demo or
+Production operations policy, measured disk pressure and an elapsed 15-minute
+cooldown. It runs before model scheduling and reboot quiet-time checks.
+Normal activation checks deployment mode and probes the configured model before
+enabling the timer. The standalone core upgrade skips agent activation and
+leaves any existing operations policy and timer state in place. Scheduled
+database retention has its own prerequisites and evidence path
+([retention runbook](../misc/RETENTION.md)).
 
 ### Standard system log retention
 
@@ -813,7 +821,6 @@ DB assessment verifies the deployed release. No SSH bypass is added. See
 
 The deployment inventory recognizes root minute reporting jobs in root’s crontab, `/etc/crontab`, and valid files under `/etc/cron.d`. A reporter scheduled in `/etc/cron.d/tarasec-status` does not need a duplicate root crontab entry. Schedule detection does not prove database receipt.
 
-Under measured disk pressure, the agent performs log rotation, package-cache cleanup, then upgrade database-dump retention if pressure persists. This housekeeping runs before model scheduling and reboot quiet-time checks in demo and production maintenance modes. It retains the two newest dumps bearing a completion marker under `/var/lib/tarasec/upgrade/backups` (only the newest one at or above `resource_protection.disk_critical_percent`, default 90%), counting both standard (`YYYYMMDDTHHMMSS.ffffffZ`) and managed (`daily-<epoch>`) backup folders and ordering them by when the dump was written, leaves incomplete dumps and configuration backups intact, and skips pruning while the standard upgrade lock is held. A completion marker is not a restore test. Cleanup counts and bytes are recorded in `last_log_rotation.upgrade_backup_cleanup`.
 
 ## Request size
 

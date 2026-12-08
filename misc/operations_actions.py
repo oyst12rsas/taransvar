@@ -1,9 +1,9 @@
 """Owner-configured demo commands and typed production resource protection."""
 import os
-import fcntl
 from pathlib import Path
 import re
 import stat
+from operations_disk import DEFAULT_DISK_THRESHOLD, housekeeping_evidence, root_disk
 from operations_policy import maintenance_enabled, experimental_enabled
 
 
@@ -97,17 +97,14 @@ def reconcile_interrupted(state, boot_id):
 
 
 def pressure(config):
-    disk = os.statvfs('/')
-    used = 100 * (disk.f_blocks - disk.f_bfree) / max(1, disk.f_blocks - disk.f_bfree + disk.f_bavail)
+    disk = root_disk()
     memory = dict((line.split(':')[0], int(line.split()[1]))
                   for line in Path('/proc/meminfo').read_text().splitlines())
     available = 100 * memory['MemAvailable'] / max(1, memory['MemTotal'])
     load = os.getloadavg()[0] / max(1, os.cpu_count() or 1)
-    values = {'disk_used_bytes': (disk.f_blocks - disk.f_bfree) * disk.f_frsize,
-              'disk_available_bytes': disk.f_bavail * disk.f_frsize, 'disk_used_percent': round(used, 2), 'memory_available_percent': round(available, 2),
-              'load_per_cpu': round(load, 2)}
-    values['disk_threshold_percent'] = float(config.get('disk_used_percent', 85))
-    values['triggered'] = (used >= float(config.get('disk_used_percent', 85))
+    values = dict(disk, memory_available_percent=round(available, 2), load_per_cpu=round(load, 2))
+    values['disk_threshold_percent'] = float(config.get('disk_used_percent', DEFAULT_DISK_THRESHOLD))
+    values['triggered'] = (disk['disk_used_percent'] >= values['disk_threshold_percent']
         or available <= float(config.get('memory_available_percent', 10))
         or load >= float(config.get('load_per_cpu', 2)))
     return values
@@ -172,89 +169,38 @@ def perform_resource(decision, config, run, trusted):
     return run([str(trusted(config['assistance_executable']))], 30)
 
 
-# Standard upgrades name backup folders by UTC time; managed (daily) upgrades
-# by epoch seconds. Both hold database/taransvar.sql.
-UPGRADE_BACKUP_NAME = re.compile(r'(?:[0-9]{8}T[0-9]{6}\.[0-9]{6}Z|daily-[0-9]{1,12})')
-
-
-def prune_upgrade_dumps(directory=Path('/var/lib/tarasec/upgrade'), keep=2):
-    """Retain the newest `keep` completed SQL dumps; never touch other recovery files."""
-    keep = max(1, int(keep))
-    result = {'removed': 0, 'freed_bytes': 0, 'status': 'unchanged', 'kept_newest': keep}
-    try:
-        if not directory.exists():
-            return result
-        if directory.resolve() != directory.absolute():
-            return dict(result, status='unsafe_path')
-        if (directory / 'upgrade.lock').is_symlink():
-            return dict(result, status='unsafe_path')
-        with (directory / 'upgrade.lock').open('a') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return dict(result, status='upgrade_busy')
-            complete = []
-            for path in sorted((directory / 'backups').glob('*/database/taransvar.sql')):
-                if (not UPGRADE_BACKUP_NAME.fullmatch(path.parent.parent.name)
-                        or path.resolve() != path.absolute()
-                        or not stat.S_ISREG(path.lstat().st_mode)):
-                    continue
-                with path.open('rb') as stream:
-                    info = os.fstat(stream.fileno())
-                    if not stat.S_ISREG(info.st_mode):
-                        continue
-                    stream.seek(max(0, info.st_size - 8192))
-                    if b'-- Dump completed on' in stream.read():
-                        complete.append((path, info))
-            # Newest by when the dump was written, across both naming styles.
-            complete.sort(key=lambda item: (item[1].st_mtime_ns, item[0].parent.parent.name))
-            for path, info in complete[:-keep]:
-                current = path.lstat()
-                if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
-                        info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns):
-                    continue
-                path.unlink()
-                result['removed'] += 1
-                result['freed_bytes'] += info.st_size
-            result['status'] = 'completed'
-    except OSError:
-        result['status'] = 'filesystem_error'
-    return result
-
-
 def automatic_log_rotation(policy, evidence, state, now, run, save, record):
     """Apply installed retention rules before any model scheduling or budget check."""
     config = policy.get('resource_protection', {})
+    threshold = float(config.get('disk_used_percent', DEFAULT_DISK_THRESHOLD))
     if (not maintenance_enabled(policy)
-            or evidence.get('disk_used_percent', 0) < float(config.get('disk_used_percent', 85))
+            or evidence.get('disk_used_percent', 0) < threshold
             or now - state.get('last_log_rotation_at', -900) < 900):
         return False
     # Persist before starting so failures/timeouts cannot cause a retry every tick.
     state['last_log_rotation_at'] = now
     save()
     record({'automatic_log_rotation_start': True})
-    result = run(['/usr/sbin/logrotate', '/etc/logrotate.conf'], 120)
+    before = root_disk()
+    steps = {}
+    result = run_housekeeping(['/usr/sbin/logrotate', '/etc/logrotate.conf'], run)
+    steps['system_logrotate'] = {'exit_code': result}
     after = pressure(config)
-    cache_result = None
-    if after['disk_used_percent'] >= float(config.get('disk_used_percent', 85)):
-        # Package downloads are reproducible; installed packages, databases and
-        # recovery configuration files remain outside this housekeeping operation.
-        cache_result = run(['/usr/bin/apt-get', 'clean'], 120)
+    if after['disk_used_percent'] >= threshold:
+        result = run_housekeeping(['/usr/bin/apt-get', 'clean'], run)
+        steps['package_cache'] = {'exit_code': result}
         after = pressure(config)
-    backup_result = None
-    if after['disk_used_percent'] >= float(config.get('disk_used_percent', 85)):
-        # At critical usage keep only the newest completed dump; otherwise two.
-        critical = after['disk_used_percent'] >= float(config.get('disk_critical_percent', 90))
-        backup_result = prune_upgrade_dumps(keep=1 if critical else 2)
-        after = pressure(config)
-    state['last_log_rotation'] = {
-        'checked_at': now, 'exit_code': result['exit_code'],
-        'upgrade_backup_cleanup': backup_result,
-        'disk_used_percent_before': evidence['disk_used_percent'],
-        'disk_used_percent_after': after['disk_used_percent'],
-        'package_cache_exit_code': cache_result['exit_code'] if cache_result is not None else None,
-    }
+    state['last_log_rotation'] = dict(housekeeping_evidence(before, after, threshold, steps),
+        exit_code=steps['system_logrotate']['exit_code'],
+        package_cache_exit_code=steps.get('package_cache', {}).get('exit_code'))
     state['resource_pressure'] = after
     save()
     record({'automatic_log_rotation_result': state['last_log_rotation']})
     return True
+
+
+def run_housekeeping(argv, run):
+    try:
+        return run(argv, 120)['exit_code']
+    except OSError:
+        return 127

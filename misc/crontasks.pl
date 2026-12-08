@@ -392,6 +392,22 @@ sub reportStatus {
 	my @f = split(/\s+/, $line);
 	$json{"df"} = "$f[1] $f[2] $f[3]";
 
+	# Use unrounded block counts for the alert, including filesystem reserves.
+	my @disk = split(' ', `df -Pk / | tail -1`);
+	if (@disk >= 6 && $disk[2] =~ /^\d+$/ && $disk[3] =~ /^\d+$/ && $disk[2] + $disk[3] > 0) {
+		$json{"rootDiskUsedPercent"} = 100 * $disk[2] / ($disk[2] + $disk[3]);
+	}
+	# Core-only hosts may have retention without an Operations Agent.
+	my $diskReport = "/var/lib/tarasec-retention/disk-report.json";
+	if (-f $diskReport && !-l $diskReport && (-s $diskReport // 0) <= 8192) {
+		my $evidence = eval {
+			open(my $fh, "<", $diskReport);
+			local $/;
+			decode_json(<$fh>);
+		};
+		$json{"retentionDisk"} = $evidence if ref($evidence) eq "HASH";
+	}
+
 	$json{"ld"} = `cut -d' ' -f1-3 /proc/loadavg`;
 	chomp($json{"ld"});
 

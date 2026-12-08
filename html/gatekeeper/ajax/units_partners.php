@@ -237,7 +237,7 @@ function getServerStatus($seconds_since, $status, $nId)
 	if (isset($json["df"]))
 	{
 
-		$nPercentUsed = diskStatusPercent($json['df']);
+		$nPercentUsed = diskStatusCurrentPercent($json);
 		$cMax = array();
 		$cMax["max"] = $nPercentUsed;
 		$szServerStatus .= getDotByInterval($cMax, "max", min(90, diskStatusThreshold($json)) - 0.001, 90,

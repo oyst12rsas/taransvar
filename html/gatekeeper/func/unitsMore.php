@@ -36,7 +36,7 @@ function collectUnitIssues($status, $secondsSince)
     $upgrade = taraSecUpgradeView($status);
     if ($upgrade['color'] !== 'green') addUnitIssue($issues, $upgrade['color'], 'TaraSec upgrade', $upgrade['message']);
     if (isset($status['df'])) {
-        $diskIssue = diskStatusIssue($status['df'], diskStatusThreshold($status));
+        $diskIssue = diskStatusIssue($status['df'], diskStatusThreshold($status), $status);
         if ($diskIssue !== null) $issues[] = $diskIssue;
     }
 
