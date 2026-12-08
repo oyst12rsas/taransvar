@@ -52,3 +52,12 @@ ensure(autoView(array_replace($healthy,['scheduler_status'=>'waiting']),$now)['c
 ensure(autoView(array_replace($healthy,['service_active'=>'activating']),$now)['color']==='green','Running must be identified');
 $combined = taraSecUpgradeView(['software'=>['version'=>999,'automatic_upgrade'=>['enrolled'=>false,'checked_at'=>$now]]]);
 ensure($combined['color']==='red' && str_contains($combined['message'],'not enrolled'),'Current release must not hide disabled automatic maintenance');
+
+$standalone = ['software'=>['version'=>0,'components'=>[
+    'runtime'=>['status'=>'completed','installed_version'=>10],
+], 'automatic_upgrade'=>$healthy]];
+$issuesOnly = taraSecUpgradeView($standalone, true);
+ensure(str_contains($issuesOnly['message'], 'Combined TaraSec release unverified'), 'Show missing combined release in Issues');
+ensure(!str_contains($issuesOnly['message'], 'runtime 10'), 'Hide completed components in Issues');
+ensure(!str_contains($issuesOnly['message'], 'daily timer enabled and active'), 'Hide healthy scheduling details in Issues');
+ensure(str_contains(taraSecUpgradeView($standalone)['message'], 'runtime 10'), 'Show completed components in full status');
