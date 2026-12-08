@@ -38,7 +38,7 @@ function taraSecUpgradeAssessment(array $status, ?array $catalog = null): array
     }
     return $result;
 }
-function taraSecUpgradeView(array $status): array
+function taraSecUpgradeView(array $status, bool $issuesOnly = false): array
 {
     // Reevaluate at display time: new DB notices affect even offline/legacy units.
     $assessment = taraSecUpgradeAssessment($status);
@@ -74,6 +74,7 @@ function taraSecUpgradeView(array $status): array
     $version = $assessment['installed_version'];
     if ($version === null && $color === 'green') $color = 'yellow';
     $text = 'Installed TaraSec release: '.($version === null ? 'not reported' : $version).'.';
+    if ($issuesOnly && $version > 0) $text = '';
     if ($version === 0) {
         $text = 'Combined TaraSec release unverified.';
         $core = [];
@@ -83,7 +84,7 @@ function taraSecUpgradeView(array $status): array
             if (($component['status'] ?? null) === 'completed' && is_int($deployed) && $deployed > 0)
                 $core[] = $name.' '.$deployed;
         }
-        if ($core) $text = 'Deployed core components ('.implode(', ', $core).'). '.$text;
+        if (!$issuesOnly && $core) $text = 'Deployed core components ('.implode(', ', $core).'). '.$text;
     }
     $partial = [];
     foreach (($status['software']['components'] ?? []) as $name=>$component) {
@@ -104,8 +105,8 @@ function taraSecUpgradeView(array $status): array
     $automatic = taraSecAutomaticUpgradeView($status);
     if ($automatic['color'] === 'red') $color = 'red';
     elseif ($automatic['color'] === 'yellow' && $color === 'green') $color = 'yellow';
-    $text .= ' '.$automatic['message'];
-    return ['color'=>$color, 'message'=>$text, 'assessment'=>$assessment];
+    if (!$issuesOnly || $automatic['color'] !== 'green') $text .= ' '.$automatic['message'];
+    return ['color'=>$color, 'message'=>trim($text), 'assessment'=>$assessment];
 }
 
 // Enrollment/scheduler health is independent of the installed release notice.
