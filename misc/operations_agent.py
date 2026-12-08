@@ -279,6 +279,45 @@ def owner_block_feedback(decision, registry):
     return None
 
 
+IPV6_OWNER_ISSUE = 'security_check:broad_vpn_ipv6_input_acceptance'
+
+
+def queue_ipv6_owner_question(state, registry, record):
+    item = state.get('issues', {}).get(IPV6_OWNER_ISSUE)
+    if registry is None or not item or item.get('owner_decision') or item['status'] == 'solved':
+        return
+    try:
+        entry, _ = command_flow.ask_for(
+            registry, command_rules.IPV6_OWNER_QUESTION, None,
+            {'reason': 'Allow all inbound IPv6 traffic from the VPN interface?',
+             'expected_result': 'Yes records the owner decision. No requests manual remediation.',
+             'recovery_plan': 'This answer does not change the firewall.'},
+            IPV6_OWNER_ISSUE, record)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        record({'ipv6_owner_question_sync_failed': type(error).__name__})
+        return
+    item['owner_question_id'] = entry['ask_id']
+
+
+def apply_ipv6_owner_answer(state, entry, findings, now):
+    item = state.get('issues', {}).get(IPV6_OWNER_ISSUE)
+    if (not item or item['status'] == 'solved' or item.get('owner_question_id') != entry['ask_id']
+            or entry.get('issue_key') != IPV6_OWNER_ISSUE):
+        return {'outcome': 'owner_question_stale'}
+    if findings is None or 'ipv6_firewall_evidence_unavailable' in findings:
+        return None
+    if 'broad_vpn_ipv6_input_acceptance' not in findings:
+        return {'outcome': 'owner_question_stale'}
+    decision = 'keep_blanket_allow' if entry['choice'] == 'run' else 'restrict_manually'
+    if item.get('owner_decision') != decision:
+        item['owner_decision'] = decision
+        detail = ('Owner chose to keep broad VPN IPv6 access. The finding remains visible.'
+                  if decision == 'keep_blanket_allow'
+                  else 'Owner requested restricted VPN IPv6 access. Manual remediation and fresh verification are pending.')
+        issue_event(item, 'owner_decision', now, detail)
+    return {'outcome': decision}
+
+
 def start_command_approvals(state, policy, path, record):
     """Sync approvals, report tampering, apply verified decisions and run approved commands.
 
@@ -297,7 +336,11 @@ def start_command_approvals(state, policy, path, record):
         ran = []
         for entry in approved:
             evidence = report_evidence.owned(entry['ask_id'])
-            if evidence is not None:
+            if entry['argv'] == command_rules.IPV6_OWNER_QUESTION:
+                outcome = apply_ipv6_owner_answer(state, entry, security_check_findings(time.time()), time.time())
+                if outcome is not None:
+                    save(path, state)
+            elif evidence is not None:
                 # A read-only diagnostic the report AI asked for: its output goes
                 # back to the dispatcher, so it has its own runner.
                 outcome = report_evidence.run_approved(evidence, entry, run, record)
@@ -483,6 +526,9 @@ def main():
                                     'ipv6_firewall_evidence_unavailable'}
             observe_issues(state, 'security_check', security, now,
                            complete=not firewall_unavailable.intersection(security))
+            if 'broad_vpn_ipv6_input_acceptance' in security:
+                queue_ipv6_owner_question(state, registry, record)
+                save(path, state)
         snapshot['activity_observer'] = maintain_activity(state, policy, now, run, trusted, lambda: save(path, state))
         # Inventory is independent of model budget and is refreshed every 15 minutes.
         if now - state.get('issue_inventory_checked_at', 0) >= 900:
@@ -812,6 +858,8 @@ def main():
             if state.get('command_pending'):
                 raise ValueError('Interrupted command requires owner reconciliation before more commands: run operations_agent.py --reconcile after checking it')
             argv = validate_command(decision, policy)
+            if argv == command_rules.IPV6_OWNER_QUESTION:
+                raise ValueError('The IPv6 owner question requires local firewall evidence')
             if read_only_command(argv, diagnostic_results):
                 record({'read_only_command_start': argv})
                 result = run(argv, 20)

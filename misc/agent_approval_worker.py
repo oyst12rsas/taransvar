@@ -427,11 +427,16 @@ def health(evidence):
     if ipv6.get("exit_code") != 0 or not ipv6_rules:
         concerns.append("IPv6 firewall evidence unavailable")
     else:
-        ipv6_listener = any("[::]:" + port in line and "sshd" in line
-                            for line in listeners.splitlines())
-        if ipv6_listener and "-P INPUT ACCEPT" in ipv6_rules:
+        default_accept = any(line == "-P INPUT ACCEPT" or line.startswith(":INPUT ACCEPT ")
+                             for line in ipv6_rules)
+        managed_input = [line for line in ipv6_rules if line.startswith("-A TARASEC_IPV6_INPUT ")]
+        input_rules = [line for line in ipv6_rules if line.startswith("-A INPUT ")]
+        managed_restriction = (input_rules[-1:] == ["-A INPUT -j TARASEC_IPV6_INPUT"]
+                               and managed_input[-1:] == ["-A TARASEC_IPV6_INPUT -j DROP"]
+                               and not any(line.endswith(" -j RETURN") for line in managed_input))
+        if default_accept and not managed_restriction:
             concerns.append("IPv6 INPUT policy accepts traffic by default")
-        if all_vpn in ipv6_rules:
+        if all_vpn in ipv6_rules or (default_accept and not managed_restriction):
             concerns.append("Broad VPN IPv6 INPUT acceptance")
     return concerns
 

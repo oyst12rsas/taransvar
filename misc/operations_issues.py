@@ -44,6 +44,8 @@ def observe(state, category, findings, now=None, complete=True):
             issues[identity] = item
             event(item, 'discovered', now, description)
         elif item['status'] == 'solved':
+            item.pop('owner_decision', None)
+            item.pop('owner_question_id', None)
             item.update(status='open', solved_at=None, next_action_at=now)
             event(item, 'reopened', now, description)
         item.update(last_seen_at=now, checked_at=now, verification_checked_at=now)

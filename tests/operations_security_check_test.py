@@ -99,6 +99,11 @@ class FirewallFindingTest(unittest.TestCase):
         self.assertIn('Broad VPN IPv6 INPUT acceptance', health(evidence))
         evidence['ipv6_filter_rules'] = {'exit_code': 1, 'stdout': ''}
         self.assertIn('IPv6 firewall evidence unavailable', health(evidence))
+        evidence['ipv6_filter_rules'] = {'exit_code': 0, 'stdout': ':INPUT ACCEPT [0:0]'}
+        self.assertIn('Broad VPN IPv6 INPUT acceptance', health(evidence))
+        evidence['ipv6_filter_rules']['stdout'] += (
+            '\n-A INPUT -j TARASEC_IPV6_INPUT\n-A TARASEC_IPV6_INPUT -j DROP')
+        self.assertNotIn('Broad VPN IPv6 INPUT acceptance', health(evidence))
         evidence['ipv6_filter_rules'] = {'exit_code': 0, 'stdout': '-P INPUT DROP'}
         self.assertNotIn('Broad VPN IPv6 INPUT acceptance', health(evidence))
 
