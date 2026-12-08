@@ -19,8 +19,9 @@ import sys
 from pathlib import Path
 
 import operations_evidence
+from operations_issues import event
 
-ACTIONS = ('ignore', 'handle_locally', 'send_inhouse_ai')
+ACTIONS = ('ignore', 'handle_locally', 'send_inhouse_ai', 'escalate_manual')
 AI = 'send_inhouse_ai'
 SHIPPED = Path(__file__).with_name('operations_issue_catalog.json')
 LOCAL = Path('/etc/tarasec/operations-issue-catalog.json')
@@ -253,6 +254,13 @@ def annotate(state, catalog, roles):
             item['catalog_escalated'] = True
         else:
             item.pop('catalog_escalated', None)
+        if action == 'escalate_manual':
+            if (item.get('action') != action or item.get('status') == 'open'
+                    or item.get('blocker') != result['handling']):
+                event(item, 'manual_handoff', item['checked_at'], result['handling'])
+            item.update(status='pending', blocker=result['handling'], next_action_at=None, commands=[])
+        elif item.get('action') == 'escalate_manual':
+            item.update(status='open', blocker=None, next_action_at=item['checked_at'])
         item['action'] = action
         item['catalog_entry'] = result['entry']
         if action == 'ignore':
@@ -311,7 +319,8 @@ def markdown(catalog):
              '| Action | Meaning |', '| --- | --- |',
              '| `ignore` | Shown, but not worked on. Needs a reason. |',
              '| `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |',
-             '| `send_inhouse_ai` | Sent to the AI this unit is configured to use. |', '',
+             '| `send_inhouse_ai` | Sent to the AI this unit is configured to use. |',
+             '| `escalate_manual` | Handed to the operator. A fresh check verifies resolution. |', '',
              'Keys not listed here get `' + catalog['unknown_action'] + '`. An entry `category:*`',
              'covers every key in that category without an entry of its own.', '',
              '## Local catalog', '',

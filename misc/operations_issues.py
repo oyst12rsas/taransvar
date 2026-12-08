@@ -142,6 +142,8 @@ def report(state, acknowledgements=None):
             'blocked': 'Progress is blocked; the recorded reason must be addressed.',
             'verification_pending': 'An action returned success; recovery has not yet been verified.',
             'solved': 'A fresh check no longer detected this condition.'}.get(item['status'], 'Unknown lifecycle state.')
+        if item.get('action') == 'escalate_manual' and item['status'] == 'pending':
+            public['status_explanation'] = 'Handed to the operator. Waiting for a fresh check to verify the fix.'
         public['verification_needed'] = {
             'service': 'Recheck ' + item['key'].split(':', 1)[1] + ' and confirm it is no longer failed.',
             'reboot': 'Complete an authorized reboot and pass the post-boot checks.',

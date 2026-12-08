@@ -160,24 +160,16 @@
     },
     "security_check:broad_vpn_input_acceptance": {
       "title": "All IPv4 traffic from the VPN interface is accepted",
-      "action": "send_inhouse_ai",
-      "evidence": [
-        "firewall_input"
-      ],
-      "escalate_after": 2,
+      "action": "escalate_manual",
       "source": "agent_approval_worker.py: health()",
-      "handling": "The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.",
+      "handling": "Manual handoff to the node owner. Confirm recovery access and the VPN services this host needs. For a TaraSec gateway, back up the firewall and /etc/tarasecfw.conf, set SSH_ALLOWED_SOURCES to the trusted IPv4 management addresses, and review TCP_PORTS and UDP_PORTS. With rollback ready, run sudo bash ~/taransvar/misc/firewall.sh, then verify access from a second session. On a regular node, review the earlier blanket INPUT rule and NetBird ACLs with the owner. The node-mode script only adds logging.",
       "verification": "The next server manager assessment no longer reports the finding."
     },
     "security_check:broad_vpn_ipv6_input_acceptance": {
       "title": "All IPv6 traffic from the VPN interface is accepted",
-      "action": "send_inhouse_ai",
-      "evidence": [
-        "firewall_input"
-      ],
-      "escalate_after": 2,
+      "action": "escalate_manual",
       "source": "agent_approval_worker.py: health()",
-      "handling": "On a gateway, firewall_ipv6.sh replaces the broad rule with explicit IPv6 rules: back up with ip6tables-save, schedule a rollback, run sudo bash misc/firewall.sh --ipv6-only, check connectivity, then save to /etc/iptables/rules.v6 and cancel the rollback (docs/GATEWAY_IPV6_INPUT.md). On other units, narrow the rule by hand the same way as for IPv4.",
+      "handling": "Manual handoff to the node owner. Does this host need SSH over IPv6? Yes: put the trusted IPv6 addresses or CIDRs in SSH_ALLOWED_IPV6_SOURCES in /etc/tarasecfw.conf. No: leave that allowlist empty and check for earlier IPv6 SSH allow rules. On a gateway, confirm recovery access, back up the configuration and IPv6 rules and prepare rollback, then run sudo bash ~/taransvar/misc/firewall.sh --ipv6-only. Verify connectivity and required services before persisting the rules. On a regular node, review the earlier blanket INPUT rule and NetBird ACLs with the owner; the node-mode script only adds logging.",
       "verification": "The next server manager assessment no longer reports the finding."
     },
     "security_check:ipv6_input_policy_accepts_traffic_by_default": {
