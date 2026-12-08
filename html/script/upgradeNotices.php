@@ -74,6 +74,17 @@ function taraSecUpgradeView(array $status): array
     $version = $assessment['installed_version'];
     if ($version === null && $color === 'green') $color = 'yellow';
     $text = 'Installed TaraSec release: '.($version === null ? 'not reported' : $version).'.';
+    if ($version === 0) {
+        $text = 'Combined TaraSec release unverified.';
+        $core = [];
+        foreach (['database', 'runtime', 'taralink', 'gatekeeper'] as $name) {
+            $component = $status['software']['components'][$name] ?? null;
+            $deployed = $component['installed_version'] ?? null;
+            if (($component['status'] ?? null) === 'completed' && is_int($deployed) && $deployed > 0)
+                $core[] = $name.' '.$deployed;
+        }
+        if ($core) $text = 'Deployed core components ('.implode(', ', $core).'). '.$text;
+    }
     $partial = [];
     foreach (($status['software']['components'] ?? []) as $name=>$component) {
         if (!is_array($component) || ($component['status'] ?? '') !== 'partial') continue;
