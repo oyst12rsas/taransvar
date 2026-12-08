@@ -43,3 +43,29 @@ die 'Valid independent snapshot not attached' unless $value->{automatic_upgrade}
 unlink($snapshot);
 die 'Missing snapshot lost software report' unless softwareForReport($software,$snapshot)->{version}==7;
 print "Optional snapshot isolation checks passed\n";
+
+# Each heartbeat reflects only the current unresolved component records.
+for my $state ('partial', 'completed') {
+    open($out, '>', $software) or die $!;
+    print $out encode_json({
+        version => ($state eq 'completed' ? 10 : 0),
+        managed_upgrade => {status => 'verified', deployed_revision => 'a' x 40},
+        components => {
+            runtime => {status => 'completed', installed_version => 10},
+            operations => {status => $state, details =>
+                ($state eq 'partial' ? {connection_check => 'rate_limited'} : {})},
+        },
+    });
+    close($out);
+    my $report = softwareForReport($software, $snapshot);
+    die 'Lost managed upgrade evidence' unless $report->{managed_upgrade}{status} eq 'verified';
+    if ($state eq 'partial') {
+        die 'Reported healthy runtime' if exists $report->{components}{runtime};
+        die 'Lost unresolved operations details'
+            unless $report->{components}{operations}{details}{connection_check} eq 'rate_limited';
+    } else {
+        die 'Reported resolved component details' if exists $report->{components};
+        die 'Lost verified release' unless $report->{version} == 10;
+    }
+}
+print "Component issue reporting checks passed\n";

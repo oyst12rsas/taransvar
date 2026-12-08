@@ -38,7 +38,7 @@ function taraSecUpgradeAssessment(array $status, ?array $catalog = null): array
     }
     return $result;
 }
-function taraSecUpgradeView(array $status, bool $issuesOnly = false): array
+function taraSecUpgradeView(array $status): array
 {
     // Reevaluate at display time: new DB notices affect even offline/legacy units.
     $assessment = taraSecUpgradeAssessment($status);
@@ -74,18 +74,6 @@ function taraSecUpgradeView(array $status, bool $issuesOnly = false): array
     $version = $assessment['installed_version'];
     if ($version === null && $color === 'green') $color = 'yellow';
     $text = 'Installed TaraSec release: '.($version === null ? 'not reported' : $version).'.';
-    if ($issuesOnly && $version > 0) $text = '';
-    if ($version === 0) {
-        $text = 'Combined TaraSec release unverified.';
-        $core = [];
-        foreach (['database', 'runtime', 'taralink', 'gatekeeper'] as $name) {
-            $component = $status['software']['components'][$name] ?? null;
-            $deployed = $component['installed_version'] ?? null;
-            if (($component['status'] ?? null) === 'completed' && is_int($deployed) && $deployed > 0)
-                $core[] = $name.' '.$deployed;
-        }
-        if (!$issuesOnly && $core) $text = 'Deployed core components ('.implode(', ', $core).'). '.$text;
-    }
     $partial = [];
     foreach (($status['software']['components'] ?? []) as $name=>$component) {
         if (!is_array($component) || ($component['status'] ?? '') !== 'partial') continue;
@@ -105,8 +93,8 @@ function taraSecUpgradeView(array $status, bool $issuesOnly = false): array
     $automatic = taraSecAutomaticUpgradeView($status);
     if ($automatic['color'] === 'red') $color = 'red';
     elseif ($automatic['color'] === 'yellow' && $color === 'green') $color = 'yellow';
-    if (!$issuesOnly || $automatic['color'] !== 'green') $text .= ' '.$automatic['message'];
-    return ['color'=>$color, 'message'=>trim($text), 'assessment'=>$assessment];
+    $text .= ' '.$automatic['message'];
+    return ['color'=>$color, 'message'=>$text, 'assessment'=>$assessment];
 }
 
 // Enrollment/scheduler health is independent of the installed release notice.
