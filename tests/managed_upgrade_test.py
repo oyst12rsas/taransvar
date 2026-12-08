@@ -399,4 +399,102 @@ class SchedulerDiagnosticTests(unittest.TestCase):
         self.assertEqual(m.daily_step('Central rollout evidence',lambda:{'allowed':False}),{'allowed':False})
 
 
+
+
+class TarakernelScheduleTests(unittest.TestCase):
+    """tarakernel on the normal daily schedule."""
+    setUp=ManagedTests.setUp
+    fake_standard=ManagedTests.fake_standard
+    write_release=ManagedTests.write_release
+
+    def kernel_repo(self):
+        repo=self.root/'repo';(repo/'misc').mkdir(parents=True);(repo/'tarakernel').mkdir()
+        script=Path(__file__).resolve().parents[1]/'misc/install_tarakernel_dkms.sh'
+        (repo/'misc/install_tarakernel_dkms.sh').write_text(script.read_text())
+        (repo/'tarakernel/tarakernel.c').write_text('int x;\n')
+        (repo/'tarakernel/dkms.conf').write_text('PACKAGE_NAME="tarakernel"\nPACKAGE_VERSION="1.0"\n')
+        return repo
+
+    def test_shipped_release_installs_tarakernel_on_the_normal_schedule(self):
+        release=json.loads((Path(__file__).resolve().parents[1]/'release.json').read_text())
+        selected,_=m.feature_plan(dict(self.policy,roles=['node']),release,'fleet')
+        self.assertIn('tarakernel',selected)
+
+    def test_source_version_ignores_build_products_and_package_version(self):
+        repo=self.kernel_repo()
+        version=m.tarakernel_source_version(repo)
+        self.assertRegex(version,r'^src-[a-f0-9]{12}$')
+        (repo/'tarakernel/tarakernel.o').write_text('built')
+        (repo/'tarakernel/.tarakernel.o.cmd').write_text('built')
+        (repo/'tarakernel/dkms.conf').write_text('PACKAGE_NAME="tarakernel"\nPACKAGE_VERSION="'+version+'"\n')
+        self.assertEqual(m.tarakernel_source_version(repo),version)
+        (repo/'tarakernel/tarakernel.c').write_text('int y;\n')
+        self.assertNotEqual(m.tarakernel_source_version(repo),version)
+
+    def dkms_world(self,installed_version,kernels=('6.8.0-2',)):
+        real_run=m.subprocess.run
+        def fake(argv,**kwargs):
+            if argv[0]=='bash': return real_run(argv,**kwargs)
+            if argv[0]=='modinfo': return Mock(returncode=0,stdout=argv[2]+' SMP mod_unload\n')
+            if argv[0]=='dkms': return Mock(returncode=0,stdout='tarakernel/'+installed_version+', '+argv[-1]+', x86_64: installed\n')
+            if argv[0]=='modprobe': return Mock(returncode=0,stdout='')
+            if argv[0]=='dpkg': return Mock(returncode=0 if argv[2]>argv[4] else 1)
+            raise AssertionError(argv)
+        boot=self.root/'boot';boot.mkdir(exist_ok=True)
+        for kernel in kernels: (boot/('vmlinuz-'+kernel)).write_text('')
+        real_path=m.Path
+        return patch.object(m.subprocess,'run',side_effect=fake),patch.object(m,'Path',side_effect=lambda p,*a:real_path(boot) if p=='/boot' else real_path(p,*a)),patch.object(m.os,'uname',return_value=Mock(release=kernels[-1]))
+
+    def test_old_dkms_version_is_not_current_but_still_working(self):
+        repo=self.kernel_repo();u=self.fake_standard();u.REPO=repo
+        version=m.tarakernel_source_version(repo)
+        run,path,uname=self.dkms_world('1.0')
+        with run,path,uname: self.assertFalse(m.healthy('tarakernel',u,self.policy))
+        run,path,uname=self.dkms_world(version)
+        with run,path,uname: self.assertTrue(m.healthy('tarakernel',u,self.policy))
+
+    def test_post_deployment_check_uses_recorded_version_without_source(self):
+        u=self.fake_standard();u.REPO=self.root/'health-source';u.TARAKERNEL_VERSION='src-'+'a'*12
+        run,path,uname=self.dkms_world('src-'+'a'*12)
+        with run,path,uname: self.assertTrue(m.healthy('tarakernel',u,self.policy))
+        run,path,uname=self.dkms_world('src-'+'b'*12)
+        with run,path,uname: self.assertFalse(m.healthy('tarakernel',u,self.policy))
+        u.TARAKERNEL_VERSION=None  # target written before versioned builds
+        run,path,uname=self.dkms_world('1.0')
+        with run,path,uname: self.assertTrue(m.healthy('tarakernel',u,self.policy))
+
+    def test_health_target_records_tarakernel_version(self):
+        state=self.root/'state.json'
+        state.write_text(json.dumps({'managed_upgrade':dict(status='verified',revision='a'*40,generation=1)}))
+        target=dict(revision='a'*40,generation=1,features=['tarakernel'],tarakernel_version='src-'+'c'*12)
+        seen=[]
+        def health(name,u,policy): seen.append(u.TARAKERNEL_VERSION);return True
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',side_effect=health),patch.object(m,'record'):
+            self.assertEqual(m.check_health(self.policy),0)
+        self.assertEqual(seen,['src-'+'c'*12])
+        target['tarakernel_version']='../x'
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',return_value=True),patch.object(m,'record') as record:
+            self.assertEqual(m.check_health(self.policy),1)
+
+    def test_missing_dkms_prerequisite_is_pending_not_failed(self):
+        u=self.fake_standard();u.REPO=self.root
+        with patch.object(m.subprocess,'run',return_value=Mock(returncode=3,stdout='',stderr='Install matching headers for 6.8.0-2 before continuing\n')):
+            with self.assertRaisesRegex(m.Prerequisite,'matching headers'):
+                m.apply_component('tarakernel',u,self.policy,self.root/'backup')
+        with patch.object(m.subprocess,'run',return_value=Mock(returncode=1,stdout='',stderr='make failed\n')):
+            with self.assertRaises(m.subprocess.CalledProcessError) as caught:
+                m.apply_component('tarakernel',u,self.policy,self.root/'backup')
+        self.assertIn('make failed',caught.exception.safe_reason)
+
+    def test_withheld_tasks_report_whether_the_component_works(self):
+        self.release['managed_tasks']['taralink']='being_tested'
+        def health(name,*args): return name=='runtime'
+        with patch.object(m,'working',side_effect=lambda name,*a:name=='taralink'):
+            self.write_release();u=self.fake_standard()
+            with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'),patch.object(m,'INSTALL',self.root/'not-installed'),patch.object(m,'record'),patch.object(m,'healthy',side_effect=health),patch.object(m,'apply_component'):
+                result=m.converge(self.policy,'a'*40,1,self.root,'fleet')
+        tasks={t['component']:t for t in result['withheld_tasks']}
+        self.assertEqual(tasks['taralink'],dict(component='taralink',state='being_tested',working=True))
+        self.assertFalse(tasks['honeypot']['working'])
+
 if __name__=='__main__':unittest.main()

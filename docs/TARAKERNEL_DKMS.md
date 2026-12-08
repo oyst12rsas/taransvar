@@ -2,11 +2,11 @@
 
 DKMS compiles tarakernel for newly installed kernels using their matching
 headers. Fresh Ubuntu installations install DKMS and generic headers and
-register the current source automatically. Existing nodes can prepare a pending
-kernel with the owner-requested `sudo tarasec upgrade`; the managed adapter
-builds/verifies the current and newest installed kernels without loading the new
-module or rebooting. The task remains held from nightly fleet upgrades pending
-local testing. The installer does not start taralink or run `compile.pl`; it
+register the current source automatically. The daily upgrade keeps it current:
+when a release changes the module source, the managed adapter registers the new
+version and builds/verifies it for the current and newest installed kernels,
+without loading the new module or rebooting. The new build is used from the next
+reboot. The installer does not start taralink or run `compile.pl`; it
 also runs reviewed local database migrations. Ubuntu recommends
 DKMS for modules maintained outside the kernel tree.
 
@@ -53,10 +53,18 @@ starts. Run `sudo perl misc/check_db_version.pl` manually to inspect a
 mismatch. Inspect migration failures with
 `journalctl -u tarasec-db-migrate.service -b`.
 
-The installer reuses `/usr/src/tarakernel-1.0` only when it matches the
-checkout's source exactly; it refuses to overwrite a different registered
-source. A future TaraSec module source update needs a deliberate DKMS version
-bump and installation of that version. Building a module for a new kernel does
+The DKMS version is derived from the module source: `src-` followed by 12 hex
+digits of a hash over `tarakernel/` (build products and dkms.conf's
+`PACKAGE_VERSION` line excluded). `bash misc/install_tarakernel_dkms.sh
+--print-version` prints it for a checkout. A source change is therefore a new
+version in `/usr/src/tarakernel-<version>`; an existing directory is reused only
+when its source has that same hash. Installing a new version first uninstalls the
+old one for each kernel (DKMS keeps one per kernel) and restores it if the new
+build fails. The previous version stays registered for rollback; older versions
+that are not installed anywhere are removed. Units still on the original `1.0`
+registration move to the source-derived version on their next daily upgrade.
+Missing DKMS, build tools or headers exit with code 3, which the daily upgrade
+reports as a pending prerequisite instead of a failure. Building a module for a new kernel does
 not fix a kernel bug in the module or a module-signing requirement such as
 Secure Boot. After reboot, check `systemctl status taralink`,
 `lsmod | grep tarakernel`, and `journalctl -u taralink -b`.

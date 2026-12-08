@@ -502,21 +502,35 @@ Release task states live in `release.json.managed_tasks`:
 | State | Automatic behavior |
 | --- | --- |
 | `ready` | Eligible for the staged normal routine. Install missing supported components or update changed ones. |
-| `being_tested` | Run only on the centrally designated test computers. Other units skip it and show a red task flag if work is outstanding. |
-| `requires_manual_installation` | Do not run automatically; show outstanding work with a red upgrade dot. |
-| `requires_local_testing` | Do not run automatically; show outstanding local testing with a red upgrade dot. |
+| `being_tested` | Run only on the centrally designated test computers. Other units skip it until a release marks it `ready`. |
+| `requires_manual_installation` | Do not run automatically; the owner installs it. |
+| `requires_local_testing` | Do not run automatically; the owner installs and tests it. |
+
+The daily run reports each task it did not install in `withheld_tasks`, with
+`working` telling whether the component works now. The TaraSec upgrade dot on
+the central server uses it:
+
+| Dot | Meaning |
+| --- | --- |
+| green | All normal. A newer version of a working component may be waiting; the normal daily schedule installs it (`ready`, or `being_tested` once released). |
+| yellow | A working component has a newer version that automatic upgrades do not install (`requires_manual_installation`, `requires_local_testing`), a setup prerequisite is pending, or an older unit does not report `working`. |
+| red | A withheld component does not work, the daily run failed verification, the scheduler is blocked, or a security/important notice is pending. The message starts with `ACTION NEEDED:`. |
+
+The operations agent raises an `upgrade_task:<name>` issue only for tasks that are
+not on the normal schedule or do not work.
 
 An absent or unsupported task is never converted into a command. New task IDs
 need a reviewed typed adapter; unknown IDs are flagged for manual installation.
-An owner-requested manual upgrade may run the reviewed `tarakernel` DKMS adapter
-even while its nightly state is `requires_local_testing`. It builds/verifies the
-running and newest installed kernels without replacing the loaded module or
-rebooting; the task remains withheld from nightly fleet upgrades until its
-release state is separately promoted.
+`tarakernel` is `ready`: like other components, a changed module source reaches
+the test units first and the fleet after the staged rollout promotes the
+revision. Each module source has its own DKMS version (`src-<hash>`), built and
+verified for the running and newest installed kernels. The loaded module is not
+replaced and the unit is not rebooted; the new build is used from the next
+reboot. See `TARAKERNEL_DKMS.md`.
 An unchanged, verified working component is not reinstalled. The controller uses
 component content fingerprints, recorded source revisions and effective checks;
 a downloaded source revision alone does not count as an installed release.
-A `verified` rollout receipt covers eligible tasks only: withheld tasks remain red.
+A `verified` rollout receipt covers eligible tasks only: withheld tasks stay visible on the dot as described above.
 Initial database credentials, administrator public keys, recovery verification
 and workload-specific integrations can be real prerequisites. They are flagged
 without terminal prompts. For example, an existing Cowrie listener is not replaced,

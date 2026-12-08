@@ -32,6 +32,8 @@ def withheld_tasks(path, now):
         name, status = (task.get('component'), task.get('state')) if isinstance(task, dict) else (None, None)
         if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,63}', name) or not isinstance(status, str):
             raise ValueError('Invalid withheld task')
+        if task.get('working') is True and status in ('ready', 'being_tested'):
+            continue  # works, and the normal daily upgrade installs the newer version: nothing to handle
         found[name] = 'Daily upgrade withheld ' + name + ': ' + status[:40].replace('_', ' ')
     return found
 
