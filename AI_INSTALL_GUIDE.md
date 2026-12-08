@@ -236,6 +236,27 @@ The default reset removes TaraSec-owned state while preserving generic OS packag
 
 Do not use `--purge-packages` unless the host is disposable/dedicated and removal of Apache/MySQL/etc. is acceptable.
 
+## Managed upgrade health
+
+After a verified release, `tarasec-managed-health.timer` rechecks every
+installed component each minute (`managed_upgrade.py check`). A failing
+component reports its cause, for example `Post-deployment health failed:
+taralink.service inactive`, in `/var/lib/tarasec/upgrade/state.json` and in
+the status report central uses for rollout.
+
+A failure counts only after it has lasted 150 seconds with no apt, dpkg,
+unattended-upgrades or needrestart process running. Until then the release
+stays healthy and the evidence is under `health.unconfirmed`. Package
+maintenance restarts mariadb, apache and taralink, and one check landing in
+that restart must not reset central's observation period. After 30 minutes a
+failure counts regardless.
+
+Managed units move Ubuntu's unattended package upgrade
+(`apt-daily-upgrade.timer`) to 02:40–02:50 Europe/Oslo, just before the
+03:00–03:10 release window, through the drop-in
+`/etc/systemd/system/apt-daily-upgrade.timer.d/tarasec-managed-window.conf`.
+Do not add separate cron jobs for `apt-get upgrade`.
+
 ## AI guidance rule
 
 When a user says they want to install or test TaraSec:

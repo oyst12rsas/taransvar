@@ -14,6 +14,8 @@ class ManagedTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name);(self.root/'misc').mkdir()
+        # Never touch the host's apt timer from a test, even when run as root.
+        timer=patch.object(m,'APT_UPGRADE_TIMER',self.root/'apt-timer.d/tarasec-managed-window.conf');timer.start();self.addCleanup(timer.stop)
         (self.root/'misc/test.txt').write_text('content')
         self.policy=dict(roles=['node'],admin_user='admin',excluded_features=[])
         self.release=dict(version=8,managed_tasks={name:'requires_manual_installation' for name in m.CORE})
@@ -145,24 +147,83 @@ class ManagedTests(unittest.TestCase):
         state=self.root/'state.json';state.write_text(json.dumps({'managed_upgrade':result}))
         target=dict(revision='a'*40,generation=1,features=['runtime'])
         def save(value): state.write_text(json.dumps({'managed_upgrade':value}))
-        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',return_value=False),patch.object(m,'record',side_effect=save):
+        clock=[1000.0]
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),\
+             patch.object(m,'health_problem',return_value='taralink.service inactive'),patch.object(m,'package_maintenance_active',return_value=False),\
+             patch.object(m.time,'time',side_effect=lambda:clock[0]),patch.object(m,'record',side_effect=save):
+            # First failing check: unconfirmed, still healthy for rollout, cause attached.
+            self.assertEqual(m.check_health(self.policy),0)
+            pending=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(pending['status'],'verified');self.assertTrue(pending['health']['ok'])
+            self.assertNotIn('last_failure',pending)
+            self.assertEqual(pending['health']['unconfirmed'][0]['reason'],m.HEALTH_FAILED+': taralink.service inactive')
+            clock[0]+=m.HEALTH_CONFIRM_SECONDS
             self.assertEqual(m.check_health(self.policy),1)
-            self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'failed')
-            first=json.loads(state.read_text())['managed_upgrade']['last_failure']
-            self.assertEqual(first['failed'][0]['component'],'runtime')
+            failed=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(failed['status'],'failed');self.assertNotIn('health_suspect',failed)
+            first=failed['last_failure']
+            self.assertEqual(first['failed'],[{'component':'runtime','reason':m.HEALTH_FAILED+': taralink.service inactive'}])
+            clock[0]+=60
             self.assertEqual(m.check_health(self.policy),1)
             again=json.loads(state.read_text())['managed_upgrade']
             self.assertEqual(again['status'],'failed');self.assertEqual(again['last_failure'],first)
-            m.healthy.return_value=True
+            m.health_problem.return_value=None
             self.assertEqual(m.check_health(self.policy),0)
             result=json.loads(state.read_text())['managed_upgrade']
             self.assertEqual(result['status'],'verified');self.assertEqual(result['failed'],[])
             self.assertTrue(result['health']['ok']);self.assertEqual(result['last_failure']['at'],first['at'])
-            # Receipts latched by older controllers recover too, and keep their failure.
+            # Receipts latched by older controllers (bare reason) recover too, and keep their failure.
             save(dict(status='failed',revision='a'*40,generation=1,checked_at=5,failed=[{'component':'google','reason':m.HEALTH_FAILED}]))
             self.assertEqual(m.check_health(self.policy),0)
             result=json.loads(state.read_text())['managed_upgrade']
             self.assertEqual(result['status'],'verified');self.assertEqual(result['last_failure']['at'],5)
+
+    def test_service_restart_blip_never_becomes_a_failure(self):
+        state=self.root/'state.json';state.write_text(json.dumps({'managed_upgrade':dict(status='verified',revision='a'*40,generation=1)}))
+        target=dict(revision='a'*40,generation=1,features=['database','taralink'])
+        def save(value): state.write_text(json.dumps({'managed_upgrade':value}))
+        clock=[1000.0];problems={'database':'database query failed; mariadb inactive','taralink':'taralink.service inactive'}
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),\
+             patch.object(m,'health_problem',side_effect=lambda name,u,p:problems.get(name)),patch.object(m,'package_maintenance_active',return_value=False),\
+             patch.object(m.time,'time',side_effect=lambda:clock[0]),patch.object(m,'record',side_effect=save):
+            self.assertEqual(m.check_health(self.policy),0)
+            self.assertEqual(len(json.loads(state.read_text())['managed_upgrade']['health']['unconfirmed']),2)
+            clock[0]+=62;problems.clear()
+            self.assertEqual(m.check_health(self.policy),0)
+            result=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(result['status'],'verified');self.assertNotIn('last_failure',result)
+            self.assertNotIn('health_suspect',result);self.assertNotIn('unconfirmed',result['health'])
+
+    def test_package_maintenance_defers_confirmation_up_to_a_limit(self):
+        state=self.root/'state.json';state.write_text(json.dumps({'managed_upgrade':dict(status='verified',revision='a'*40,generation=1)}))
+        target=dict(revision='a'*40,generation=1,features=['gatekeeper'])
+        def save(value): state.write_text(json.dumps({'managed_upgrade':value}))
+        clock=[1000.0]
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),\
+             patch.object(m,'health_problem',return_value='web server inactive'),patch.object(m,'package_maintenance_active',return_value=True),\
+             patch.object(m.time,'time',side_effect=lambda:clock[0]),patch.object(m,'record',side_effect=save):
+            for _ in range(5):
+                self.assertEqual(m.check_health(self.policy),0);clock[0]+=m.HEALTH_CONFIRM_SECONDS
+            self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'verified')
+            clock[0]=1000.0+m.HEALTH_CONFIRM_LIMIT_SECONDS
+            self.assertEqual(m.check_health(self.policy),1)
+            self.assertEqual(json.loads(state.read_text())['managed_upgrade']['failed'][0]['reason'],m.HEALTH_FAILED+': web server inactive')
+
+    def test_os_package_upgrade_moves_before_the_managed_window_once(self):
+        with patch.object(m.Path,'exists',lambda self:str(self).endswith('apt-daily-upgrade.timer') or Path.is_file(self)), patch.object(m,'run') as run:
+            self.assertTrue(m.align_os_package_updates())
+            text=m.APT_UPGRADE_TIMER.read_text()
+            self.assertIn('OnCalendar=\nOnCalendar=*-*-* 02:40 Europe/Oslo',text)
+            self.assertEqual([c.args[0] for c in run.call_args_list],[['systemctl','daemon-reload'],['systemctl','try-restart','apt-daily-upgrade.timer']])
+            run.reset_mock()
+            self.assertFalse(m.align_os_package_updates());run.assert_not_called()
+
+    def test_health_problem_names_the_inactive_service(self):
+        with patch.object(m,'active',return_value=False):
+            self.assertEqual(m.health_problem('taralink',self.fake_standard(),self.policy),'taralink.service inactive')
+        with patch.object(m,'active',return_value=True):
+            self.assertIsNone(m.health_problem('taralink',self.fake_standard(),self.policy))
+            self.assertTrue(m.healthy('taralink',self.fake_standard(),self.policy))
 
     def test_health_check_cannot_clear_a_failed_installation(self):
         state=self.root/'state.json'

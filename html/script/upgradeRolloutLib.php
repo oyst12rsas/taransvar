@@ -52,7 +52,7 @@ function upgradeRolloutUnitFailure(array $m): ?array {
     if (!$failed&&!$last) return null;
     $parts=[];
     $items=$failed ? ($m['failed']??[]) : ($last['failed']??[]);
-    foreach (array_slice(is_array($items)?$items:[],0,5) as $item) {
+    foreach (array_slice(is_array($items)?$items:[],0,16) as $item) {
         if (!is_array($item)) continue;
         $text=static fn($v)=>is_scalar($v) ? substr((string)$v,0,120) : '';
         $parts[]=['component'=>$text($item['component']??''),'reason'=>$text($item['reason']??'')];
