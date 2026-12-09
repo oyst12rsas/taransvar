@@ -19,7 +19,7 @@ from operations_actions import validate_command, pressure, validate_resource, pe
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
-from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, event as issue_event, security_check_findings
+from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, event as issue_event, security_check_findings, shadowed_loopback_findings
 import operations_issue_catalog as issue_catalog
 import operations_evidence as evidence_flow
 import operations_report_evidence as report_evidence
@@ -480,6 +480,9 @@ def main():
         security = security_check_findings(now)
         if security is not None:
             observe_issues(state, 'security_check', security, now)
+        shadowed = shadowed_loopback_findings(run)
+        if shadowed is not None:
+            observe_issues(state, 'loopback_address', shadowed, now)
         snapshot['activity_observer'] = maintain_activity(state, policy, now, run, trusted, lambda: save(path, state))
         # Inventory is independent of model budget and is refreshed every 15 minutes.
         if now - state.get('issue_inventory_checked_at', 0) >= 900:

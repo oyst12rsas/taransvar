@@ -236,6 +236,15 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Read the finding in Gatekeeper (Server manager) and the evidence in /var/lib/tarasec/agent-status.json.
 - Solved when: The next server manager assessment no longer reports the finding.
 
+### `loopback_address:*`
+
+**An address on lo hides another host**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_issues.py: shadowed_loopback_findings
+- How to fix: An address on the loopback interface lies inside a network this node is attached to, usually a VPN peer's address left behind by a network test that ran outside a disposable namespace. That host can no longer connect to this node (SSH included). Check that no listener is bound to the address (ss -tulnp), then remove it with ip addr del <address>/<prefix> dev lo. If it comes back, find what adds it (systemd units and scripts that run ip addr add ... dev lo) and fix that routine in the repository.
+- Solved when: The next agent run finds no lo address inside an attached network.
+
 ### `security_check:ssh_configuration_invalid`
 
 **SSH configuration is invalid**

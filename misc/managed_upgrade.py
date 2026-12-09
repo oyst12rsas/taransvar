@@ -649,13 +649,21 @@ def daily(policy, *, manual=False):
 
 
 def rollout_local_addresses():
-    """Observe this host's assigned IPv4 addresses; no DB address or VPN assumption."""
+    """Observe this host's assigned IPv4 addresses; no DB address or VPN assumption.
+
+    An address on lo inside a network another interface is attached to belongs
+    to some other host on that network (a leftover test fixture, for example);
+    it is not this host's identity."""
     rows=json.loads(run(['ip','-j','-4','address','show'],capture_output=True).stdout)
+    networks=[ipaddress.IPv4Network(f"{entry.get('local')}/{entry.get('prefixlen',32)}",strict=False)
+              for row in rows if row.get('ifname')!='lo'
+              for entry in row.get('addr_info',[]) if entry.get('family')=='inet']
     addresses=set()
     for row in rows:
         for entry in row.get('addr_info',[]):
             if entry.get('family')!='inet': continue
             address=ipaddress.IPv4Address(entry.get('local',''))
+            if row.get('ifname')=='lo' and any(n.prefixlen<32 and address in n for n in networks): continue
             if not address.is_loopback and not address.is_unspecified and not address.is_multicast:
                 addresses.add(str(address))
     if not addresses: raise ValueError('No assigned local IPv4 address for central rollout identity')
