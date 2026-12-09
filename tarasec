@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
+installed=${TARASEC_INSTALL_DIR:-/usr/local/lib/tarasec-upgrade}
+managed_policy=${TARASEC_MANAGED_POLICY:-/etc/tarasec/managed-upgrade.json}
+
+# A managed unit never refreshes its source checkout (releases are installed from git
+# objects), so the checkout's code can be months old. The owner's upgrade therefore runs
+# the installed controller, which every verified release refreshes.
+if [[ -f $managed_policy && ${1:-} == upgrade && $# -eq 1 ]]; then
+    [[ $EUID -eq 0 ]] || { echo 'Run with sudo on the server being upgraded.' >&2; exit 1; }
+    [[ -f $installed/managed_upgrade.py ]] || { echo "Managed controller missing in $installed; run the daily upgrade first." >&2; exit 1; }
+    exec python3 "$installed/managed_upgrade.py" manual
+fi
+# The managed upgrade installs this launcher next to the controller; other commands
+# still run from the unit's source checkout.
+if [[ $root == "$installed" && -f $managed_policy ]]; then
+    root=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_repo"])' "$managed_policy")
+fi
 
 if [[ ${1:-} == reboot ]]; then
     [[ $# == 2 && ${2:-} == --operator-request ]] || {

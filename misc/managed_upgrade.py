@@ -481,7 +481,25 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 shutil.copyfile(source,destination)
             shutil.copyfile(repo/'misc/install.sql',health_source/'install.sql')
             atomic(INSTALL/'health-target.json',dict(revision=revision,generation=generation,features=selected))
+            try: install_launcher(repo, Path(policy.get('source_repo') or repo))
+            except OSError as error: print('The tarasec command was not refreshed: '+type(error).__name__)
     return result
+
+
+def install_launcher(repo, source, link=Path('/usr/local/sbin/tarasec')):
+    """Keep the `tarasec` command current: install the verified release's launcher next to the
+    controller and point the command at it, but only where it pointed into the source checkout
+    (or nowhere); a launcher the owner placed elsewhere is left alone."""
+    launcher = INSTALL/'tarasec'
+    shutil.copyfile(repo/'tarasec', launcher); launcher.chmod(0o755)
+    try: current = link.resolve(strict=False) if link.is_symlink() else None
+    except OSError: current = None
+    if link.exists() and not link.is_symlink(): return
+    if current is not None and current not in (launcher, (source/'tarasec').resolve(strict=False)): return
+    if current == launcher: return
+    temporary = link.with_name('.tarasec.new')
+    if temporary.is_symlink() or temporary.exists(): temporary.unlink()
+    temporary.symlink_to(launcher); temporary.replace(link)
 
 
 def check_health(policy):
