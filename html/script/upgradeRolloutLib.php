@@ -202,6 +202,31 @@ function upgradeRolloutBlockers(array $policy, array $state, array $units, array
     $what=$self ? 'This test unit is ready; fleet promotion waits for other test units' : 'Fleet upgrades blocked';
     return ['severity'=>count(array_filter($failing))?'red':'yellow','message'=>$what.' for '.$round.'. Blocked by: '.implode('; ',$blocking).'.'];
 }
+/**
+ * Owner decision: release the candidate to the fleet without waiting out the observation
+ * period. Allowed only when the automatic gate would pass apart from time: a candidate that
+ * is not yet released, no failing test unit, and enough healthy test units in the latest
+ * evaluation. Returns null on success, otherwise why not.
+ */
+function upgradeRolloutReleaseNow(array $policy, array &$state, int $now): ?string {
+    $candidate=(string)($state['candidate_revision']??'');
+    if (($policy['paused']??true)!==false) return 'The rollout is paused; resume it first.';
+    if ($candidate==='') return 'There is no candidate to release.';
+    if (($state['stable_revision']??'')===$candidate) return 'This candidate is already the fleet release.';
+    if (!empty($state['failing'])) return 'A test unit is failing this candidate.';
+    $tests=is_array($policy['canaries']??null) ? $policy['canaries'] : [];
+    $units=is_array($state['units']??null) ? $state['units'] : [];
+    $ready=count(array_filter($tests,static fn($ip)=>isset($units[$ip])&&$units[$ip]===[]));
+    $required=upgradeRolloutRequiredUnits($policy,max(1,count($tests)));
+    if ($ready<$required) return $ready.' of '.count($tests).' test units are healthy; releasing needs '.$required.'.';
+    if ($now-(int)($state['units_checked_at']??0)>600) return 'The test units have not been evaluated in the last 10 minutes.';
+    $state['stable_revision']=$candidate;
+    $state['stable_version']=$state['candidate_version']??null;
+    $state['release_log'][]=['at'=>$now,'revision'=>$candidate,'by'=>'owner','ready'=>$ready,
+        'observed_seconds'=>isset($state['healthy_since'])?max(0,$now-(int)$state['healthy_since']):0];
+    $state['release_log']=array_slice($state['release_log'],-20);
+    return null;
+}
 function upgradeRolloutLocalAddresses(): array {
     $path='/etc/tarasec-operations-feed/rollout-local-addresses.json';
     if (is_link($path) || !is_file($path) || fileowner($path)!==0 || (fileperms($path)&0022)!==0)

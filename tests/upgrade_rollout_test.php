@@ -158,6 +158,16 @@ verify(str_contains(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.1'])['message'
 verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9'],false)===null,'A unit outside managed upgrades gets no rollout blocker');
 verify(upgradeRolloutBlockers($bp,array_replace($bs,['stable_revision'=>str_repeat('c',40)]),$bu,['100.68.9.9'])===null,'Nothing blocks once the candidate is promoted');
 verify(str_contains(upgradeRolloutBlockers(array_replace($bp,['paused'=>true]),$bs,$bu,['100.68.9.9'])['message'],'paused'),'A paused rollout is named as the blocker');
+// The owner can release a healthy candidate before the observation period ends, never a failing one.
+$rp=['paused'=>false,'canaries'=>['100.68.6.1','100.68.6.2','100.68.6.3'],'min_healthy_units'=>2,'generation'=>4];
+$rs=['generation'=>4,'candidate_revision'=>str_repeat('d',40),'candidate_version'=>11,'stable_revision'=>str_repeat('e',40),'units'=>['100.68.6.1'=>[],'100.68.6.2'=>[],'100.68.6.3'=>['Health check is failing']],'failing'=>[],'units_checked_at'=>5000,'healthy_since'=>4000];
+$x=$rs;verify(upgradeRolloutReleaseNow($rp,$x,5100)===null&&$x['stable_revision']===str_repeat('d',40)&&$x['stable_version']===11&&$x['release_log'][0]['by']==='owner'&&$x['release_log'][0]['observed_seconds']===1100,'Owner releases a candidate with enough healthy test units');
+$a=upgradeRolloutEvaluate($rp,$x,[],'100.68.9.9','',0,5100);verify($a['target_revision']===str_repeat('d',40)&&$a['cohort']==='fleet','Fleet units receive the released candidate');
+$x=$rs;$x['units']['100.68.6.2']=['Not running the candidate'];verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5100),'1 of 3')&&$x['stable_revision']===str_repeat('e',40),'Too few healthy test units cannot be released');
+$x=$rs;$x['failing']=['100.68.6.3'=>4900];verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5100),'failing'),'A failing candidate cannot be released');
+$x=$rs;verify(str_contains((string)upgradeRolloutReleaseNow(array_replace($rp,['paused'=>true]),$x,5100),'paused'),'A paused rollout cannot be released');
+$x=$rs;verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5000+601),'10 minutes'),'A stale evaluation cannot be released');
+$x=array_replace($rs,['stable_revision'=>str_repeat('d',40)]);verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5100),'already'),'An already released candidate is not released twice');
 echo "Staged rollout and task visibility checks passed\n";
 
 // A candidate that is never promoted does not pin test units forever: after one soak period
