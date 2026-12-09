@@ -2,10 +2,33 @@ import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
-from operations_issues import observe, progress, report
+import json
+from operations_issues import observe, progress, report, shadowed_loopback_findings
 from operations_schedule import choose_trigger
 
 class IssueTests(unittest.TestCase):
+    def test_loopback_address_inside_attached_network_is_reported(self):
+        rows = [{'ifname': 'lo', 'addr_info': [
+                    {'family': 'inet', 'local': '127.0.0.1', 'prefixlen': 8},
+                    {'family': 'inet', 'local': '100.68.10.7', 'prefixlen': 32},
+                    {'family': 'inet', 'local': '198.51.100.4', 'prefixlen': 32},
+                    {'family': 'inet6', 'local': '::1', 'prefixlen': 128},
+                    {'family': 'inet6', 'local': 'fd00:1::7', 'prefixlen': 128}]},
+                {'ifname': 'wt0', 'addr_info': [
+                    {'family': 'inet', 'local': '100.68.126.0', 'prefixlen': 16},
+                    {'family': 'inet6', 'local': 'fd00:1::2', 'prefixlen': 64},
+                    {'family': 'inet6', 'local': 'fe80::1', 'prefixlen': 64}]}]
+        run = lambda argv, timeout: {'exit_code': 0, 'output': json.dumps(rows)}
+        findings = shadowed_loopback_findings(run)
+        self.assertEqual(sorted(findings), ['100.68.10.7', 'fd00:1::7'])
+        self.assertIn('100.68.0.0/16 on wt0', findings['100.68.10.7'])
+
+    def test_loopback_check_without_evidence_reports_nothing(self):
+        self.assertIsNone(shadowed_loopback_findings(lambda argv, timeout: {'exit_code': 1, 'output': ''}))
+        self.assertIsNone(shadowed_loopback_findings(lambda argv, timeout: {'exit_code': 0, 'output': 'not json'}))
+        clean = [{'ifname': 'lo', 'addr_info': [{'family': 'inet', 'local': '127.0.0.1', 'prefixlen': 8}]}]
+        self.assertEqual(shadowed_loopback_findings(lambda argv, timeout: {'exit_code': 0, 'output': json.dumps(clean)}), {})
+
     def test_deduplicate_reopen_and_verified_close(self):
         state = {}
         observe(state, 'service', {'a.service': 'Failed'}, 10)

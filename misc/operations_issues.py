@@ -1,5 +1,6 @@
 """Durable issue lifecycle from deterministic observations, never model claims."""
 import hashlib
+import ipaddress
 import json
 import re
 import time
@@ -52,6 +53,43 @@ def observe(state, category, findings, now=None, complete=True):
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
                         blocker=None)
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
+
+
+def shadowed_loopback_findings(run):
+    """Addresses on lo that lie inside a network another interface is attached to.
+
+    Such an address belongs to some other host on that network (for example a
+    VPN peer, left behind by a test fixture). The kernel then treats that
+    host's packets as spoofed and routes replies to itself, so the host loses
+    SSH and every other connection to this node. Intentional loopback service
+    addresses outside attached networks are not reported. None = no evidence.
+    """
+    try:
+        result = run(['ip', '-j', 'address', 'show'], 10)
+        rows = json.loads(result['output']) if result.get('exit_code') == 0 else None
+    except (OSError, ValueError, KeyError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    networks, loopback = [], []
+    for row in rows:
+        for entry in row.get('addr_info', []) if isinstance(row, dict) else []:
+            try:
+                interface = ipaddress.ip_interface(f"{entry['local']}/{entry['prefixlen']}")
+            except (KeyError, TypeError, ValueError):
+                continue
+            if row.get('ifname') == 'lo':
+                loopback.append(interface.ip)
+            elif interface.network.num_addresses > 1 and not interface.ip.is_link_local:
+                networks.append((row.get('ifname'), interface.network))
+    findings = {}
+    for address in loopback:
+        for name, network in networks:
+            if address.version == network.version and address in network:
+                findings[str(address)] = (f'Address {address} on lo is inside {network} on {name}: '
+                                          'that host cannot connect to this node')
+                break
+    return findings
 
 
 SECURITY_SNAPSHOT = Path('/var/lib/tarasec/agent-status.json')

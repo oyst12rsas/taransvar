@@ -56,6 +56,14 @@ class ManagedTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'No assigned'):
                 m.rollout_local_addresses()
 
+    def test_rollout_identity_skips_loopback_address_borrowed_from_attached_network(self):
+        rows=[{'ifname':'lo','addr_info':[{'family':'inet','local':'127.0.0.1','prefixlen':8},
+                                          {'family':'inet','local':'100.68.10.7','prefixlen':32},
+                                          {'family':'inet','local':'198.51.100.4','prefixlen':32}]},
+              {'ifname':'overlay','addr_info':[{'family':'inet','local':'100.68.126.0','prefixlen':16}]}]
+        with patch.object(m,'run',return_value=Mock(stdout=json.dumps(rows))):
+            self.assertEqual(m.rollout_local_addresses(),['100.68.126.0','198.51.100.4'])
+
     def test_task_states_and_test_machine_restriction(self):
         self.release['managed_tasks'].update(operations='being_tested',tarakernel='requires_local_testing')
         fleet,skipped=m.feature_plan(self.policy,self.release,'fleet')
