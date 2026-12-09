@@ -45,10 +45,18 @@ my $aiCfg = read_tarasec_config();
 # larger one only after it has spent minutes on it.
 my $nPromptMaxBytes = $aiCfg->{TARASEC_AI_PROMPT_MAX_BYTES} // 24000;
 $nPromptMaxBytes = 24000 unless $nPromptMaxBytes =~ /^\d+$/ && $nPromptMaxBytes >= 8000;
-our $szAiUrl = $aiCfg->{TARASEC_FLOWISE_URL} // $aiCfg->{FLOWISE_URL} // '';
-our $szAiKey = $aiCfg->{TARASEC_FLOWISE_API_KEY} // $aiCfg->{FLOWISE_API_KEY} // '';
-die "TARASEC_FLOWISE_URL is not configured in /etc/tarasec.conf\n" unless length $szAiUrl;
-die "TARASEC_FLOWISE_API_KEY is not configured in /etc/tarasec.conf\n" unless length $szAiKey;
+# The global assessment can use its own endpoint (e.g. a dispatcher lane with a
+# larger context and its own token). TARASEC_FLOWISE_* stays shared with the
+# operations agent and gateway assessment, so it is only the fallback here.
+our $szAiUrl = $aiCfg->{TARASEC_GLOBAL_AI_URL} || $aiCfg->{TARASEC_FLOWISE_URL} // $aiCfg->{FLOWISE_URL} // '';
+our $szAiKey = length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '')
+    ? ($aiCfg->{TARASEC_GLOBAL_AI_TOKEN} // '')
+    : ($aiCfg->{TARASEC_FLOWISE_API_KEY} // $aiCfg->{FLOWISE_API_KEY} // '');
+die "TARASEC_GLOBAL_AI_URL or TARASEC_FLOWISE_URL must be configured in /etc/tarasec.conf\n" unless length $szAiUrl;
+die((length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '') ? 'TARASEC_GLOBAL_AI_TOKEN' : 'TARASEC_FLOWISE_API_KEY')
+    ." is not configured in /etc/tarasec.conf\n") unless length $szAiKey;
+# A dispatcher lane may queue a request for ~20 s before 15-40 s of generation.
+my $nAiTimeout = ($aiCfg->{TARASEC_GLOBAL_AI_TIMEOUT} // '') =~ /^\d+$/ ? $aiCfg->{TARASEC_GLOBAL_AI_TIMEOUT} : 120;
 
 sub sendRequest {
     my ($logs) = @_;
@@ -65,7 +73,7 @@ sub sendRequest {
     open(my $out, '>', '/tmp/flowise-request.json');
     print $out $json;
     close($out);
-    my $ua = LWP::UserAgent->new(timeout => 60, agent => 'TaraSec-AI/1.3');
+    my $ua = LWP::UserAgent->new(timeout => $nAiTimeout, agent => 'TaraSec-AI/1.3');
     my $response = $ua->post(
         $szAiUrl,
         'Content-Type' => 'application/json',
