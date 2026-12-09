@@ -473,8 +473,6 @@ def main():
                            and line.strip().lstrip('●').strip().split()[0].endswith('.service')]
         if snapshot['services']['exit_code'] == 0:
             observe_issues(state, 'service', {name: 'Service failed: ' + name for name in failed_services}, now)
-        observe_issues(state, 'resource', {'pressure': 'Configured resource threshold exceeded'}
-                       if snapshot['resource_pressure']['triggered'] else {}, now)
         # Server manager findings (e.g. broad VPN INPUT acceptance) become tracked issues.
         # A missing or stale assessment is no evidence either way, so nothing is observed.
         security = security_check_findings(now)
@@ -524,6 +522,10 @@ def main():
                 state['last_automatic_resource_result'] = {'operation': decision['operation'], 'exit_code': result['exit_code']}
                 save(path, state)
             snapshot['resource_pressure'] = pressure(resources)
+        state['resource_pressure'] = snapshot['resource_pressure']
+        observe_issues(state, 'resource', {'pressure': 'Configured resource threshold exceeded'}
+                       if snapshot['resource_pressure']['triggered'] else {}, now)
+        save(path, state)
         state['current_stage'] = 'standard_upgrade'
         if maintain_upgrade(state, policy, now, run, trusted, quiet, lambda: save(path, state), record):
             return

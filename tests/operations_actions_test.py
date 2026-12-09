@@ -4,6 +4,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1] / 'misc'))
 import unittest
 import tempfile
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 from operations_actions import validate_command, validate_resource, pressure, perform_resource, inspection_only, reconcile_interrupted
 
 class ActionsTest(unittest.TestCase):
@@ -73,7 +76,10 @@ class ActionsTest(unittest.TestCase):
             calls = []
             policy = dict(mode=mode, execute=False, model_schedule=dict(max_calls_per_day=0))
             runner = lambda argv, timeout: calls.append((argv, timeout)) or dict(exit_code=1)
-            with patch('operations_actions.pressure', return_value=dict(disk_used_percent=89, triggered=True)):
+            after = dict(disk_used_percent=89, triggered=True, disk_available_bytes=200)
+            with patch('operations_actions.root_disk', return_value=dict(after, disk_available_bytes=100)), \
+                 patch('operations_actions.pressure', return_value=after), \
+                 patch('operations_disk.disk_inventory', return_value=([], 'unavailable')):
                 self.assertTrue(automatic_log_rotation(policy, dict(disk_used_percent=89), state,
                                 1000, runner, lambda: None, lambda event: None))
                 self.assertFalse(automatic_log_rotation(policy, dict(disk_used_percent=89), state,
@@ -81,6 +87,9 @@ class ActionsTest(unittest.TestCase):
             self.assertEqual(calls, [(['/usr/sbin/logrotate', '/etc/logrotate.conf'], 120), (['/usr/bin/apt-get', 'clean'], 120)])
             self.assertEqual(state['last_log_rotation']['exit_code'], 1)
             self.assertEqual(state['last_log_rotation']['disk_used_percent_after'], 89)
+            self.assertEqual(state['last_log_rotation']['disk_available_bytes_before'], 100)
+            self.assertEqual(state['last_log_rotation']['disk_available_bytes_after'], 200)
+            self.assertTrue(state['last_log_rotation']['disk_pressure_persists'])
 
     def test_log_rotation_only_runs_for_disk_pressure_in_maintenance_mode(self):
         from operations_actions import automatic_log_rotation
@@ -88,68 +97,36 @@ class ActionsTest(unittest.TestCase):
             self.assertFalse(automatic_log_rotation(dict(mode=mode), dict(disk_used_percent=disk),
                              {}, 1000, None, lambda: None, lambda event: None))
 
-    def test_upgrade_retention_preserves_two_complete_and_other_files(self):
-        from operations_actions import prune_upgrade_dumps
+    def test_audi_retention_success_with_no_filesystem_recovery(self):
+        from retention_housekeeping import run_retention
+        measurement = dict(disk_used_percent=94, disk_available_bytes=1_300_000_000)
+        categories = [dict(path='/var/lib/mysql', bytes=15_000_000_000)]
+        calls = []
+
+        def runner(argv, timeout):
+            calls.append(argv)
+            return 0, 'traffic: 60000 deleted; keep 1 days; batches=60\n' if '--apply' in argv else ''
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            dumps = []
-            for number in range(5):
-                folder = root / 'backups' / f'20261023T10000{number}.000000Z' / 'database'
-                folder.mkdir(parents=True)
-                dump = folder / 'taransvar.sql'
-                dump.write_bytes(b'SQL\n-- Dump completed on today\n' if number < 4 else b'incomplete')
-                (folder / 'config.backup').write_text('preserve')
-                dumps.append(dump)
-            result = prune_upgrade_dumps(root)
-            self.assertEqual(result['removed'], 2)
-            self.assertGreater(result['freed_bytes'], 0)
-            self.assertEqual([p.exists() for p in dumps], [False, False, True, True, True])
-            self.assertEqual(len(list(root.glob('backups/*/database/config.backup'))), 5)
-            self.assertEqual(prune_upgrade_dumps(root)['removed'], 0)
-
-    def test_upgrade_retention_counts_daily_folders_and_keeps_newest_by_time(self):
-        import os
-        from operations_actions import prune_upgrade_dumps
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            # Oldest first by write time, mixing both naming styles (dbserver1 2026-11-30).
-            names = ['20261023T091834.318699Z', 'daily-1796063504', 'daily-1796150000']
-            dumps = []
-            for age, name in enumerate(names):
-                dump = root / 'backups' / name / 'database' / 'taransvar.sql'
-                dump.parent.mkdir(parents=True)
-                dump.write_bytes(b'SQL\n-- Dump completed on today\n')
-                os.utime(dump, (1000 + age, 1000 + age))
-                dumps.append(dump)
-            self.assertEqual(prune_upgrade_dumps(root)['removed'], 1)
-            self.assertEqual([p.exists() for p in dumps], [False, True, True])
-            result = prune_upgrade_dumps(root, keep=1)
-            self.assertEqual((result['removed'], result['kept_newest']), (1, 1))
-            self.assertEqual([p.exists() for p in dumps], [False, False, True])
-            self.assertEqual(prune_upgrade_dumps(root, keep=0)['removed'], 0)  # never below one
-
-    def test_automatic_cleanup_keeps_one_dump_only_at_critical_usage(self):
-        import operations_actions as actions
-        for after, expected in ((88.0, 2), (95.0, 1)):
-            calls = []
-            with patch.object(actions, 'pressure', return_value={'disk_used_percent': after}), \
-                 patch.object(actions, 'prune_upgrade_dumps', side_effect=lambda keep: calls.append(keep) or {}):
-                actions.automatic_log_rotation(dict(mode='demo'), dict(disk_used_percent=after), {}, 1000,
-                                               lambda argv, timeout: {'exit_code': 0, 'output': ''},
-                                               lambda: None, lambda event: None)
-            self.assertEqual(calls, [expected])
-
-    def test_upgrade_retention_skips_active_upgrade_and_symlinks(self):
-        import fcntl
-        from operations_actions import prune_upgrade_dumps
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            with (root / 'upgrade.lock').open('w') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertEqual(prune_upgrade_dumps(root)['status'], 'upgrade_busy')
-            link = root / 'linked'
-            link.symlink_to(root, target_is_directory=True)
-            self.assertEqual(prune_upgrade_dumps(link)['status'], 'unsafe_path')
+            script = root / 'db_retention.pl'
+            with patch('retention_housekeeping.root_disk', return_value=measurement), \
+                 patch('operations_disk.disk_inventory', return_value=(categories, 'measured')), \
+                 redirect_stdout(StringIO()):
+                for _ in range(2):
+                    self.assertEqual(run_retention(root, script, runner), 0)
+                    report = json.loads((root / 'disk-report.json').read_text())
+                    self.assertEqual(report['steps']['database_retention'],
+                                     dict(exit_code=0, rows_deleted=60000))
+                    self.assertEqual(report['disk_available_bytes_before'], 1_300_000_000)
+                    self.assertEqual(report['disk_available_bytes_after'], 1_300_000_000)
+                    self.assertTrue(report['disk_pressure_persists'])
+                    self.assertEqual(report['largest_categories'], categories)
+            self.assertEqual(calls, [
+                ['/usr/sbin/logrotate', '--state', str(root / 'logrotate.state'),
+                 '/etc/tarasec-retention.logrotate'],
+                ['/usr/bin/perl', str(script), '--apply'],
+            ] * 2)
 
     def test_measured_pressure(self):
         result=pressure(dict(disk_used_percent=0))

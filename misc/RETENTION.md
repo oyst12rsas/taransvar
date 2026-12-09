@@ -3,6 +3,13 @@
 Owners should start with the [user manual](../docs/USER_MANUAL.md). Install and
 upgrade run `install_retention.sh --automatic`, which skips machines without a
 local database, machines that archive, and machines where the timer was disabled.
+The standalone core upgrade runs this installer during the runtime update even
+when deployment mode is unconfigured. Installation requires a successful policy
+preview and the local Perl/DBI, Python, logrotate and systemd dependencies.
+The timer does not depend on the Operations Agent or its model connection.
+The first scheduled run is due five minutes from boot (or soon after enabling
+on an already-booted host), with subsequent runs about 15 minutes after the job
+last finished. Both have up to one minute of jitter.
 
 Install on each TaraSec gateway/node and the DB server, where its local
 `taransvar` database resides. Do not install on a VM host merely because it
@@ -68,8 +75,17 @@ This is not a strict instantaneous size limit. Ingestion captures, unprocessed
 files, SSH credentials and system-managed logs are not touched. Old DHCP capture
 archives and other paths outside the list are not removed.
 
-Deleting old database rows normally makes InnoDB pages reusable; it does not
-guarantee a smaller database file or immediate extra space in `df`. Table
+The scheduled service measures root filesystem bytes available immediately
+before and after the retention job. It publishes the latest measurement and
+step results in the journal and in
+`/var/lib/tarasec-retention/disk-report.json` for the minute reporter. At 85%
+usage or higher it also samples the largest common categories on the root
+filesystem, including the standard MariaDB data directory, logs, and upgrade
+backups. Gatekeeper keeps its disk issue open while current root utilization
+meets or exceeds the threshold and shows the last cleanup measurements when available.
+
+Deleting old database rows normally makes InnoDB pages reusable. A successful
+retention run can leave filesystem free space unchanged. Table
 rebuilds (`OPTIMIZE TABLE`) are deliberately not automatic: they can require
 substantial spare disk space and affect live queries. Inspect actual table sizes,
 backups and `innodb_file_per_table` before planning that separate operation.

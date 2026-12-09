@@ -27,13 +27,13 @@ if (( automatic )); then
     fi
 fi
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-for command in perl logrotate systemctl; do
+for command in perl python3 logrotate systemctl; do
     command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
 done
 perl -MDBI -MDBD::mysql -e 1
 perl -I "$repo_root/misc" -c "$repo_root/misc/db_retention.pl"
 install -d -m 0750 /usr/local/lib/tarasec-retention /var/lib/tarasec-retention
-install -m 0644 "$repo_root/misc/"{db_retention.pl,lib_retention.pm,func.pm} /usr/local/lib/tarasec-retention/
+install -m 0644 "$repo_root/misc/"{db_retention.pl,lib_retention.pm,func.pm,retention_housekeeping.py,operations_disk.py} /usr/local/lib/tarasec-retention/
 if [[ ! -e /etc/tarasec-retention.conf ]]; then
     install -m 0600 "$repo_root/misc/retention.conf.example" /etc/tarasec-retention.conf
 fi
@@ -52,9 +52,8 @@ Type=oneshot
 UMask=0077
 Nice=10
 IOSchedulingClass=idle
-TimeoutStartSec=90
-ExecStart=/usr/sbin/logrotate --state /var/lib/tarasec-retention/logrotate.state /etc/tarasec-retention.logrotate
-ExecStart=/usr/bin/perl /usr/local/lib/tarasec-retention/db_retention.pl --apply
+TimeoutStartSec=120
+ExecStart=/usr/bin/python3 /usr/local/lib/tarasec-retention/retention_housekeeping.py
 EOF
 cat > /etc/systemd/system/tarasec-retention.timer <<'EOF'
 [Unit]
