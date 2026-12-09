@@ -392,6 +392,51 @@ class ManagedTests(unittest.TestCase):
         return [patch.object(m,'STATE',self.root/'missing.json'),patch.object(m,'git',side_effect=git),
                 patch.object(m,'gate',return_value=allowed),patch.object(m,'quiet',return_value=True)]
 
+    def owner_state(self,cohort='manual',status='verified'):
+        state=self.root/'owner-state.json'
+        state.write_text(json.dumps({'managed_upgrade':dict(status=status,revision='b'*40,generation=1,cohort=cohort)}))
+        return state
+
+    def test_automatic_run_keeps_an_owner_release_that_contains_the_target(self):
+        import contextlib
+        for cohort in ('canary','fleet'):
+            with contextlib.ExitStack() as stack:
+                patches=self.daily_ready()
+                patches[0]=patch.object(m,'STATE',self.owner_state())
+                patches[1]=patch.object(m,'git',side_effect=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='c'*40),Mock(stdout='{"version":8}'),Mock()])
+                patches[2]=patch.object(m,'gate',return_value=dict(allowed=True,target_revision='a'*40,generation=1,cohort=cohort))
+                for p in patches: stack.enter_context(p)
+                notice=stack.enter_context(patch.object(m,'scheduler_notice'))
+                export=stack.enter_context(patch.object(m,'export_release'))
+                self.assertEqual(m.daily(self.policy),0)
+                export.assert_not_called()
+                self.assertIn('Keeping owner-installed release bbbbbbbbb',notice.call_args[0][1])
+                self.assertEqual(m.git.call_args_list[-1][0][1:],('merge-base','--is-ancestor','a'*40,'b'*40))
+
+    def test_automatic_run_replaces_an_owner_release_without_the_target(self):
+        import contextlib, subprocess
+        with contextlib.ExitStack() as stack:
+            patches=self.daily_ready()
+            patches[0]=patch.object(m,'STATE',self.owner_state())
+            patches[1]=patch.object(m,'git',side_effect=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='c'*40),Mock(stdout='{"version":8}'),subprocess.CalledProcessError(1,['git'])])
+            for p in patches: stack.enter_context(p)
+            stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+            stack.enter_context(patch.object(m,'scheduler_notice'))
+            export=stack.enter_context(patch.object(m,'export_release',side_effect=RuntimeError('reached export')))
+            with self.assertRaisesRegex(RuntimeError,'reached export'): m.daily(self.policy)
+
+    def test_only_a_verified_owner_release_is_kept(self):
+        import contextlib
+        for cohort,status in (('canary','verified'),('manual','failed')):
+            with contextlib.ExitStack() as stack:
+                patches=self.daily_ready()
+                patches[0]=patch.object(m,'STATE',self.owner_state(cohort,status))
+                for p in patches: stack.enter_context(p)
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+                stack.enter_context(patch.object(m,'scheduler_notice'))
+                export=stack.enter_context(patch.object(m,'export_release',side_effect=RuntimeError('reached export')))
+                with self.assertRaisesRegex(RuntimeError,'reached export'): m.daily(self.policy)
+
     def test_open_freeze_holds_daily_upgrade_before_download(self):
         import contextlib
         with contextlib.ExitStack() as stack:

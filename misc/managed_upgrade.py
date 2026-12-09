@@ -646,6 +646,20 @@ def daily(policy, *, manual=False):
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         return 0
+    # An owner-installed (manual) release that already contains the target is kept: an automatic
+    # run must not put an older revision back over it. Test units included: the owner chose to
+    # take this unit off the candidate, and the central gate already counts it as not testing it.
+    owner_revision = before.get('revision')
+    if (not manual and before.get('cohort') == 'manual' and before.get('status') == 'verified'
+            and isinstance(owner_revision, str) and SHA.fullmatch(owner_revision) and owner_revision != target):
+        try: contains = git(policy, 'merge-base', '--is-ancestor', target, owner_revision, capture_output=True) is not None
+        except subprocess.CalledProcessError: contains = False
+        except (OSError, subprocess.SubprocessError) as error: raise DailyBlocked('Owner release comparison', error) from None
+        if contains:
+            reason = 'Keeping owner-installed release '+owner_revision[:9]+', which already contains '+target[:9]
+            scheduler_notice('waiting', reason)
+            print('Daily upgrade waiting: '+reason+'.')
+            return 0
     # Test units run in the nightly window no matter what: no activity, session or freeze blockers.
     # Fleet units keep them; they only get releases that test units have already run.
     test_unit = decision.get('cohort') == 'canary'
