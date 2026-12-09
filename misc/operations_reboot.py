@@ -220,6 +220,53 @@ def permission(policy, state, now):
     return None
 
 
+def boot_evidence(target, run, root=Path('/')):
+    """Why a reboot came back on another kernel. Read-only; no full command line or secrets."""
+    run = safe_runner(run)
+    booted = os.uname().release
+    evidence = {'booted_kernel': booted, 'target_kernel': target,
+                'firmware': 'efi' if (root / 'sys/firmware/efi').exists() else 'bios'}
+    try:
+        image = re.search(r'(?:^|\s)BOOT_IMAGE=(\S+)', (root / 'proc/cmdline').read_text())
+        evidence['boot_image'] = image.group(1)[:120] if image else 'none (kernel not started by GRUB)'
+    except OSError:
+        pass
+    try:
+        for line in (root / 'etc/default/grub').read_text().splitlines():
+            if line.strip().startswith('GRUB_DEFAULT='):
+                evidence['grub_default'] = line.split('=', 1)[1].strip().strip('"\'')[:80]
+    except OSError:
+        pass
+    env = run(['grub-editenv', 'list'], 10)
+    if env['exit_code'] == 0:
+        for line in env['output'].splitlines():
+            if line.startswith(('saved_entry=', 'next_entry=')):
+                key, _, value = line.partition('=')
+                evidence[key] = value[:80]
+    try:
+        first = re.search(r'^\s*linux\s+\S*vmlinuz-(\S+)', (root / 'boot/grub/grub.cfg').read_text(), re.M)
+        evidence['grub_cfg_first_kernel'] = first.group(1) if first else 'none'
+    except OSError:
+        evidence['grub_cfg_first_kernel'] = 'unreadable'
+    virt = run(['systemd-detect-virt'], 10)
+    evidence['virtualization'] = (virt['output'].strip() or 'none')[:40]
+    first = evidence.get('grub_cfg_first_kernel')
+    if evidence.get('boot_image', '').startswith('none'):
+        cause = 'the kernel was not started by GRUB: the hypervisor or firmware boots a fixed kernel (direct kernel boot); update it there'
+    elif first not in (target, 'unreadable', None):
+        cause = 'grub.cfg does not list the target kernel first; update-grub did not run or failed'
+    elif evidence.get('grub_default', '0') not in ('0', ''):
+        cause = 'GRUB_DEFAULT=' + evidence['grub_default'] + ' selects another menu entry'
+    elif evidence.get('saved_entry') or evidence.get('next_entry'):
+        cause = 'a saved GRUB entry selects another kernel'
+    elif evidence['firmware'] == 'efi':
+        cause = 'grub.cfg lists the target first, yet another kernel booted: the EFI boot loader probably reads a different grub.cfg'
+    else:
+        cause = 'grub.cfg lists the target first, yet another kernel booted: check the boot loader the machine actually uses'
+    evidence['cause'] = cause
+    return evidence
+
+
 def verify(checkpoint, policy, run, trusted, root=Path('/')):
     run = safe_runner(run)
     blockers = []
@@ -287,6 +334,8 @@ def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, r
         else:
             blockers = verify(checkpoint, policy, run, trusted, root)
             state['reboot'] = dict(evidence, status='verification_pending' if blockers else 'verified', blockers=blockers)
+            if 'booted_kernel_differs_from_target' in blockers:
+                state['reboot']['boot_evidence'] = boot_evidence(checkpoint['target_kernel'], run, root)
             state['status'] = 'reboot_verification_pending' if blockers else 'reboot_verified'
             if not blockers:
                 state['last_verified_reboot'] = dict(checkpoint, verified_at=now)
