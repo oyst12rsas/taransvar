@@ -70,9 +70,17 @@ backup_conflicting_module() {
     echo "Backed up conflicting $target module to $backup_path."
 }
 
+# DKMS 2 says "installed (Differences between built and installed modules)"; DKMS 3 (Ubuntu
+# 24.04) says "installed (WARNING! Diff between built and installed module!)". Both mean an
+# older module file holds the slot and only a backed-up forced install replaces it.
+dkms_installed_differs() {
+    [[ "$1" == *": installed (Differences between built and installed modules)" ||
+       "$1" == *": installed (WARNING! Diff between built and installed module!)" ]]
+}
+
 for target in "$kernel" "$next_kernel"; do
     status="$(dkms status -m tarakernel -v "$version" -k "$target" 2>/dev/null || true)"
-    if [[ "$status" == *": installed (Differences between built and installed modules)" ]]; then
+    if dkms_installed_differs "$status"; then
         backup_conflicting_module "$target"
         dkms install --force -m tarakernel -v "$version" -k "$target"
     elif [[ "$status" == *": installed" ]]; then
