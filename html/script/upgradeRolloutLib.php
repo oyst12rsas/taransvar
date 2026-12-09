@@ -55,7 +55,9 @@ function upgradeRolloutUnitFailure(array $m): ?array {
     foreach (array_slice(is_array($items)?$items:[],0,5) as $item) {
         if (!is_array($item)) continue;
         $text=static fn($v)=>is_scalar($v) ? substr((string)$v,0,120) : '';
-        $parts[]=['component'=>$text($item['component']??''),'reason'=>$text($item['reason']??'')];
+        $part=['component'=>$text($item['component']??''),'reason'=>$text($item['reason']??'')];
+        if (($detail=$text($item['detail']??''))!=='') $part['detail']=$detail; // which check failed, when the unit says
+        $parts[]=$part;
     }
     // The unit's own failure time only identifies the event; it is never compared with central time.
     $at=$last['at']??($m['checked_at']??0);
