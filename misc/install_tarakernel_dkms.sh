@@ -72,7 +72,9 @@ backup_conflicting_module() {
 
 for target in "$kernel" "$next_kernel"; do
     status="$(dkms status -m tarakernel -v "$version" -k "$target" 2>/dev/null || true)"
-    if [[ "$status" == *": installed (Differences between built and installed modules)" ]]; then
+    # DKMS 2 and DKMS 3 word "the installed module is not the one built for this version" differently.
+    if [[ "$status" == *": installed (Differences between built and installed modules)" ||
+          "$status" == *": installed (WARNING! Diff between built and installed module!)" ]]; then
         backup_conflicting_module "$target"
         dkms install --force -m tarakernel -v "$version" -k "$target"
     elif [[ "$status" == *": installed" ]]; then
