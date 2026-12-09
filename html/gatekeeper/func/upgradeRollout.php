@@ -73,7 +73,7 @@ function upgradeRolloutPrintFailures(array $s,callable $esc): void {
     if (empty($s['failure_log'])) return;
     print '<h2>Failures reported by test units</h2><table><tr><th>Reported (UTC)</th><th>Test unit</th><th>Version</th><th>Part and reason</th><th>Recovered (UTC)</th></tr>';
     foreach (array_reverse($s['failure_log']) as $e) {
-        $parts=array_map(static fn($x)=>$esc($x['component'].': '.$x['reason']),$e['parts']??[]);
+        $parts=array_map(static fn($x)=>$esc($x['component'].': '.$x['reason'].(isset($x['detail'])?' ('.$x['detail'].')':'')),$e['parts']??[]);
         print '<tr><td>'.$esc(gmdate('Y-m-d H:i',(int)$e['at'])).'</td><td>'.$esc($e['ip']).'</td><td>'.$esc(substr($e['revision'],0,9)).'</td><td>'
             .($parts?implode('<br>',$parts):'No details reported').'</td><td>'.(isset($e['recovered_at'])?$esc(gmdate('Y-m-d H:i',(int)$e['recovered_at'])):'Not yet').'</td></tr>';
     }

@@ -45,6 +45,23 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(result['status'],'verified')
         self.assertEqual(applied,['google'],'healthy unchanged bundle must not reinstall')
 
+    def test_google_health_failure_says_which_check_failed(self):
+        import time as _time
+        with tempfile.TemporaryDirectory() as directory:
+            u=types.SimpleNamespace(existing_google_setup=lambda:True,approval_worker_current=lambda:True,
+                                    REPO=Path(directory),APPROVAL_WORKER_FILES=())
+            with patch.object(m,'active',return_value=False):
+                self.assertFalse(m.healthy('google',u,{}))
+            self.assertEqual(m.HEALTH_DETAIL['google'],'tarasec-agent-approvals.timer inactive')
+            stale=json.dumps({'checked_at':_time.time()-900,'approval_service':'connected'})
+            with patch.object(m,'active',return_value=True), patch.object(m.Path,'read_text',return_value=stale):
+                self.assertFalse(m.healthy('google',u,{}))
+            self.assertRegex(m.HEALTH_DETAIL['google'],r'agent-status.json is 9\d\ds old')
+            fresh=json.dumps({'checked_at':_time.time(),'approval_service':'connected'})
+            with patch.object(m,'active',return_value=True), patch.object(m.Path,'read_text',return_value=fresh):
+                self.assertTrue(m.healthy('google',u,{}))
+            self.assertNotIn('google',m.HEALTH_DETAIL)
+
     def test_rollout_identity_observes_interfaces_without_using_db_addresses(self):
         rows=[{'ifname':'lo','addr_info':[{'family':'inet','local':'127.0.0.1'}]},
               {'ifname':'overlay','addr_info':[{'family':'inet','local':'100.68.126.0'}]},

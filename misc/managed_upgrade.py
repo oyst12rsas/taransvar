@@ -228,7 +228,18 @@ def active(*units):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 for unit in units)
 
 
+# Why the last healthy() call for a component failed, reported with the failure
+# so the central server shows the cause instead of only "health failed".
+HEALTH_DETAIL = {}
+
+
+def unhealthy(name, detail):
+    HEALTH_DETAIL[name] = detail
+    return False
+
+
 def healthy(name, u, policy):
+    HEALTH_DETAIL.pop(name, None)
     if name == 'tarakernel':
         kernels = [p.name[8:] for p in Path('/boot').glob('vmlinuz-*') if p.is_file()]
         if not kernels: return False
@@ -266,12 +277,13 @@ def healthy(name, u, policy):
         try:
             client = shutil.which('mariadb') or shutil.which('mysql')
             if not client:
-                return False
+                return unhealthy(name, 'no mariadb/mysql client')
             value = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
                          'SELECT dbVersion FROM setup LIMIT 1'], capture_output=True).stdout.strip()
             versions = re.findall(r'^#version\s+(\d+)\b', (u.REPO/'misc/install.sql').read_text(), re.M)
-            return value.isdigit() and int(value) == max(map(int, versions))
-        except (OSError, ValueError, subprocess.SubprocessError): return False
+            if value.isdigit() and int(value) == max(map(int, versions)): return True
+            return unhealthy(name, f'dbVersion {value[:12] or "unreadable"}, release expects {max(map(int, versions))}')
+        except (OSError, ValueError, subprocess.SubprocessError) as error: return unhealthy(name, 'database check error: '+type(error).__name__)
     if name == 'taralink': return active('taralink.service')
     if name == 'gatekeeper':
         if not Path('/var/www/html/gatekeeper/index.php').is_file() or not active('apache2.service','nginx.service'): return False
@@ -283,12 +295,23 @@ def healthy(name, u, policy):
                 return response.status==200 and b'tarasec-product' in body and not body.lstrip().startswith(b'<?')
         except (OSError,ValueError): return False
     if name == 'google':
-        if not u.existing_google_setup() or not u.approval_worker_current(): return False
-        if not active('tarasec-agent-approvals.timer'): return False
+        if not u.existing_google_setup(): return unhealthy(name, 'no Google/agent enrollment files')
+        if not u.approval_worker_current():
+            installed, differing = Path('/usr/local/lib/tarasec'), []
+            for n in getattr(u, 'APPROVAL_WORKER_FILES', ()):
+                try:
+                    if (installed/n).read_bytes() != (u.REPO/'misc'/n).read_bytes(): differing.append(n)
+                except OSError: differing.append(n)
+            return unhealthy(name, 'approval worker differs from release: '+(', '.join(differing[:6]) or 'unknown files'))
+        if not active('tarasec-agent-approvals.timer'): return unhealthy(name, 'tarasec-agent-approvals.timer inactive')
         try:
             snapshot=json.loads(Path('/var/lib/tarasec/agent-status.json').read_text())
-            return 0<=time.time()-snapshot.get('checked_at',0)<=180 and snapshot.get('approval_service') in ('connected','checking')
-        except (OSError,ValueError): return False
+            age=time.time()-float(snapshot.get('checked_at',0) or 0)
+            if not 0<=age<=180: return unhealthy(name, f'agent-status.json is {int(age)}s old (limit 180s)')
+            if snapshot.get('approval_service') not in ('connected','checking'):
+                return unhealthy(name, 'approval_service is '+str(snapshot.get('approval_service'))[:40])
+            return True
+        except (OSError,ValueError,TypeError) as error: return unhealthy(name, 'agent-status.json unreadable: '+type(error).__name__)
     if name == 'operations': return u.operations_installed() and active('tarasec-operations-agent.timer')
     if name == 'ssh-window': return u.ssh_window_current()
     if name == 'ssh-auth': return u.ssh_auth_policy(policy['admin_user']).get('authenticationmethods') == 'publickey,password'
@@ -435,7 +458,8 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
         if result['status'] == 'verified':
             # Recheck the whole eligible set after all installers have finished.
             for name in selected:
-                if not healthy(name,u,policy): result['failed'].append({'component':name,'reason':'Final health check failed'})
+                if not healthy(name,u,policy): result['failed'].append(dict({'component':name,'reason':'Final health check failed'},
+                                                                         **({'detail':HEALTH_DETAIL[name][:200]} if name in HEALTH_DETAIL else {})))
             if result['failed']: result['status']='failed'
         if result['status'] == 'verified':
             result['health']={'ok':True,'checked_at':time.time()}
@@ -479,11 +503,13 @@ def check_health(policy):
                 raise ValueError('Health target mismatch')
             u.REPO=INSTALL/'health-source'
             failed=[name for name in target['features'] if not healthy(name,u,policy)]
-        except (OSError,ValueError,KeyError,subprocess.SubprocessError): failed=['health_evidence']
+        except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+            failed=['health_evidence']; HEALTH_DETAIL['health_evidence']=type(error).__name__+': '+str(error)[:120]
         result['health']={'ok':not failed,'checked_at':time.time()}
         if failed:
             result['status']='failed'
-            result['failed']=[{'component':name,'reason':HEALTH_FAILED} for name in failed]
+            result['failed']=[dict({'component':name,'reason':HEALTH_FAILED},
+                                   **({'detail':HEALTH_DETAIL[name][:200]} if name in HEALTH_DETAIL else {})) for name in failed]
             if not rechecking: note_failure(result)
         elif rechecking:
             result.update(status='verified',failed=[],verified_at=time.time())

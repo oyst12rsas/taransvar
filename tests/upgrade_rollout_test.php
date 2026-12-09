@@ -113,10 +113,11 @@ verify($a['allowed']&&$a['target_revision']===$c,'Legacy 24 h policy promotes af
 $p8=['paused'=>false,'canaries'=>['100.68.4.1','100.68.4.2','100.68.4.3'],'generation'=>7,'soak_seconds'=>3600];$s8=[];$n8=400000;$fleet='100.68.9.9';
 upgradeRolloutEvaluate($p8,$s8,[],'100.68.4.1',$c,10,$n8);
 $ok=['100.68.4.1'=>$good,'100.68.4.2'=>$good,'100.68.4.3'=>$good];
-$broken=$ok;$broken['100.68.4.3']['software']['managed_upgrade']=array_replace($good['software']['managed_upgrade'],['status'=>'failed','failed'=>[['component'=>'google','reason'=>'Post-deployment health failed']],'last_failure'=>['at'=>77,'failed'=>[]]]);
+$broken=$ok;$broken['100.68.4.3']['software']['managed_upgrade']=array_replace($good['software']['managed_upgrade'],['status'=>'failed','failed'=>[['component'=>'google','reason'=>'Post-deployment health failed','detail'=>'tarasec-agent-approvals.timer inactive']],'last_failure'=>['at'=>77,'failed'=>[]]]);
 foreach([60,120,180] as $d) $a=upgradeRolloutEvaluate($p8,$s8,$at($broken,$n8+$d),$fleet,'',0,$n8+$d);
 verify(!$a['allowed']&&!str_contains($a['detail'],'100.68.4')&&count($s8['failure_log'])===1,'One failure holds the fleet and is logged once');
 verify($s8['failure_log'][0]['ip']==='100.68.4.3'&&$s8['failure_log'][0]['revision']===$c&&$s8['failure_log'][0]['parts'][0]['component']==='google','Failure log names unit, version and part');
+verify(($s8['failure_log'][0]['parts'][0]['detail']??'')==='tarasec-agent-approvals.timer inactive','Failure log keeps which health check failed');
 foreach(array_keys($ok) as $unit) {$a=upgradeRolloutEvaluate($p8,$s8,$at($broken,$n8+180),$unit,$c,10,$n8+180);verify($a['allowed']&&$a['target_revision']===$c&&$a['cohort']==='canary','Every test unit keeps running during the hold');}
 $retry=$broken;$retry['100.68.4.3']['software']['managed_upgrade']['status']='running';
 for($t=$n8+240;$t<=$n8+4200;$t+=120) $a=upgradeRolloutEvaluate($p8,$s8,$at($retry,$t),$fleet,'',0,$t);
