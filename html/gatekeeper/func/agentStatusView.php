@@ -16,10 +16,30 @@ function agentStatusView($agent)
     if (!empty($ssh['password_alone_possible']))
         return array('color' => 'yellow', 'label' => 'Needs review', 'reason' => 'SSH password alone may authenticate; a public key is not required.', 'issue' => true);
     if ($age !== null && $age > 180)
-        return array('color' => 'yellow', 'label' => 'Stale assessment', 'reason' => 'Agent assessment is '.$age.' seconds old.', 'issue' => true);
+        return array('color' => 'yellow', 'label' => 'Stale assessment', 'reason' => 'Agent assessment is '.$age.' seconds old.'.agentWorkerCause($agent['worker'] ?? null), 'issue' => true);
     if ($state !== 'ok' || count($messages))
         return array('color' => 'yellow', 'label' => 'Needs review', 'reason' => count($messages) ? implode('; ', $messages) : 'Agent status: '.$state.'.', 'issue' => true);
     return array('color' => 'green', 'label' => 'Healthy', 'reason' => 'Agent checks report no pending findings.', 'issue' => false);
+}
+
+/** The approval worker's own state, when the node reports it with a stale assessment. */
+function agentWorkerCause($worker)
+{
+    if (!is_array($worker) || !$worker) return '';
+    $v = fn($k) => substr(preg_replace('/[^A-Za-z0-9_.-]/', '', (string)($worker[$k] ?? '')), 0, 24);
+    $timer = $v('timer_activestate'); $enabled = $v('timer_unitfilestate');
+    $result = $v('service_result'); $exit = $v('service_execmainstatus');
+    $parts = array();
+    if ($timer !== '' && $timer !== 'active') $parts[] = 'approval timer is '.$timer.($enabled !== '' ? ' ('.$enabled.')' : '');
+    if ($v('service_activestate') === 'failed' || ($result !== '' && $result !== 'success'))
+        $parts[] = 'last worker run failed ('.($result !== '' ? $result : 'failed').($exit !== '' && $exit !== '0' ? ', exit '.$exit : '').')';
+    if (isset($worker['service_last_run_age']) && is_numeric($worker['service_last_run_age'])) {
+        $parts[] = 'last run '.(int)$worker['service_last_run_age'].' s ago';
+        if (!$parts || count($parts) === 1 && (int)$worker['service_last_run_age'] < 300)
+            $parts[] = 'the worker runs and succeeds but does not refresh agent-status.json';
+    }
+    elseif ($timer === 'active') $parts[] = 'worker has not run since boot';
+    return $parts ? ' Cause: '.implode('; ', $parts).'.' : '';
 }
 
 function agentStatusEscape($value)
