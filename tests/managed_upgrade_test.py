@@ -455,6 +455,17 @@ class SchedulerDiagnosticTests(unittest.TestCase):
         with self.assertRaisesRegex(m.DailyBlocked,'Local activity evidence failed'):
             m.daily_step('Local activity evidence',Mock(side_effect=OSError('private-path')))
 
+    def test_check_failures_say_why(self):
+        with self.assertRaises(m.DailyBlocked) as caught:
+            m.daily_step('Central rollout evidence',Mock(side_effect=ValueError('Invalid demo feed URL')))
+        self.assertEqual(str(caught.exception),'Central rollout evidence failed (ValueError: Invalid demo feed URL)')
+        with self.assertRaises(m.DailyBlocked) as caught:
+            m.daily_step('Central rollout evidence',Mock(side_effect=KeyError('demo_key_file')))
+        self.assertEqual(str(caught.exception),'Central rollout evidence failed (KeyError: demo_key_file)')
+        with self.assertRaises(m.DailyBlocked) as caught:
+            m.daily_step('Central rollout evidence',Mock(side_effect=ValueError('x\n'*200)))
+        self.assertLessEqual(len(str(caught.exception)),200);self.assertNotIn('\n',str(caught.exception))
+
     def test_successful_stage_preserves_result(self):
         self.assertEqual(m.daily_step('Central rollout evidence',lambda:{'allowed':False}),{'allowed':False})
 

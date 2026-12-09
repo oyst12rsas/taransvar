@@ -552,6 +552,12 @@ class DailyBlocked(ValueError):
     def __init__(self, stage, error):
         code = getattr(error, 'returncode', None)
         suffix = '; exit ' + str(code) if type(code) is int else ''
+        # Say why for our own checks (fixed messages), missing keys and file/network errors.
+        # Subprocess errors stay class-only: their text carries argv.
+        if not isinstance(error, subprocess.SubprocessError):
+            text = str(error.args[0] if isinstance(error, KeyError) and error.args else error)
+            text = re.sub(r'[^\x20-\x7e]', ' ', text).strip()[:120]
+            if text: suffix += ': ' + text
         super().__init__(stage + ' failed (' + type(error).__name__ + suffix + ')')
 
 
