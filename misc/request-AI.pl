@@ -57,6 +57,14 @@ die((length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '') ? 'TARASEC_GLOBAL_AI_TOKEN' :
     ." is not configured in /etc/tarasec.conf\n") unless length $szAiKey;
 # A dispatcher lane may queue a request for ~20 s before 15-40 s of generation.
 my $nAiTimeout = ($aiCfg->{TARASEC_GLOBAL_AI_TIMEOUT} // '') =~ /^\d+$/ ? $aiCfg->{TARASEC_GLOBAL_AI_TIMEOUT} : 120;
+# The dispatcher lane uses the server AI's private certificate, the same one the
+# node's /reports channel trusts, not a public CA. Verification stays on.
+my $szAiCaFile = '';
+if (length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '')) {
+    $szAiCaFile = $aiCfg->{TARASEC_GLOBAL_AI_CA_FILE} // '';
+    $szAiCaFile = '/etc/tarasec/server-ai-reports.crt' if !length($szAiCaFile) && -f '/etc/tarasec/server-ai-reports.crt';
+    die "TARASEC_GLOBAL_AI_CA_FILE $szAiCaFile is not readable\n" if length($szAiCaFile) && !-r $szAiCaFile;
+}
 
 sub sendRequest {
     my ($logs) = @_;
@@ -73,7 +81,8 @@ sub sendRequest {
     open(my $out, '>', '/tmp/flowise-request.json');
     print $out $json;
     close($out);
-    my $ua = LWP::UserAgent->new(timeout => $nAiTimeout, agent => 'TaraSec-AI/1.3');
+    my $ua = LWP::UserAgent->new(timeout => $nAiTimeout, agent => 'TaraSec-AI/1.3',
+        (length $szAiCaFile ? (ssl_opts => {SSL_ca_file => $szAiCaFile, verify_hostname => 1}) : ()));
     my $response = $ua->post(
         $szAiUrl,
         'Content-Type' => 'application/json',
