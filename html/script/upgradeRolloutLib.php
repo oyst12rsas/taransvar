@@ -90,7 +90,13 @@ function upgradeRolloutTrackFailure(array &$state, string $ip, array $m, bool $r
  */
 function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, string $ip, string $offered, int $version, int $now): array {
     $generation=(int)($policy['generation']??0);
-    if (($state['generation']??-1)!==$generation) $state=['generation'=>$generation,'failure_log'=>$state['failure_log']??[]];
+    // A new round (explicit reset) restarts the candidate, never the release the fleet already has.
+    // A released candidate that test units are failing is not kept.
+    if (($state['generation']??-1)!==$generation) {
+        $keep=['release_log'];
+        if (empty($state['failing'])||($state['stable_revision']??'')!==($state['candidate_revision']??'')) array_push($keep,'stable_revision','stable_version');
+        $state=['generation'=>$generation,'failure_log'=>$state['failure_log']??[]]+array_intersect_key($state,array_flip($keep));
+    }
     unset($state['failed']); // Derived below; older versions latched it until reset.
     $tests=$policy['canaries']??[];
     $base=['allowed'=>false,'generation'=>$generation,'reason'=>'Rollout paused'];
