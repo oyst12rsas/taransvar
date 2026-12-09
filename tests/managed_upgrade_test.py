@@ -171,8 +171,14 @@ class ManagedTests(unittest.TestCase):
         target=dict(revision='a'*40,generation=1,features=['runtime'])
         def save(value): state.write_text(json.dumps({'managed_upgrade':value}))
         with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',return_value=False),patch.object(m,'record',side_effect=save):
+            # The first failed check is only a suspicion; the unit stays verified.
+            self.assertEqual(m.check_health(self.policy),0)
+            suspect=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(suspect['status'],'verified');self.assertNotIn('last_failure',suspect)
+            self.assertEqual(suspect['health_suspect']['failed'][0]['component'],'runtime')
             self.assertEqual(m.check_health(self.policy),1)
             self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'failed')
+            self.assertNotIn('health_suspect',json.loads(state.read_text())['managed_upgrade'])
             first=json.loads(state.read_text())['managed_upgrade']['last_failure']
             self.assertEqual(first['failed'][0]['component'],'runtime')
             self.assertEqual(m.check_health(self.policy),1)
@@ -188,6 +194,17 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(m.check_health(self.policy),0)
             result=json.loads(state.read_text())['managed_upgrade']
             self.assertEqual(result['status'],'verified');self.assertEqual(result['last_failure']['at'],5)
+
+    def test_single_health_blip_does_not_fail_the_release(self):
+        state=self.root/'state.json';state.write_text(json.dumps({'managed_upgrade':dict(status='verified',revision='a'*40,generation=1)}))
+        target=dict(revision='a'*40,generation=1,features=['google'])
+        def save(value): state.write_text(json.dumps({'managed_upgrade':value}))
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',side_effect=[False,True,False,True]),patch.object(m,'record',side_effect=save):
+            for _ in range(4):
+                self.assertEqual(m.check_health(self.policy),0)
+                result=json.loads(state.read_text())['managed_upgrade']
+                self.assertEqual(result['status'],'verified');self.assertNotIn('last_failure',result)
+            self.assertNotIn('health_suspect',result);self.assertTrue(result['health']['ok'])
 
     def test_health_check_cannot_clear_a_failed_installation(self):
         state=self.root/'state.json'
