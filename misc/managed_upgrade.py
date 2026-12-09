@@ -22,6 +22,7 @@ import urllib.request
 POLICY = Path('/etc/tarasec/managed-upgrade.json')
 STATE = Path('/var/lib/tarasec/upgrade/state.json')
 INSTALL = Path('/usr/local/lib/tarasec-upgrade')
+SYSTEMD = Path('/etc/systemd/system')
 CORE = ('telemetry', 'tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
         'ssh-key', 'ssh-auth', 'ssh-window', 'honeypot')
 SHA = re.compile(r'[a-f0-9]{40}')
@@ -398,6 +399,13 @@ def apply_component(name, u, policy, backup):
     return answer
 
 
+def install_test_unit_check():
+    """Hourly check so test units take a new candidate the same day. Fleet units exit at once."""
+    (SYSTEMD/'tarasec-managed-canary.service').write_text('[Unit]\nDescription=TaraSec test-unit release check\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/usr/bin/python3 /usr/local/lib/tarasec-upgrade/managed_upgrade.py canary\nTimeoutStartSec=35min\n')
+    (SYSTEMD/'tarasec-managed-canary.timer').write_text('[Unit]\nDescription=Hourly TaraSec test-unit release check\n[Timer]\nOnBootSec=10min\nOnUnitInactiveSec=1h\nRandomizedDelaySec=5min\n[Install]\nWantedBy=timers.target\n')
+    run(['systemctl','daemon-reload']); run(['systemctl','enable','--now','tarasec-managed-canary.timer'])
+
+
 def converge(policy, revision, generation, repo, cohort='fleet'):
     import standard_upgrade as u
     u.REPO = repo
@@ -481,6 +489,8 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 shutil.copyfile(source,destination)
             shutil.copyfile(repo/'misc/install.sql',health_source/'install.sql')
             atomic(INSTALL/'health-target.json',dict(revision=revision,generation=generation,features=selected))
+            try: install_test_unit_check()
+            except (OSError, subprocess.SubprocessError): pass  # the nightly run still upgrades this unit
     return result
 
 
@@ -574,7 +584,7 @@ def manual_promotion_wait(decision, offered):
     return reason == 'Eligible pinned release' and decision.get('target_revision') != offered
 
 
-def daily(policy, *, manual=False):
+def daily(policy, *, manual=False, canary_check=False):
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
         daily_step('Central local identity refresh',refresh_rollout_local_addresses)
     before = json.loads(STATE.read_text()).get('managed_upgrade', {}) if STATE.exists() else {}
@@ -600,6 +610,14 @@ def daily(policy, *, manual=False):
         decision = dict(decision, cohort='manual')
     target = decision.get('target_revision')
     generation = decision.get('generation', 0)
+    if canary_check:
+        # Hourly check: only test units act, and only on a candidate they are not already running.
+        # Fleet units and retries of a failed candidate wait for the nightly run.
+        if (decision.get('allowed') is not True or decision.get('cohort') != 'canary'
+                or not isinstance(target, str) or not SHA.fullmatch(target)
+                or (before.get('revision') == target and before.get('generation') == generation)):
+            return 0
+        print('Test unit: new candidate '+target[:9]+' available; installing now.')
     if decision.get('allowed') is not True or not isinstance(target, str) or not SHA.fullmatch(target):
         reason=str(decision.get('reason','rollout not ready'))
         if isinstance(decision.get('detail'),str) and decision['detail']:
@@ -778,12 +796,13 @@ def enroll_locked(source, roles, admin_user, reassign=False):
     Path('/etc/systemd/system/tarasec-managed-health.service').write_text('[Unit]\nDescription=Verify the deployed TaraSec release\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/usr/bin/python3 /usr/local/lib/tarasec-upgrade/managed_upgrade.py check\nTimeoutStartSec=60\n')
     Path('/etc/systemd/system/tarasec-managed-health.timer').write_text('[Unit]\nDescription=Observe staged TaraSec release health every minute\n[Timer]\nOnBootSec=2min\nOnUnitInactiveSec=60s\n[Install]\nWantedBy=timers.target\n')
     run(['systemctl', 'daemon-reload']); run(['systemctl','enable','--now','tarasec-managed-upgrade.timer','tarasec-managed-health.timer'])
-    print('Daily maintenance enabled: 03:00–03:10 Europe/Oslo. Roles retained. Central rollout policy selects test units and holds fleet promotion.')
+    install_test_unit_check()
+    print('Daily maintenance enabled: 03:00–03:10 Europe/Oslo; test units also check hourly. Roles retained. Central rollout policy selects test units and holds fleet promotion.')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('daily','manual','apply','check'))
+    parser.add_argument('command', choices=('daily','manual','canary','apply','check'))
     parser.add_argument('--revision'); parser.add_argument('--generation', type=int, default=0)
     parser.add_argument('--cohort',choices=('canary','fleet','manual'),default='fleet')
     args=parser.parse_args(argv)
@@ -804,7 +823,16 @@ def main(argv=None):
         print(json.dumps(answer)); return 1 if answer['status']=='failed' else 0
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'daily.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if args.command == 'canary': return 0  # a daily or manual run is already in progress
+            raise
+        if args.command == 'canary':
+            try: return daily(policy, canary_check=True)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                # Not published: the nightly run reports the scheduler state.
+                print('Test-unit check skipped: '+(str(error) if isinstance(error,DailyBlocked) else type(error).__name__))
+                return 0
         try: return daily(policy, manual=args.command == 'manual')
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
