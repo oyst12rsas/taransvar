@@ -206,6 +206,24 @@ class ManagedTests(unittest.TestCase):
                 self.assertEqual(result['status'],'verified');self.assertNotIn('last_failure',result)
             self.assertNotIn('health_suspect',result);self.assertTrue(result['health']['ok'])
 
+    def test_tarasec_command_follows_the_verified_release(self):
+        repo=self.root/'release';repo.mkdir();(repo/'tarasec').write_text('#!/bin/sh\necho new\n')
+        source=self.root/'checkout';source.mkdir();(source/'tarasec').write_text('#!/bin/sh\necho old\n')
+        install=self.root/'install';install.mkdir();link=self.root/'sbin-tarasec'
+        with patch.object(m,'INSTALL',install):
+            link.symlink_to(source/'tarasec')
+            m.install_launcher(repo,source,link)
+            self.assertEqual(link.resolve(),(install/'tarasec').resolve());self.assertIn('new',link.read_text())
+            (repo/'tarasec').write_text('#!/bin/sh\necho newer\n');m.install_launcher(repo,source,link)
+            self.assertIn('newer',link.read_text())
+            link.unlink();m.install_launcher(repo,source,link)
+            self.assertEqual(link.resolve(),(install/'tarasec').resolve())
+            # A command the owner pointed elsewhere, or a plain file, is left alone.
+            other=self.root/'own-tarasec';other.write_text('mine');link.unlink();link.symlink_to(other)
+            m.install_launcher(repo,source,link);self.assertEqual(link.resolve(),other.resolve())
+            link.unlink();link.write_text('plain');m.install_launcher(repo,source,link)
+            self.assertFalse(link.is_symlink());self.assertEqual(link.read_text(),'plain')
+
     def test_health_check_cannot_clear_a_failed_installation(self):
         state=self.root/'state.json'
         state.write_text(json.dumps({'managed_upgrade':dict(status='failed',revision='a'*40,generation=1,failed=[{'component':'runtime','reason':'ValueError'}])}))
