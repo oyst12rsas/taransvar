@@ -505,11 +505,21 @@ def check_health(policy):
             failed=[name for name in target['features'] if not healthy(name,u,policy)]
         except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
             failed=['health_evidence']; HEALTH_DETAIL['health_evidence']=type(error).__name__+': '+str(error)[:120]
+        entries=[dict({'component':name,'reason':HEALTH_FAILED},
+                      **({'detail':HEALTH_DETAIL[name][:200]} if name in HEALTH_DETAIL else {})) for name in failed]
+        # One failed check of a verified release is only a suspicion: it must repeat on the
+        # next check (about a minute later) to count. A single blip used to latch the unit as
+        # failed and restart the fleet's whole observation period on the central server.
+        if failed and result.get('status')=='verified' and not result.get('health_suspect'):
+            result['health_suspect']={'at':time.time(),'failed':entries[:5]}
+            result['health']={'ok':True,'checked_at':time.time(),'suspect':True}
+            record(result)
+            return 0
+        result.pop('health_suspect',None)
         result['health']={'ok':not failed,'checked_at':time.time()}
         if failed:
             result['status']='failed'
-            result['failed']=[dict({'component':name,'reason':HEALTH_FAILED},
-                                   **({'detail':HEALTH_DETAIL[name][:200]} if name in HEALTH_DETAIL else {})) for name in failed]
+            result['failed']=entries
             if not rechecking: note_failure(result)
         elif rechecking:
             result.update(status='verified',failed=[],verified_at=time.time())
