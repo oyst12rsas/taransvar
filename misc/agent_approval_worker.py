@@ -405,9 +405,15 @@ def health(evidence):
     auth = evidence["sshd_effective_selected_fields"].get("stdout", "")
     rules = evidence["filter_rules"].get("stdout", "").splitlines()
     concerns = []
-    if evidence["sshd_syntax"].get("exit_code") != 0:
+    # With socket activation (Ubuntu 24.04 ssh.socket) systemd owns the port and
+    # /run/sshd only exists once sshd has started, so after a boot `sshd -t` fails
+    # with this one message although the configuration is valid.
+    syntax = evidence["sshd_syntax"]
+    not_started = (syntax.get("stderr", "").strip() == "Missing privilege separation directory: /run/sshd")
+    if syntax.get("exit_code") != 0 and not not_started:
         concerns.append("SSH configuration invalid")
-    if not any(":" + port + " " in line and "sshd" in line for line in listeners.splitlines()):
+    if not any(":" + port + " " in line and ('"sshd"' in line or '"systemd",pid=1,' in line)
+               for line in listeners.splitlines()):
         concerns.append("SSH listener missing")
     if fields.get("SSH_HONEYPOT", "").lower() in ("on", "yes", "1"):
         if not any(":" + trap_port + " " in line and "python" in line for line in listeners.splitlines()):
