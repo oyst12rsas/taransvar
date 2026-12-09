@@ -57,6 +57,14 @@ checkOperationsView(!array_filter(collectUnitIssues(array(), 0), fn($issue) => $
 ob_start(); printUnitIssues(array('sshCtl' => array('missing' => array('<b>x</b>'))), 0); $html = ob_get_clean();
 checkOperationsView(strpos($html, '<b>x</b>') === false && strpos($html, 'SSH security') !== false, 'SSH control labels must be escaped');
 
+$ai = array_values(array_filter(collectUnitIssues(array('aiCall' => array('why' => 'Question <too> long.', 'n' => 3, 'since' => 1796803200, 'next' => 1796814000)), 0), fn($issue) => $issue['label'] === 'AI assessment'));
+checkOperationsView(count($ai) === 1 && $ai[0]['severity'] === 'red', 'Failing AI call must be a red dot');
+checkOperationsView(strpos($ai[0]['message'], 'since 2026-12-09 08:00 UTC (3 attempts): Question <too> long.') !== false, 'AI failure reason missing');
+checkOperationsView(strpos($ai[0]['message'], 'next attempt after 2026-12-09 11:00 UTC') !== false, 'AI retry time missing');
+checkOperationsView(!array_filter(collectUnitIssues(array(), 0), fn($issue) => $issue['label'] === 'AI assessment'), 'No AI issue without a failure');
+ob_start(); printUnitIssues(array('aiCall' => array('why' => '<b>x</b>')), 0); $html = ob_get_clean();
+checkOperationsView(strpos($html, '<b>x</b>') === false && strpos($html, 'AI assessment') !== false, 'AI failure reason must be escaped');
+
 $custom = array('df' => '100G 77G 23G', 'operationsAgent' => array('status' => 'monitoring', 'resource_pressure' => array('disk_threshold_percent' => 75)));
 checkOperationsView(diskStatusThreshold($custom) === 75.0, 'Configured threshold missing');
 checkOperationsView(count(array_filter(collectUnitIssues($custom, 0), fn($issue) => $issue['label'] === 'Disk usage')) === 1, 'Configured maintenance warning missing');

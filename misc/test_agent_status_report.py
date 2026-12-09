@@ -50,6 +50,27 @@ class AgentMinuteStatusTests(unittest.TestCase):
             self.assertEqual(read(now + 60)["age_seconds"], 60)
             self.assertEqual(read(now + 181)["status"], "stale")
 
+    def test_ai_call_failure_reported_only_while_failing(self):
+        with open(os.path.join(os.path.dirname(__file__), "crontasks.pl"), encoding="utf-8") as target:
+            source = target.read()
+        helper = re.search(r"sub aiCallFailureForReport \{.*?\n\}\n", source, re.S)
+        self.assertIsNotNone(helper)
+        perl = ("use JSON::PP; *JSON::decode_json = \\&JSON::PP::decode_json; " + helper.group(0) +
+                "\nmy $v = aiCallFailureForReport($ARGV[0]); print defined($v) ? JSON::PP::encode_json($v) : 'none';")
+        with tempfile.TemporaryDirectory() as directory:
+            state = os.path.join(directory, "state.json")
+            def read():
+                return subprocess.run(["perl", "-e", perl, state], text=True,
+                                      capture_output=True, check=True).stdout
+            self.assertEqual(read(), "none")
+            with open(state, "w", encoding="utf-8") as target:
+                json.dump({"status": "failed", "reason": "Too long.", "failures": 3,
+                           "first_failed": 1000, "next_attempt": 4600, "detail": "x" * 400}, target)
+            self.assertEqual(json.loads(read()), {"why": "Too long.", "n": 3, "since": 1000, "next": 4600})
+            with open(state, "w", encoding="utf-8") as target:
+                json.dump({"status": "ok", "last_success": 5000}, target)
+            self.assertEqual(read(), "none")
+
 
 if __name__ == "__main__":
     unittest.main()

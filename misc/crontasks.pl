@@ -225,6 +225,27 @@ sub agentStatusForReport {
 	return $value;
 }
 
+# request-AI.pl keeps the state of its last AI call. Report only a failing
+# call, so the status page can show a red dot with the reason.
+sub aiCallFailureForReport {
+	no autodie qw(open);
+	my ($szPath) = @_;
+	$szPath //= "/var/lib/tarasec/ai-assessment-state.json";
+	return undef unless -f $szPath && (-s $szPath // 0) <= 16384;
+	open(my $fh, "<", $szPath) or return undef;
+	local $/;
+	my $szRaw = <$fh>;
+	close($fh);
+	my $value = eval { JSON::decode_json($szRaw // "") };
+	return undef unless ref($value) eq "HASH" && ($value->{status} // "") eq "failed";
+	return {
+		why   => substr($value->{reason} // "unknown error", 0, 300),
+		n     => int($value->{failures} // 1),
+		since => int($value->{first_failed} // 0),
+		next  => int($value->{next_attempt} // 0),
+	};
+}
+
 sub statusDeploymentMode {
 	no autodie qw(open);
 	my ($szPath) = @_;
@@ -290,6 +311,8 @@ sub reportStatus {
 	$json{"sshListen"} = tcpPortListening(configuredSshPort()) ? 1 : 0;
 	my $agentStatus = agentStatusForReport();
 	$json{"aiAgent"} = $agentStatus if defined $agentStatus;
+	my $aiCallFailure = aiCallFailureForReport();
+	$json{"aiCall"} = $aiCallFailure if defined $aiCallFailure;
 
 	my $adminIp = netbirdIPv4();
 	my $publicIp = defaultRouteIPv4();

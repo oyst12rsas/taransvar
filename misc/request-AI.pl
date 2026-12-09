@@ -47,8 +47,115 @@ my $nPromptMaxBytes = $aiCfg->{TARASEC_AI_PROMPT_MAX_BYTES} // 24000;
 $nPromptMaxBytes = 24000 unless $nPromptMaxBytes =~ /^\d+$/ && $nPromptMaxBytes >= 8000;
 our $szAiUrl = $aiCfg->{TARASEC_FLOWISE_URL} // $aiCfg->{FLOWISE_URL} // '';
 our $szAiKey = $aiCfg->{TARASEC_FLOWISE_API_KEY} // $aiCfg->{FLOWISE_API_KEY} // '';
-die "TARASEC_FLOWISE_URL is not configured in /etc/tarasec.conf\n" unless length $szAiUrl;
-die "TARASEC_FLOWISE_API_KEY is not configured in /etc/tarasec.conf\n" unless length $szAiKey;
+# Flowise reports a too-long question only after ~95 s; wait long enough to
+# read its real error. Stays below the unit's TimeoutStartSec=180.
+my $nAiTimeout = $aiCfg->{TARASEC_AI_TIMEOUT_SECONDS} // 120;
+$nAiTimeout = 120 unless $nAiTimeout =~ /^\d+$/ && $nAiTimeout >= 10 && $nAiTimeout <= 160;
+my $szAiStateFile = $ENV{TARASEC_AI_STATE_FILE} || '/var/lib/tarasec/ai-assessment-state.json';
+our $nQuestionBytes;
+
+# --- AI call state: a failed call is reported (red dot via crontasks.pl) and
+# --- retried with backoff instead of every time the timer or dispatcher fires.
+sub ai_state_read {
+    my ($path) = @_;
+    return {} unless -f $path && (-s $path // 0) <= 16384;
+    my $raw = eval { local $/; open(my $fh, '<', $path); my $t = <$fh>; close($fh); $t };
+    my $state = eval { decode_json($raw // '') };
+    return ref($state) eq 'HASH' ? $state : {};
+}
+
+sub ai_state_write {
+    my ($path, $state) = @_;
+    eval {
+        (my $dir = $path) =~ s{/[^/]+$}{};
+        mkdir $dir unless length($dir) == 0 || -d $dir;
+        open(my $fh, '>', "$path.tmp");
+        print $fh encode_json($state);
+        close($fh);
+        rename("$path.tmp", $path);
+        1;
+    } or warn "Could not write AI call state $path: $@";
+}
+
+# 15 min after the first failure, doubling up to 6 h.
+sub ai_retry_delay {
+    my ($failures) = @_;
+    my $delay = 900 * 2 ** (($failures // 1) - 1);
+    return $delay > 21600 ? 21600 : $delay;
+}
+
+# A changed AI URL or size limit is a new setup and is tried at once.
+sub ai_config_key {
+    my ($url, $maxBytes) = @_;
+    return join('|', $url // '', $maxBytes // '');
+}
+
+sub ai_paused {
+    my ($state, $configKey, $now) = @_;
+    return 0 unless ($state->{status} // '') eq 'failed';
+    return 0 unless ($state->{config} // '') eq $configKey;
+    return $now < ($state->{next_attempt} // 0);
+}
+
+sub ai_failure_reason {
+    my ($error, $questionBytes, $timeout) = @_;
+    $error //= '';
+    $error =~ s/\s+$//;
+    my ($first) = split(/\n/, $error, 2);
+    $first //= '';
+    my $size = defined $questionBytes ? " ($questionBytes bytes)" : '';
+    return "The question$size is longer than the AI model's context; the chatflow cannot read it."
+        if $error =~ /context length|exceeds the context|too many tokens|input length/i;
+    return "No answer from the AI server within $timeout seconds."
+        if $error =~ /read timeout|timed? ?out/i;
+    return "Cannot reach the AI server: $first"
+        if $error =~ /can't connect|connection refused|no route|name or service not known/i;
+    return "The AI answer was not valid JSON."
+        if $error =~ /Invalid (Flowise response|AI assessment) JSON|did not contain a text field/;
+    return substr($first, 0, 300);
+}
+
+sub ai_failed_state {
+    my ($previous, $reason, $detail, $configKey, $questionBytes, $now) = @_;
+    my $continuing = ($previous->{status} // '') eq 'failed';
+    my $failures = ($continuing ? ($previous->{failures} // 0) : 0) + 1;
+    return {
+        status       => 'failed',
+        reason       => $reason,
+        detail       => substr($detail // '', 0, 500),
+        failures     => $failures,
+        first_failed => $continuing ? ($previous->{first_failed} // $now) : $now,
+        last_attempt => $now,
+        next_attempt => $now + ai_retry_delay($failures),
+        question_bytes => $questionBytes,
+        config       => $configKey,
+    };
+}
+# --- end AI call state
+
+my $szAiConfigKey = ai_config_key($szAiUrl, $nPromptMaxBytes);
+my $aiState = ai_state_read($szAiStateFile);
+
+sub ai_report_failure {
+    my ($error) = @_;
+    my $now = int(time());
+    my $reason = ai_failure_reason($error, $nQuestionBytes, $nAiTimeout);
+    my $state = ai_failed_state($aiState, $reason, $error, $szAiConfigKey, $nQuestionBytes, $now);
+    ai_state_write($szAiStateFile, $state);
+    print STDERR "AI assessment failed ($state->{failures} in a row): $reason\n";
+    print STDERR "Detail: $error\n" if length($error // '');
+    print STDERR "Reported on the status page; next attempt after ".gmtime($state->{next_attempt})." UTC.\n";
+    # Reported and scheduled for a later retry: the run itself is handled.
+    exit 0;
+}
+
+if (!$ENV{TARASEC_AI_FORCE} && ai_paused($aiState, $szAiConfigKey, time())) {
+    print "AI assessment paused after $aiState->{failures} failed call(s): $aiState->{reason}\n".
+        "Next attempt after ".gmtime($aiState->{next_attempt})." UTC (TARASEC_AI_FORCE=1 to try now).\n";
+    exit 0;
+}
+ai_report_failure("TARASEC_FLOWISE_URL is not configured in /etc/tarasec.conf") unless length $szAiUrl;
+ai_report_failure("TARASEC_FLOWISE_API_KEY is not configured in /etc/tarasec.conf") unless length $szAiKey;
 
 sub sendRequest {
     my ($logs) = @_;
@@ -65,7 +172,7 @@ sub sendRequest {
     open(my $out, '>', '/tmp/flowise-request.json');
     print $out $json;
     close($out);
-    my $ua = LWP::UserAgent->new(timeout => 60, agent => 'TaraSec-AI/1.3');
+    my $ua = LWP::UserAgent->new(timeout => $nAiTimeout, agent => 'TaraSec-AI/1.3');
     my $response = $ua->post(
         $szAiUrl,
         'Content-Type' => 'application/json',
@@ -73,8 +180,15 @@ sub sendRequest {
         'X-Request-ID' => $request_id,
         Content => $json
     );
-    die "Flowise request $request_id from $source_ip failed: ".$response->status_line."\n"
-        unless $response->is_success;
+    unless ($response->is_success) {
+        # Flowise puts its real error (e.g. context length) in the body.
+        my $body = $response->decoded_content // '';
+        my $err = eval { decode_json($body) };
+        my $message = ref($err) eq 'HASH' ? ($err->{message} // '') : substr($body, 0, 300);
+        $message =~ s/\s+/ /g;
+        die "Flowise request $request_id from $source_ip failed: ".$response->status_line.
+            (length $message ? " - $message" : '')."\n";
+    }
     my $reply = eval { decode_json($response->decoded_content) };
     warn "Flowise request completed request_id=$request_id source_ip=$source_ip".
         (ref($reply) eq 'HASH' && $reply->{chatMessageId} ? " chat_message_id=$reply->{chatMessageId}" : '')."\n";
@@ -222,6 +336,7 @@ sub requestAssessment {
         "botnet_clusters items: candidate_key, confidence, summary, members, evidence. Prefix member identities with unit:owner_id:unit_id or node:node_ip so identity classes are explicit.\n".
         "An IP address may NEVER appear in unit_id. A registered node may NEVER be represented in unit_assessments.\n";
 
+    $nQuestionBytes = bytes::length($logs);
     die sprintf("AI question is %d bytes, over the %d byte limit (TARASEC_AI_PROMPT_MAX_BYTES); not sent\n",
                 bytes::length($logs), $nPromptMaxBytes) if bytes::length($logs) > $nPromptMaxBytes;
     my $started = time();
@@ -229,9 +344,13 @@ sub requestAssessment {
     return ($response, time()-$started);
 }
 
-my ($response,$elapsed)=requestAssessment();
-my $rawResponse=$response->decoded_content;
-my $decoded=decodeAiResponse($rawResponse);
+my ($response,$elapsed,$rawResponse,$decoded);
+eval {
+    ($response,$elapsed)=requestAssessment();
+    $rawResponse=$response->decoded_content;
+    $decoded=decodeAiResponse($rawResponse);
+    1;
+} or ai_report_failure($@ || 'unknown error');
 print "\nDecoded response:\n$rawResponse\n\n";
 print "Summary: ".($decoded->{summary}//'(none)')."\n";
 print "Reasoning: ".($decoded->{reasoning}//'(none)')."\n";
@@ -241,3 +360,6 @@ my $sth=$dbh->prepare('insert into aiResponse (seconds,response) values (?,?)') 
 $sth->execute(int($elapsed+0.5),$rawResponse) or die $sth->errstr."\n";
 $sth->finish();
 $dbh->disconnect();
+
+ai_state_write($szAiStateFile, { status => 'ok', last_success => int(time()), config => $szAiConfigKey,
+    question_bytes => $nQuestionBytes });
