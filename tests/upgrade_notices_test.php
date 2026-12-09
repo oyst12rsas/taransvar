@@ -51,4 +51,14 @@ ensure(autoView(array_replace($healthy,['last_run_age_seconds'=>37*3600]),$now)[
 ensure(autoView(array_replace($healthy,['scheduler_status'=>'waiting']),$now)['color']==='yellow','Withheld rollout must be visible');
 ensure(autoView(array_replace($healthy,['service_active'=>'activating']),$now)['color']==='green','Running must be identified');
 $combined = taraSecUpgradeView(['software'=>['version'=>999,'automatic_upgrade'=>['enrolled'=>false,'checked_at'=>$now]]]);
+// Red means not being upgraded; policy-skipped tasks and enrolled units' release notices are not failures.
+$healthyAuto=['enrolled'=>true,'checked_at'=>time(),'timer_enabled'=>'enabled','timer_active'=>'active','service_result'=>'success','last_run_age_seconds'=>3600];
+$v=taraSecUpgradeView(['software'=>['version'=>10,'automatic_upgrade'=>$healthyAuto,'managed_upgrade'=>['status'=>'verified','withheld_tasks'=>[['component'=>'tarakernel','state'=>'requires_local_testing']]]]]);
+ensure($v['color']==='green'&&!str_contains($v['message'],'tarakernel'),'Policy-skipped tasks are not a red dot');
+$v=taraSecUpgradeView(['software'=>['version'=>0,'automatic_upgrade'=>$healthyAuto,'managed_upgrade'=>['status'=>'verified']]]);
+ensure($v['color']==='green','An enrolled, verified unit is not red for an old release number');
+$v=taraSecUpgradeView(['software'=>['version'=>10,'automatic_upgrade'=>$healthyAuto,'managed_upgrade'=>['status'=>'failed','failed'=>[['component'=>'google','reason'=>'x','detail'=>'login page 502']]]]]);
+ensure($v['color']==='red'&&str_starts_with($v['message'],'Upgrade failed: google (login page 502)'),'A failed upgrade is red and leads with what failed');
+$v=taraSecUpgradeView(['software'=>['version'=>0,'automatic_upgrade'=>['enrolled'=>false,'checked_at'=>time()]]]);
+ensure($v['color']==='red'&&str_starts_with($v['message'],'Not receiving automatic upgrades')&&substr_count($v['message'],'enroll')===1,'An unenrolled old unit says so once');
 ensure($combined['color']==='red' && str_contains($combined['message'],'not enrolled'),'Current release must not hide disabled automatic maintenance');
