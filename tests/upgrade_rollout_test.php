@@ -146,6 +146,18 @@ $a=upgradeRolloutEvaluate($p8,$s10,$at($broken,$n8+64),$fleet,'',0,$n8+64);verif
 $s11=['generation'=>7,'candidate_revision'=>$c,'candidate_version'=>10,'failed'=>true];
 $a=upgradeRolloutEvaluate($p8,$s11,$at($ok,$n8),'100.68.4.1',$c,10,$n8);verify($a['allowed']&&empty($s11['failed']),'Old latched state unblocks test units');
 $p8['generation']=8;upgradeRolloutEvaluate($p8,$s9,[],$fleet,'',0,$n8+7000);verify(count($s9['failure_log'])===1,'Reset keeps the failure history');
+// Each unit's report names the test units that block it (central admin view).
+$bp=['paused'=>false,'canaries'=>['100.68.5.1','100.68.5.2','100.68.5.3'],'min_healthy_units'=>2];
+$bs=['candidate_revision'=>str_repeat('c',40),'units'=>['100.68.5.1'=>[],'100.68.5.2'=>['Not running the candidate (running aaaaaaaaa)'],'100.68.5.3'=>['Health check is failing']],'failing'=>[]];
+$bu=['100.68.5.1'=>['name'=>'Alpha','failed'=>[]],'100.68.5.2'=>['name'=>'Bravo','failed'=>[]],'100.68.5.3'=>['name'=>'Charlie','failed'=>['google: Post-deployment health failed (tarasec-agent-approvals.timer inactive)']]];
+$b=upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9']);
+verify($b!==null&&str_contains($b['message'],'Blocked by: Bravo (Not running the candidate')&&str_contains($b['message'],'Charlie (Health check is failing; google: Post-deployment health failed (tarasec-agent-approvals.timer inactive))')&&str_contains($b['message'],'ready: Alpha'),'Fleet unit names each blocking test unit and why');
+$b=upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.3']);
+verify($b['severity']==='red'&&str_starts_with($b['message'],'This test unit holds fleet upgrades')&&str_contains($b['message'],'Also blocking: Bravo')&&!str_contains($b['message'],'Also blocking: Charlie'),'A blocking test unit is told it holds the fleet, and who else does');
+verify(str_contains(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.1'])['message'],'This test unit is ready'),'A ready test unit is told it waits for the others');
+verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9'],false)===null,'A unit outside managed upgrades gets no rollout blocker');
+verify(upgradeRolloutBlockers($bp,array_replace($bs,['stable_revision'=>str_repeat('c',40)]),$bu,['100.68.9.9'])===null,'Nothing blocks once the candidate is promoted');
+verify(str_contains(upgradeRolloutBlockers(array_replace($bp,['paused'=>true]),$bs,$bu,['100.68.9.9'])['message'],'paused'),'A paused rollout is named as the blocker');
 echo "Staged rollout and task visibility checks passed\n";
 
 // A candidate that is never promoted does not pin test units forever: after one soak period
