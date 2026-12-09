@@ -24,6 +24,29 @@ def evidence(gateway=False):
     }
 
 
+class SocketActivatedSshTests(unittest.TestCase):
+    """Ubuntu's ssh.socket: systemd owns the port and /run/sshd appears only once sshd starts."""
+    def concerns(self, listener_owner, syntax):
+        item = evidence()
+        item.update({
+            "sshd_effective_selected_fields": {"stdout": "authenticationmethods publickey,password\n"},
+            "ssh_listeners": {"stdout": 'LISTEN 0 4096 0.0.0.0:48222 0.0.0.0:* users:((' + listener_owner + '))\n'},
+            "sshd_syntax": syntax, "filter_rules": {"stdout": ""},
+        })
+        return worker.health(item)
+
+    def test_fresh_boot_with_socket_activation_is_healthy(self):
+        found = self.concerns('"systemd",pid=1,fd=246', {"exit_code": 255, "stderr": "Missing privilege separation directory: /run/sshd\n"})
+        self.assertNotIn("SSH configuration invalid", found)
+        self.assertNotIn("SSH listener missing", found)
+
+    def test_real_problems_are_still_reported(self):
+        found = self.concerns('"python3",pid=812,fd=3', {"exit_code": 255, "stderr": "/etc/ssh/sshd_config line 9: Bad configuration option: Prot\n"})
+        self.assertIn("SSH configuration invalid", found)
+        self.assertIn("SSH listener missing", found)
+        self.assertIn("SSH listener missing", self.concerns('"systemd",pid=4021,fd=3', {"exit_code": 0}))
+
+
 class ServerManagerTests(unittest.TestCase):
     def test_minute_status_is_bounded_and_keeps_pending_approval(self):
         item = evidence()
