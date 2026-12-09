@@ -85,6 +85,13 @@ function operationsStatusIssues($agent)
             $issues[] = 'Reboot maintenance: '.str_replace('_', ' ', (string)($reboot['status'] ?? 'unknown')).'.';
             foreach (($reboot['blockers'] ?? array()) as $blocker)
                 if (is_string($blocker)) $issues[] = 'Reboot: '.operationsActivityBlockerLabel($blocker).'.';
+            $boot = is_array($reboot['boot_evidence'] ?? null) ? $reboot['boot_evidence'] : null;
+            if ($boot && isset($boot['cause'])) {
+                $s = fn($k) => substr(strip_tags((string)($boot[$k] ?? '')), 0, 160);
+                $issues[] = 'Reboot came back on kernel '.$s('booted_kernel').', not '.$s('target_kernel').': '.$s('cause')
+                    .' (boot image '.$s('boot_image').', grub.cfg first '.$s('grub_cfg_first_kernel').', GRUB_DEFAULT '.($s('grub_default') !== '' ? $s('grub_default') : 'unset')
+                    .', '.$s('firmware').', '.$s('virtualization').').';
+            }
         }
     }
     $security = operationsSecurityFindings($agent);
