@@ -23,7 +23,7 @@ upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+8000);
 for($t=$now+8000;$t<=$now+12000;$t+=60){$r['100.68.176.110']['received_at']=$t;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$t);}verify(!$a['allowed'],'Stale health cannot promote');
 $p['paused']=true;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+7700);verify(!$a['allowed'],'Pause blocks test dispatch too');
 $view=taraSecUpgradeView(['software'=>['version'=>999,'managed_upgrade'=>['status'=>'verified','withheld_tasks'=>[['component'=>'tarakernel','state'=>'requires_local_testing']]]]]);
-verify($view['color']==='red'&&str_contains($view['message'],'requires_local_testing'),'Skipped tasks have a red dot');
+verify($view['color']!=='red'&&!str_contains($view['message'],'requires_local_testing'),'Tasks the release policy skips are not a unit failure');
 
 // Authenticated central-local transport must match the selected server identity.
 $addresses=['10.10.10.20','100.68.126.0'];$tests=['100.68.126.0'];

@@ -40,61 +40,82 @@ function taraSecUpgradeAssessment(array $status, ?array $catalog = null): array
 }
 function taraSecUpgradeView(array $status): array
 {
-    // Reevaluate at display time: new DB notices affect even offline/legacy units.
+    // Red means the unit is not being upgraded: an upgrade failed, a ready task was skipped by
+    // error, maintenance is failing or blocked, or the unit is outside automatic upgrades while
+    // below a required release. Tasks the release policy skips are not errors.
     $assessment = taraSecUpgradeAssessment($status);
-    $color = $assessment['catalog_status'] !== 'ok' ? 'yellow' : 'green';
-    $messages = [];
-    foreach ($assessment['pending'] as $item) {
-        if (in_array($item['severity'], ['security','important'], true)) $color = 'red';
-        elseif ($color !== 'red') $color = 'yellow';
-        $messages[] = strtoupper($item['severity']).': '.$item['note'].' '.($item['network_impact'] ?? '').
-            ' Required release: '.$item['minimum_version'].'.';
-    }
-    $google = $status['software']['components']['google']['details'] ?? null;
-    if (is_array($google) && ($google['approval_worker'] ?? '') === 'needs_configuration') {
-        if ($color === 'green') $color = 'yellow';
-        $messages[] = 'Optional approval worker needs local policy configuration; existing Google web login is independent.';
-    }
-    $managed=$status['software']['managed_upgrade']??[];
-    if (is_array($managed)&&($managed['status']??'')==='failed') {
-        $color='red';$messages[]='Daily upgrade failed verification; the fleet is held for this candidate until it recovers. See Upgrade rollout on the central server.';
-    } elseif (is_array($managed)&&($managed['status']??'')==='pending') {
-        if ($color==='green')$color='yellow';
-        foreach($managed['pending']??[] as $entry) if(is_array($entry))
-            $messages[]='Daily setup prerequisite: '.substr((string)($entry['component']??''),0,32).': '.substr((string)($entry['reason']??''),0,180);
-    }
-    if (is_array($managed)&&!empty($managed['withheld_tasks'])) {
-        $color='red';
-        foreach($managed['withheld_tasks'] as $task) if(is_array($task))
-            $messages[]='Task skipped: '.substr((string)($task['component']??''),0,40).' — '.substr((string)($task['state']??''),0,40).'.';
-    }
-    if (is_array($managed)&&($managed['scheduler']['status']??'')==='blocked') {
-        $color='red';$messages[]='Daily upgrade scheduler blocked: '.substr((string)($managed['scheduler']['reason']??''),0,160).'.';
-    }
+    $software = is_array($status['software'] ?? null) ? $status['software'] : [];
+    $managed = is_array($software['managed_upgrade'] ?? null) ? $software['managed_upgrade'] : [];
+    $enrolled = $managed !== [] || (($software['automatic_upgrade']['enrolled'] ?? null) === true);
     $version = $assessment['installed_version'];
-    if ($version === null && $color === 'green') $color = 'yellow';
-    $text = 'Installed TaraSec release: '.($version === null ? 'not reported' : $version).'.';
-    $partial = [];
-    foreach (($status['software']['components'] ?? []) as $name=>$component) {
+    $problems = []; $notes = []; $color = 'green';
+    $raise = static function (string $to) use (&$color) {
+        if ($to === 'red' || ($to === 'yellow' && $color === 'green')) $color = $to;
+    };
+    if (($managed['status'] ?? '') === 'failed') {
+        $raise('red');
+        $parts = [];
+        foreach (array_slice($managed['failed'] ?? [], 0, 5) as $f) if (is_array($f))
+            $parts[] = substr((string)($f['component'] ?? ''), 0, 32).(isset($f['detail']) ? ' ('.substr((string)$f['detail'], 0, 120).')' : '');
+        $problems[] = 'Upgrade failed'.($parts ? ': '.implode(', ', $parts) : '').'. The fleet is held for this candidate until it recovers.';
+    }
+    // A task skipped by the release policy (requires_local_testing, requires_manual_installation)
+    // is skipped for a reason and is not an error. A task the release made ready but that could
+    // not be installed is skipped by error: the controller lists it under pending, with why.
+    foreach ($managed['pending'] ?? [] as $entry) if (is_array($entry)) {
+        $raise('red');
+        $problems[] = 'Not installed: '.substr((string)($entry['component'] ?? ''), 0, 32).' ('.substr((string)($entry['reason'] ?? ''), 0, 180).').';
+    }
+    if (($managed['scheduler']['status'] ?? '') === 'blocked') {
+        $raise('red');
+        $problems[] = 'Upgrade scheduler blocked: '.substr((string)($managed['scheduler']['reason'] ?? ''), 0, 160).'.';
+    }
+    // Release notices tell units without coordination to install it. An enrolled unit is
+    // upgraded by the rollout, whose own failures are reported above.
+    if (!$enrolled) {
+        $urgent = array_filter($assessment['pending'], static fn($i) => in_array($i['severity'], ['security', 'important'], true));
+        if ($assessment['pending']) {
+            $raise($urgent ? 'red' : 'yellow');
+            $required = max(array_map(static fn($i) => (int)$i['minimum_version'], $assessment['pending']));
+            $problems[] = 'Not receiving automatic upgrades: running release '.($version === null ? 'not reported (old reporter)' : $version).
+                ', release '.$required.' required. Run sudo tarasec upgrade on this unit to enroll it.';
+        } elseif ($version === null) {
+            $raise('yellow');
+            $notes[] = 'Installed release not reported.';
+        }
+    }
+    foreach (($software['components'] ?? []) as $name => $component) {
         if (!is_array($component) || ($component['status'] ?? '') !== 'partial') continue;
         if ($name === 'operations') {
-            $partial[] = 'operations agent activation';
             $check = $component['details']['connection_check'] ?? '';
-            if ($check === 'provider_quota_exhausted') $text .= ' Model provider credits/quota exhausted; restore billing for the credential used by Flowise.';
-            elseif ($check === 'provider_credential_rejected') $text .= ' Model provider API credential rejected; repair the credential used by the configured flow.';
-            elseif ($check === 'rate_limited') $text .= ' Model request rate limited; retry after the provider cooldown.';
-            $text .= ' Resume the installed operations agent on this server with sudo ./tarasec upgrade --configure-operations.';
-        } elseif (in_array($name, ['google','runtime','database','gatekeeper','taralink'], true)) $partial[] = $name;
+            $why = ['provider_quota_exhausted' => 'model provider credits/quota exhausted',
+                    'provider_credential_rejected' => 'model provider credential rejected',
+                    'rate_limited' => 'model requests rate limited'][$check] ?? 'needs activation';
+            $raise('yellow');
+            $notes[] = 'Release incomplete because of operations agent activation: '.$why.'; resume it with sudo tarasec upgrade --configure-operations.';
+        } elseif (in_array($name, ['google', 'runtime', 'database', 'gatekeeper', 'taralink'], true)) {
+            $raise('yellow');
+            $notes[] = ucfirst($name).' is only partly installed.';
+        }
     }
-    if ($partial) $text .= ' Combined release is incomplete because of '.implode(', ', $partial).'; this does not mean completed components are missing.';
-
-    if ($assessment['catalog_status'] !== 'ok') $text .= ' Upgrade notice catalog unavailable.';
-    if ($messages) $text .= ' '.implode(' ', $messages);
-    $automatic = taraSecAutomaticUpgradeView($status);
-    if ($automatic['color'] === 'red') $color = 'red';
-    elseif ($automatic['color'] === 'yellow' && $color === 'green') $color = 'yellow';
-    $text .= ' '.$automatic['message'];
-    return ['color'=>$color, 'message'=>$text, 'assessment'=>$assessment];
+    $google = $software['components']['google']['details'] ?? null;
+    if (is_array($google) && ($google['approval_worker'] ?? '') === 'needs_configuration') {
+        $raise('yellow');
+        $notes[] = 'Optional approval worker needs local policy configuration; existing Google web login is independent.';
+    }
+    if ($assessment['catalog_status'] !== 'ok') { $raise('yellow'); $notes[] = 'Upgrade notice catalog unavailable.'; }
+    $automatic = $enrolled || ($software['automatic_upgrade'] ?? null) !== null ? taraSecAutomaticUpgradeView($status) : null;
+    if ($automatic && $automatic['color'] !== 'green') {
+        // "Not enrolled" is already said, with what to do, by the release line above.
+        if (!($problems && ($software['automatic_upgrade']['enrolled'] ?? null) === false)) {
+            $raise($automatic['color']);
+            if ($automatic['color'] === 'red') $problems[] = $automatic['message']; else $notes[] = $automatic['message'];
+        }
+    }
+    $text = implode(' ', array_merge($problems, $notes));
+    if ($text === '') $text = 'Release '.($version ?? 'unknown').'; automatic upgrades working.';
+    elseif ($version !== null && !$problems) $text = 'Release '.$version.'. '.$text;
+    return ['color' => $color, 'message' => $text, 'assessment' => $assessment];
 }
 
 // Enrollment/scheduler health is independent of the installed release notice.
