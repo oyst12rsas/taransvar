@@ -48,7 +48,10 @@ class AgentMinuteStatusTests(unittest.TestCase):
             with open(config, "w", encoding="utf-8") as target:
                 target.write("AI_STATUS_REPORT_ENABLED=yes\n")
             self.assertEqual(read(now + 60)["age_seconds"], 60)
-            self.assertEqual(read(now + 181)["status"], "stale")
+            stale = read(now + 181)
+            self.assertEqual(stale["status"], "stale")
+            # A stale snapshot carries the approval worker's state so the cause is visible centrally.
+            self.assertIsInstance(stale["worker"], dict)
 
 
 if __name__ == "__main__":

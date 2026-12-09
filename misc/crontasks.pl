@@ -219,10 +219,36 @@ sub agentStatusForReport {
 		unless ref($value) eq "HASH" && defined($value->{checked_at}) &&
 		$value->{checked_at} =~ /^\d+$/;
 	my $age = $now - $value->{checked_at};
-	return { status => "stale", age_seconds => $age }
+	return { status => "stale", age_seconds => $age, worker => approvalWorkerState($now) }
 		if $age > 180 || $age < -60;
 	$value->{age_seconds} = $age < 0 ? 0 : $age;
 	return $value;
+}
+
+# Why the snapshot stopped refreshing: the approval worker's timer and last run.
+# Read-only systemd properties; no journal text, which can contain secrets.
+sub approvalWorkerState {
+	my ($now) = @_;
+	my %state;
+	for my $unit (["timer", "tarasec-agent-approvals.timer", "ActiveState,UnitFileState"],
+	              ["service", "tarasec-agent-approvals.service", "ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp"]) {
+		my ($key, $name, $props) = @$unit;
+		open(my $fh, "-|", "systemctl", "show", $name, "--no-pager", "--property=$props") or next;
+		while (my $line = <$fh>) {
+			chomp $line;
+			my ($prop, $val) = split(/=/, $line, 2);
+			next unless defined $val && length $val;
+			$val = substr($val, 0, 40);
+			if ($prop eq "ExecMainExitTimestamp") {
+				my $epoch = `date -d "$val" +%s 2>/dev/null`;
+				$state{service_last_run_age} = $now - $epoch if defined $epoch && $epoch =~ /^\d+$/;
+			} else {
+				$state{$key . "_" . lc($prop)} = $val;
+			}
+		}
+		close($fh);
+	}
+	return \%state;
 }
 
 sub statusDeploymentMode {
