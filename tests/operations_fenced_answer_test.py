@@ -11,7 +11,9 @@ import operations_agent as agent
 class FencedAnswerTest(unittest.TestCase):
     def ask(self, text):
         opener = Mock()
-        opener.open.return_value = io.BytesIO(json.dumps({'text': text}).encode())
+        response = io.BytesIO(json.dumps({'text': text}).encode())
+        response.headers = {}  # model() records provider trace headers like a real HTTP response
+        opener.open.return_value = response
         key = Mock(); key.read_text.return_value = 'test'
         with patch.object(agent, 'trusted', return_value=key), \
                 patch.object(agent.urllib.request, 'build_opener', return_value=opener):
