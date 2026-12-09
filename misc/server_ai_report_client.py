@@ -6,6 +6,11 @@ operations worker, which applies the owner's command rules (run, ask in
 Gatekeeper -> Commands, or never). Finished results are returned to the
 dispatcher on the next run, and its next answer is printed. This client never
 runs a command itself.
+
+The dispatcher runs model calls one at a time, grouped by topic, so a report
+can wait in its queue. If --wait runs out first, the report ID is saved and
+polled again on the next run, and the client exits with status 75
+(temporary failure). Status 1 means a topic failed or the request was refused.
 """
 
 import argparse
@@ -23,6 +28,13 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 EVIDENCE_DIR = Path("/var/lib/tarasec-operations/report-evidence")
 KEEP_SECONDS = 7 * 86400
+PENDING_SECONDS = 86400
+MAX_ARGS, MAX_ARG_CHARS = 8, 256
+EXIT_PENDING = 75
+
+
+class StillQueued(Exception):
+    """The wait ran out while the dispatcher still had topics queued or running."""
 ID = re.compile(r"[a-f0-9]{32}")
 
 
@@ -127,6 +139,13 @@ def queue_diagnostic(report_id, topic, diagnostic, base=EVIDENCE_DIR, emit=print
     """Hand a requested diagnostic to the operations worker. Never runs it."""
     if not isinstance(diagnostic, dict) or not isinstance(diagnostic.get("argv"), list):
         return None
+    argv = diagnostic["argv"]
+    if len(argv) > MAX_ARGS or any(not isinstance(a, str) or len(a) > MAX_ARG_CHARS for a in argv):
+        # A shortened command would differ from the request, and the dispatcher
+        # would refuse its evidence. Refuse the request whole instead.
+        emit({"report_id": report_id, "topic": topic, "diagnostic_ignored": diagnostic.get("id"),
+              "reason": f"command exceeds {MAX_ARGS} arguments of {MAX_ARG_CHARS} characters"})
+        return None
     ident = diagnostic_id(report_id, topic, diagnostic)
     for folder in ("requests", "results", "sent"):
         if (base / folder / (ident + ".json")).exists():
@@ -135,7 +154,7 @@ def queue_diagnostic(report_id, topic, diagnostic, base=EVIDENCE_DIR, emit=print
     secure_base(base)
     _write(base / "requests" / (ident + ".json"), {
         "report_id": report_id, "topic": topic, "diagnostic_id": ident,
-        "argv": [str(a)[:256] for a in diagnostic["argv"][:8]], "reason": reason[:500],
+        "argv": list(argv), "reason": reason[:500],
         "dispatcher_id": diagnostic.get("id") == ident, "received_at": time.time()})
     emit({"report_id": report_id, "topic": topic, "diagnostic_queued": ident,
           "note": "the operations worker applies the owner's command rules"})
@@ -186,12 +205,58 @@ def submit_results(call, base=EVIDENCE_DIR, emit=print, now=None):
     return accepted
 
 
+def remember_pending(base, report_id, topics):
+    secure_base(base)
+    _write(base / "pending" / (report_id + ".json"),
+           {"report_id": report_id, "topics": sorted(topics), "saved_at": time.time()})
+
+
+def forget_pending(base, report_id):
+    try:
+        (base / "pending" / (report_id + ".json")).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def pending_reports(base, emit=print, now=None):
+    """Reports a previous run left waiting in the dispatcher queue."""
+    now = time.time() if now is None else now
+    found = {}
+    folder = base / "pending"
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            entry = json.loads(path.read_text())
+            report_id, topics = entry["report_id"], set(entry["topics"])
+            if not ID.fullmatch(report_id) or path.stem != report_id or not topics:
+                raise ValueError
+        except (OSError, ValueError, TypeError, KeyError):
+            path.unlink()
+            continue
+        if now - entry.get("saved_at", now) > PENDING_SECONDS:
+            path.unlink()
+            emit({"report_dropped": report_id, "reason": "no result within one day"})
+            continue
+        found[report_id] = topics
+    return found
+
+
 def poll(call, report_id, topics, emit=print, base=EVIDENCE_DIR, expected=None):
-    """Print each topic's result when done; queue any diagnostic it asks for."""
+    """Print each topic's result when done; queue any diagnostic it asks for.
+
+    Raises StillQueued, after saving the report for the next run, if the wait
+    runs out first. Waiting in the dispatcher queue is normal.
+    """
     completed = set()
     failed = False
+    delay = 1
     while completed != topics:
-        results = call("/reports/" + report_id)["results"]
+        try:
+            results = call("/reports/" + report_id)["results"]
+        except TimeoutError:
+            remember_pending(base, report_id, topics - completed)
+            emit({"report_pending": report_id, "topics": sorted(topics - completed),
+                  "note": "still queued at the dispatcher; the next run collects the result"})
+            raise StillQueued(report_id)
         if expected is not None and set(results) != expected:
             raise ValueError("Dispatcher returned unexpected topics")
         for topic in topics - completed:
@@ -204,22 +269,47 @@ def poll(call, report_id, topics, emit=print, base=EVIDENCE_DIR, expected=None):
             if result["status"] == "done" and result.get("diagnostic"):
                 queue_diagnostic(report_id, topic, result["diagnostic"], base, emit)
         if completed != topics:
-            time.sleep(max(0, min(1, call.remaining())))
+            # Back off gently: the queue serves one model call at a time.
+            time.sleep(max(0, min(delay, call.remaining())))
+            delay = min(10, delay * 2)
+    forget_pending(base, report_id)
     return failed
 
 
 def submit_and_poll(base_url, node, token, report, wait, emit=print, opener=None, base=EVIDENCE_DIR):
     call = make_caller(base_url, node, token, wait, opener)
     failed = False
-    # Results of earlier requests first, then the dispatcher's next answer.
+    # Reports left queued by an earlier run, then results of earlier
+    # diagnostics, then the dispatcher's answer to this report.
+    earlier = pending_reports(base, emit)
     for report_id, topics in submit_results(call, base, emit).items():
-        failed = poll(call, report_id, topics, emit, base) or failed
-    report_id = call("/reports", report)["report_id"]
+        earlier.setdefault(report_id, set()).update(topics)
+    try:
+        for report_id, topics in earlier.items():
+            try:
+                failed = poll(call, report_id, topics, emit, base) or failed
+            except HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                forget_pending(base, report_id)
+                emit({"report_dropped": report_id, "reason": "the dispatcher no longer holds it"})
+        report_id = call("/reports", report)["report_id"]
+    except StillQueued:
+        emit({"report_not_submitted": True, "reason": "earlier reports used the wait; measure again next run"})
+        return EXIT_PENDING
+    except HTTPError as exc:
+        if exc.code != 503:
+            raise
+        emit({"report_not_submitted": True, "reason": "the dispatcher queue is full; try again later"})
+        return EXIT_PENDING
     if not isinstance(report_id, str) or not re.fullmatch(r"[a-f0-9]{32}", report_id):
         raise ValueError("Invalid report ID")
     emit({"report_id": report_id})
     topics = set(report["topics"])
-    failed = poll(call, report_id, topics, emit, base, expected=topics) or failed
+    try:
+        failed = poll(call, report_id, topics, emit, base, expected=topics) or failed
+    except StillQueued:
+        return EXIT_PENDING
     return 1 if failed else 0
 
 
@@ -231,7 +321,8 @@ def main():
     source.add_argument("--report", type=Path, help="Tagged JSON report to submit")
     source.add_argument("--local", action="store_true", help="Measure Linux disk and memory")
     parser.add_argument("--mount", default="/", help="Path to measure with --local")
-    parser.add_argument("--wait", type=int, default=300, help="Time limit in seconds")
+    parser.add_argument("--wait", type=int, default=300,
+                        help="Seconds to wait for results; unfinished reports are collected next run")
     args = parser.parse_args()
     try:
         report = local_report(args.mount) if args.local else json.loads(args.report.read_text())

@@ -198,5 +198,91 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(any('diagnostic_waiting' in line for line in self.out))
 
 
+class QueuedOpener(Opener):
+    """A dispatcher whose model queue has not reached this report yet."""
+    def __init__(self, polls_until_done=None):
+        super().__init__()
+        self.polls_until_done, self.polls = polls_until_done, 0
+
+    def open(self, request, timeout):
+        path = request.full_url.split('example.test', 1)[1]
+        if path.startswith('/reports/') and not path.endswith('/evidence'):
+            self.sent.append((path, None))
+            self.polls += 1
+            if self.polls_until_done is None or self.polls < self.polls_until_done:
+                return io.BytesIO(json.dumps({'results': {'disk': {'status': 'queued'}}}).encode())
+            return io.BytesIO(json.dumps({'results': {'disk': {'status': 'done', 'summary': 'Fine.'}}}).encode())
+        return super().open(request, timeout)
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp())
+        self.out = []
+        self.sleep, client.time.sleep = client.time.sleep, lambda seconds: None
+
+    def tearDown(self):
+        client.time.sleep = self.sleep
+
+    def run_client(self, opener, wait=30):
+        return client.submit_and_poll('https://example.test', 'node', 'token', {'topics': {'disk': {}}}, wait,
+                                      emit=self.out.append, opener=opener, base=self.base)
+
+    def test_a_report_still_queued_is_kept_and_collected_next_run(self):
+        caller = client.make_caller
+        # The wait runs out after a few polls while the topic is still queued.
+        def short(base_url, node, token, wait, opener=None):
+            call = caller(base_url, node, token, wait, opener)
+            budget = {'calls': 4}
+            def limited(path, body=None):
+                budget['calls'] -= 1
+                if budget['calls'] < 0:
+                    raise TimeoutError('Timed out waiting for report results')
+                return call(path, body)
+            limited.remaining = call.remaining
+            return limited
+        client.make_caller = short
+        try:
+            self.assertEqual(self.run_client(QueuedOpener()), client.EXIT_PENDING)
+        finally:
+            client.make_caller = caller
+        self.assertTrue((self.base / 'pending' / (REPORT + '.json')).exists())
+        self.assertIn({'report_pending': REPORT, 'topics': ['disk'],
+                       'note': 'still queued at the dispatcher; the next run collects the result'}, self.out)
+
+        opener = QueuedOpener(polls_until_done=1)
+        self.assertEqual(self.run_client(opener), 0)
+        self.assertEqual(opener.sent[0], ('/reports/' + REPORT, None))  # collected before the new submission
+        self.assertIn({'report_id': REPORT, 'topic': 'disk', 'result': {'status': 'done', 'summary': 'Fine.'}},
+                      self.out)
+        self.assertFalse((self.base / 'pending' / (REPORT + '.json')).exists())
+
+    def test_a_report_the_dispatcher_no_longer_holds_is_dropped(self):
+        client.remember_pending(self.base, 'b' * 32, {'disk'})
+        class Gone(Opener):
+            def open(self, request, timeout):
+                if request.full_url.endswith('b' * 32):
+                    raise HTTPError(request.full_url, 404, 'x', {}, None)
+                return super().open(request, timeout)
+        self.run_client(Gone())
+        self.assertFalse((self.base / 'pending' / ('b' * 32 + '.json')).exists())
+        self.assertTrue(any(line.get('report_dropped') == 'b' * 32 for line in self.out))
+
+    def test_a_full_dispatcher_queue_is_a_temporary_failure(self):
+        class Full(Opener):
+            def open(self, request, timeout):
+                if request.full_url.endswith('/reports'):
+                    raise HTTPError(request.full_url, 503, 'x', {}, None)
+                return super().open(request, timeout)
+        self.assertEqual(self.run_client(Full()), client.EXIT_PENDING)
+
+    def test_an_oversized_command_is_refused_not_shortened(self):
+        argv = ['du'] + ['-x'] * 8
+        self.assertIsNone(client.queue_diagnostic(REPORT, 'disk', {'argv': argv, 'id': 'c' * 32},
+                                                  self.base, self.out.append))
+        self.assertFalse((self.base / 'requests').exists())
+        self.assertTrue(any('diagnostic_ignored' in line for line in self.out))
+
+
 if __name__ == '__main__':
     unittest.main()
