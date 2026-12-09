@@ -30,6 +30,22 @@ function addUnitIssue(&$issues, $severity, $label, $message)
     $issues[] = array("severity" => $severity, "label" => $label, "message" => $message);
 }
 
+// Reported by crontasks.pl from request-AI.pl's state while AI calls fail.
+function aiCallIssueMessage($aiCall)
+{
+    if (!is_array($aiCall)) return null;
+    $why = trim((string)($aiCall['why'] ?? ''));
+    if ($why === '') $why = 'Unknown error.';
+    $n = max(1, (int)($aiCall['n'] ?? 1));
+    $since = (int)($aiCall['since'] ?? 0);
+    $next = (int)($aiCall['next'] ?? 0);
+    $message = 'AI calls fail';
+    if ($since > 0) $message .= ' since '.gmdate('Y-m-d H:i', $since).' UTC';
+    $message .= ' ('.$n.' attempt'.($n === 1 ? '' : 's').'): '.$why;
+    if ($next > 0) $message .= ' Paused; next attempt after '.gmdate('Y-m-d H:i', $next).' UTC.';
+    return $message;
+}
+
 function collectUnitIssues($status, $secondsSince)
 {
     $issues = array();
@@ -45,6 +61,9 @@ function collectUnitIssues($status, $secondsSince)
         if ($agentView['issue'] && !(operationsSecurityFindings($status['operationsAgent'] ?? null) && is_array($status['aiAgent']) && ($status['aiAgent']['status'] ?? '') === 'unavailable'))
             addUnitIssue($issues, $agentView['color'], 'Server manager', $agentView['reason']);
     }
+
+    $aiCall = aiCallIssueMessage($status['aiCall'] ?? null);
+    if ($aiCall !== null) addUnitIssue($issues, 'red', 'AI assessment', $aiCall);
 
     if (array_key_exists('operationsAgent', $status)) {
         foreach (operationsStatusIssues($status['operationsAgent']) as $message)

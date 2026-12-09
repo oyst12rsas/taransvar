@@ -35,12 +35,14 @@ if (open(my $pf, '<', $pending)) {
 }
 
 my $rc = system('/usr/bin/systemctl', 'start', 'tarasec-ai.service');
+# Record every attempt, failed or not, so a failing assessment is retried after
+# the cooldown and not on every minute's dispatch.
+open(my $lf, '>', $lastRun) or die "Cannot write $lastRun: $!\n";
+print $lf $now."\n";
+close($lf);
 if ($rc == 0) {
     unlink $pending;
-    open(my $lf, '>', $lastRun) or die "Cannot write $lastRun: $!\n";
-    print $lf $now."\n";
-    close($lf);
     print "Triggered TaraSec AI assessment for queued events:\n$queued";
 } else {
-    warn "Could not start tarasec-ai.service; pending trigger retained.\n";
+    warn "tarasec-ai.service failed; pending trigger retained for retry after the cooldown.\n";
 }
