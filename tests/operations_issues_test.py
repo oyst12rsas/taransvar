@@ -7,6 +7,23 @@ from operations_issues import observe, progress, report, shadowed_loopback_findi
 from operations_schedule import choose_trigger
 
 class IssueTests(unittest.TestCase):
+    def test_report_issue_list_fits_the_status_report(self):
+        from operations_issues import within_report_budget
+        def issue(key, status, events):
+            return dict(key=key, status=status, discovered_at=1,
+                        history=[dict(event_id=n, kind='progress', detail='x'*150) for n in range(1, events+1)])
+        items = [issue('open:%d' % n, 'open', 16) for n in range(19)] + [issue('done', 'solved', 16)]
+        result = within_report_budget(items, 24000)
+        self.assertLessEqual(len(json.dumps(result, separators=(',', ':'))), 24000)
+        self.assertEqual(next(x for x in result if x['key'] == 'done')['history'], [])
+        for x in result:
+            if x['status'] != 'solved':
+                self.assertGreaterEqual(len(x['history']), 1)
+                # The oldest unacknowledged events are kept; only newer ones wait.
+                self.assertEqual([e['event_id'] for e in x['history']], list(range(1, len(x['history'])+1)))
+        small = [issue('a', 'open', 2)]
+        self.assertEqual(len(within_report_budget(small, 24000)[0]['history']), 2)
+
     def test_loopback_address_inside_attached_network_is_reported(self):
         rows = [{'ifname': 'lo', 'addr_info': [
                     {'family': 'inet', 'local': '127.0.0.1', 'prefixlen': 8},
