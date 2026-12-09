@@ -73,12 +73,25 @@ sub serviceEnabled {
 	return system("systemctl", "is-enabled", "--quiet", $service) == 0;
 }
 
+# Names of failed TaraSec units from `systemctl list-units --failed --plain
+# --no-legend`. Service names drop ".service" to match the configured list.
+sub failedTaraUnits {
+	my ($listing) = @_;
+	my @failed;
+	foreach my $line (split /\n/, ($listing // '')) {
+		my ($unit) = $line =~ /^\s*[^\w\s]?\s*((?:tarasec|taralink|worker_)[\w\@.-]*)\s/ or next;
+		$unit =~ s/\.service$//;
+		push @failed, $unit unless grep { $_ eq $unit } @failed;
+	}
+	return @failed;
+}
+
 sub checkServices {
 	my ($isGlobalDbServer) = @_;
 	# Packet-ingestion workers belong on traffic-processing nodes, not on the
-	# central coordination/database server. Gateway
-	# routing is provided by firewall rules, tarakernel and taralink; there is
-	# no tarasec-gateway.service unit to monitor.
+	# central coordination/database server. Any other failed TaraSec unit
+	# (tarasec*, taralink*, worker_*) is reported too: gateways set up by hand
+	# can have units such as tarasec-gateway.service that no fixed list names.
 	my @services = $isGlobalDbServer ? () : (
 		"worker_read_dmesg",
 		"worker_conntrack",
@@ -100,6 +113,13 @@ sub checkServices {
    		print "$service is NOT running\n";
 			push @errors, $service;
 		}
+	}
+
+	my $listing = `systemctl list-units --failed --plain --no-legend 'tarasec*' 'taralink*' 'worker_*' 2>/dev/null`;
+	foreach my $unit (failedTaraUnits($listing)) {
+		next if grep { $_ eq $unit } @errors;
+		print "$unit has FAILED\n";
+		push @errors, $unit;
 	}
 
 	if (scalar(@errors)) {
