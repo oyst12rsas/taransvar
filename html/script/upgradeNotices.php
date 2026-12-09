@@ -40,9 +40,9 @@ function taraSecUpgradeAssessment(array $status, ?array $catalog = null): array
 }
 function taraSecUpgradeView(array $status): array
 {
-    // Red means the unit is not being upgraded: an upgrade failed, maintenance is failing or
-    // blocked, or the unit is outside automatic upgrades while below a required release.
-    // Tasks the release policy deliberately skips are not failures and are not listed here.
+    // Red means the unit is not being upgraded: an upgrade failed, a ready task was skipped by
+    // error, maintenance is failing or blocked, or the unit is outside automatic upgrades while
+    // below a required release. Tasks the release policy skips are not errors.
     $assessment = taraSecUpgradeAssessment($status);
     $software = is_array($status['software'] ?? null) ? $status['software'] : [];
     $managed = is_array($software['managed_upgrade'] ?? null) ? $software['managed_upgrade'] : [];
@@ -58,10 +58,13 @@ function taraSecUpgradeView(array $status): array
         foreach (array_slice($managed['failed'] ?? [], 0, 5) as $f) if (is_array($f))
             $parts[] = substr((string)($f['component'] ?? ''), 0, 32).(isset($f['detail']) ? ' ('.substr((string)$f['detail'], 0, 120).')' : '');
         $problems[] = 'Upgrade failed'.($parts ? ': '.implode(', ', $parts) : '').'. The fleet is held for this candidate until it recovers.';
-    } elseif (($managed['status'] ?? '') === 'pending') {
-        $raise('yellow');
-        foreach ($managed['pending'] ?? [] as $entry) if (is_array($entry))
-            $notes[] = 'Setup prerequisite: '.substr((string)($entry['component'] ?? ''), 0, 32).': '.substr((string)($entry['reason'] ?? ''), 0, 180).'.';
+    }
+    // A task skipped by the release policy (requires_local_testing, requires_manual_installation)
+    // is skipped for a reason and is not an error. A task the release made ready but that could
+    // not be installed is skipped by error: the controller lists it under pending, with why.
+    foreach ($managed['pending'] ?? [] as $entry) if (is_array($entry)) {
+        $raise('red');
+        $problems[] = 'Not installed: '.substr((string)($entry['component'] ?? ''), 0, 32).' ('.substr((string)($entry['reason'] ?? ''), 0, 180).').';
     }
     if (($managed['scheduler']['status'] ?? '') === 'blocked') {
         $raise('red');
