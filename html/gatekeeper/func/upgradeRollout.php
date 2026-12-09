@@ -28,7 +28,9 @@ function upgradeRollout() {
                 $tests=array_values(array_unique(array_filter(array_map('trim',explode(',',(string)($_POST['canaries']??''))))));
                 if (!$tests||count($tests)>16) throw new RuntimeException('Select between one and sixteen test units.');
                 foreach($tests as $ip) if(!filter_var($ip,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4))throw new RuntimeException('Use IPv4 addresses for test units.');
-                if ($tests!==($p['canaries']??[])||$action==='reset') $p['generation']=(int)($p['generation']??0)+1;
+                // Only an explicit reset starts a new round. Changing the test units keeps the candidate,
+                // its observation progress and the fleet release; units removed from the list stop counting.
+                if ($action==='reset') $p['generation']=(int)($p['generation']??0)+1;
                 $need=filter_var($_POST['min_healthy_units']??2,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>16]]);
                 if ($need===false) throw new RuntimeException('Required healthy test units must be a number from 1 to 16.');
                 $p['canaries']=$tests;$p['min_healthy_units']=$need;$p['paused']=false;
@@ -49,7 +51,7 @@ function upgradeRolloutPage(string $dir, callable $esc): void {
     $probe=is_array($s)?$s:[];
     if (upgradeRolloutReleaseNow($p,$probe,time())===null)
         print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><p>Enough test units are healthy on this candidate. <button name="action" value="release" onclick="return confirm(\'Release this candidate to the whole fleet now, without waiting for the observation period?\')">Release to fleet now</button> Fleet units install it in their next daily window.</p></form>';
-    print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><br><label>Test units that must be healthy before promotion <input type="number" name="min_healthy_units" min="1" max="16" value="'.$esc((int)($p['min_healthy_units']??2)).'"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p></form>';
+    print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><br><label>Test units that must be healthy before promotion <input type="number" name="min_healthy_units" min="1" max="16" value="'.$esc((int)($p['min_healthy_units']??2)).'"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p><p>Changing the test units keeps the candidate, its observation progress and the fleet release. Discarding keeps the fleet release; the next test-unit run nominates a new candidate and its observation period starts from zero.</p></form>';
     print '<p>Roles are retained on each unit. Pause prevents subsequent dispatch; it does not undo an upgrade already running. Missing reports, pending setup or failed checks cannot promote a release.</p>';
 }
 

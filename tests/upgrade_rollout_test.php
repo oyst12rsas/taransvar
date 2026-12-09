@@ -16,7 +16,7 @@ $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+3603);verify($a[
 $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$now+3603);verify(!$a['allowed'],'Fleet stays held without fresh healthy evidence');
 $p['generation']=2;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+3604);verify($a['allowed'],'Explicit reset allows testing again');
 // Evidence for another generation cannot promote a candidate.
-for($t=$now+3604;$t<=$now+7604;$t+=60){$r['100.68.176.110']['received_at']=$t;$r['100.68.176.110']['software']['managed_upgrade']['health']=['ok'=>true,'checked_at'=>$t];$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$t);}verify(!$a['allowed'],'Wrong-generation receipts are not proof');
+for($t=$now+3604;$t<=$now+7604;$t+=60){$r['100.68.176.110']['received_at']=$t;$r['100.68.176.110']['software']['managed_upgrade']['health']=['ok'=>true,'checked_at'=>$t];$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$t);}verify(($a['target_revision']??'')===$sha,'Wrong-generation receipts are not proof; the fleet keeps its release');
 // Fresh minute reports are insufficient without fresh post-deployment health checks.
 $p['generation']=3;$s=[];$r['100.68.176.110']['software']['managed_upgrade']=['revision'=>$new,'generation'=>3,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>1]];
 upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+8000);
@@ -186,3 +186,23 @@ $r=['100.68.176.110'=>['received_at'=>0,'knl'=>'1','lnk'=>'1','software'=>['mana
 for($t=61800;$t<=61800+3600;$t+=60){$r['100.68.176.110']['received_at']=$t;$r['100.68.176.110']['software']['managed_upgrade']['health']['checked_at']=$t;
   $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$newer,9,$t);if($t<61800+3600)verify($a['target_revision']===$old,'Soaking candidate kept past its age limit');}
 $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$newer,9,61800+3600);verify($a['allowed']&&$a['target_revision']===$old,'Soaking candidate still promotes');
+
+// Changing the test units keeps the candidate, its healthy time and the fleet release:
+// the round (generation) is unchanged and the units removed from the list stop counting.
+$cand=str_repeat('e',40);$rel=str_repeat('f',40);$n=70000;$units=['100.68.7.1','100.68.7.2','100.68.7.3'];
+$p=['paused'=>false,'canaries'=>$units,'generation'=>3,'soak_seconds'=>3600,'min_healthy_units'=>2];
+$s=['generation'=>3,'candidate_revision'=>$cand,'candidate_version'=>11,'candidate_at'=>$n-1000,'stable_revision'=>$rel,'stable_version'=>10,'healthy_since'=>$n-1000,'last_observed_at'=>$n-60];
+$good=static fn($t)=>['received_at'=>$t,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$cand,'generation'=>3,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>$t]]]];
+$r=['100.68.7.1'=>$good($n),'100.68.7.2'=>$good($n)];
+$p['canaries']=['100.68.7.1','100.68.7.2'];
+$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.9.9','',0,$n);
+verify(($s['candidate_revision']??'')===$cand&&($s['healthy_since']??0)===$n-1000,'Removing a test unit keeps the candidate and its healthy time');
+verify($a['allowed']&&$a['target_revision']===$rel,'Removing a test unit keeps the fleet release');
+// An explicit reset (new generation) restarts the candidate but keeps the fleet release.
+$p['generation']=4;$a=upgradeRolloutEvaluate($p,$s,[],'100.68.9.9','',0,$n+60);
+verify(!isset($s['candidate_revision'])&&$a['allowed']&&$a['target_revision']===$rel&&$s['stable_version']===10,'Reset keeps the fleet release');
+// A released candidate that test units are failing is dropped by a reset, never kept.
+$s=['generation'=>4,'candidate_revision'=>$cand,'stable_revision'=>$cand,'stable_version'=>11,'failing'=>['100.68.7.1'=>$n]];
+$p['generation']=5;$a=upgradeRolloutEvaluate($p,$s,[],'100.68.9.9','',0,$n+120);
+verify(!$a['allowed']&&!isset($s['stable_revision']),'Reset drops a released candidate that is failing');
+echo "Test-unit changes and resets keep the fleet release\n";

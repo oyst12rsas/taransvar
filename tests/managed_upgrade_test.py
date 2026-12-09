@@ -301,6 +301,20 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'verified')
             write('soon');self.assertFalse(m.retry_when_due())
 
+    def test_fleet_unit_never_installs_an_older_release(self):
+        import contextlib
+        for newer,expected in ((True,0),(False,1)):
+            with self.subTest(newer=newer),contextlib.ExitStack() as stack:
+                for p in self.daily_ready(): stack.enter_context(p)
+                (self.root/'missing.json').write_text(json.dumps({'managed_upgrade':dict(status='verified',revision='b'*40,generation=1)}))
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+                stack.enter_context(patch.object(m,'installed_is_newer',return_value=newer))
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='')))
+                self.assertEqual(m.daily(self.policy),0)
+                self.assertEqual(execute.call_count,expected)
+
     def test_failed_candidate_is_retried_by_test_units_only(self):
         import contextlib
         for cohort,expected in (('canary',1),('fleet',0)):

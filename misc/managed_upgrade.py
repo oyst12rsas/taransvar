@@ -597,6 +597,15 @@ def daily_step(stage, action, *args, **kwargs):
         raise DailyBlocked(stage, error) from None
 
 
+def installed_is_newer(policy, target, installed):
+    """True when the installed revision already contains the target (the target is older)."""
+    try:
+        git(policy, 'merge-base', '--is-ancestor', target, installed, capture_output=True)
+        return True
+    except (subprocess.CalledProcessError, OSError):
+        return False  # Unrelated or unknown revisions: let the normal checks decide.
+
+
 def manual_promotion_wait(decision, offered):
     """Return true only when the gate is clear except for automatic promotion."""
     reason = decision.get('reason')
@@ -645,6 +654,13 @@ def daily(policy, *, manual=False):
     if (decision.get('cohort') != 'canary' and before.get('revision') == target
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
+        return 0
+    # A fleet unit never goes backwards: after a manual upgrade, or after leaving the test units,
+    # it can already run something newer than the fleet release. It waits for a newer release.
+    installed = str(before.get('revision', ''))
+    if (decision.get('cohort') == 'fleet' and before.get('status') == 'verified' and SHA.fullmatch(installed)
+            and installed != target and installed_is_newer(policy, target, installed)):
+        print('Daily upgrade skipped: this unit already runs '+installed[:9]+', newer than the fleet release '+target[:9]+'.')
         return 0
     # Test units run in the nightly window no matter what: no activity, session or freeze blockers.
     # Fleet units keep them; they only get releases that test units have already run.
