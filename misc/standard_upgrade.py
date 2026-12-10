@@ -1025,6 +1025,34 @@ def operations_model_origin(policy):
     return f'{url.scheme}://{host}' + (f':{port}' if port is not None else '')
 
 
+# Waits before the 2nd and 3rd connection check when the failure looks temporary.
+PROBE_RETRY_DELAYS = (10, 30)
+
+
+def transient_probe_failure(probe):
+    """A gateway/server error, timeout or rate limit can clear by itself; credentials and protocol errors do not."""
+    try:
+        diagnostic = json.loads(probe.stdout) if isinstance(probe.stdout, str) else {}
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(diagnostic, dict): return False
+    code, http = diagnostic.get('code'), diagnostic.get('http_status')
+    if code in ('model_unreachable', 'rate_limited'): return True
+    return code == 'model_http_error' and type(http) is int and (http >= 500 or http == 429)
+
+
+def model_probe_with_retry():
+    """Run the connection check; retry a temporary failure before leaving activation pending."""
+    argv = ['python3', REPO / 'misc/operations_model_probe.py', '--connection-check', '--deployed-runtime', '--json']
+    probe = subprocess.run(argv, capture_output=True, text=True, timeout=240)
+    for delay in PROBE_RETRY_DELAYS:
+        if not probe.returncode or not transient_probe_failure(probe): break
+        print(f'Model check failed temporarily; retrying in {delay} seconds.', flush=True)
+        time.sleep(delay)
+        probe = subprocess.run(argv, capture_output=True, text=True, timeout=240)
+    return probe
+
+
 def activate_operations(directory, root=Path('/'), interactive=False, inspection_only=False):
     policy_path = root / 'etc/tarasec/operations-agent.json'
     policy = json.loads(policy_path.read_text())
@@ -1041,8 +1069,7 @@ def activate_operations(directory, root=Path('/'), interactive=False, inspection
     if origin:
         print(f'Model check destination: {origin}', flush=True)
     # Probe before policy/timer changes. The probe never dispatches returned actions.
-    probe = subprocess.run(['python3', REPO / 'misc/operations_model_probe.py', '--connection-check', '--deployed-runtime', '--json'],
-                           capture_output=True, text=True, timeout=240)
+    probe = model_probe_with_retry()
     if probe.returncode:
         # The probe emits a fixed diagnostic vocabulary. Never publish arbitrary
         # output from a subprocess, provider, model response or exception.

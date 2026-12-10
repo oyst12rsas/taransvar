@@ -355,6 +355,27 @@ class UpgradeTests(unittest.TestCase):
         self.assertNotIn('private-secret',output.getvalue());self.assertEqual(result['connection_check'],'authentication_failed')
         self.assertIn('--deployed-runtime',probe.call_args.args[0]);run.assert_not_called()
 
+    def test_temporary_model_failure_is_retried_before_activation_is_left_pending(self):
+        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
+        u.MODE.write_text('demo\n')
+        bad=Mock(returncode=1,stdout=u.json.dumps({'code':'model_http_error','stage':'model_request','http_status':502}))
+        with patch.object(u,'configure_operations_model',return_value=True),patch.object(u,'ensure_operations_activity',return_value='active'),\
+                patch.object(u.subprocess,'run',side_effect=[bad,Mock(returncode=0,stdout='{}')]) as probe,patch.object(u.time,'sleep') as sleep,\
+                patch.object(u,'run'),patch('sys.stdout',new=io.StringIO()) as output:
+            result=u.activate_operations(self.root/'backup',root=self.root)
+        self.assertEqual(result['activation'],'active');self.assertEqual(probe.call_count,2)
+        sleep.assert_called_once_with(10);self.assertIn('retrying',output.getvalue())
+
+    def test_lasting_or_permanent_model_failures_are_not_retried_forever(self):
+        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
+        u.MODE.write_text('demo\n')
+        for report,calls in (({'code':'model_http_error','http_status':503},3),({'code':'authentication_failed','http_status':401},1),({'code':'model_http_error','http_status':404},1)):
+            with self.subTest(report),patch.object(u,'configure_operations_model',return_value=True),patch.object(u,'ensure_operations_activity',return_value='active'),\
+                    patch.object(u.subprocess,'run',return_value=Mock(returncode=1,stdout=u.json.dumps(report))) as probe,patch.object(u.time,'sleep'),\
+                    patch.object(u,'run'),patch('sys.stdout',new=io.StringIO()):
+                self.assertTrue(u.activate_operations(self.root/'backup',root=self.root)['pending_configuration'])
+            self.assertEqual(probe.call_count,calls)
+
     def test_quota_diagnostic_reaches_cli_and_partial_receipt_without_schema_speculation(self):
         path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect","model_connection":"local-flowise"}')
         u.MODE.write_text('demo\n')
