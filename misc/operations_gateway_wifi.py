@@ -13,13 +13,31 @@ IDLE_SECONDS = 120
 
 
 def is_gateway(trusted):
-    """Only select the special policy for explicitly enrolled gateway roles."""
+    """Use enrolled roles, falling back to the installer's explicit gateway flag."""
     try:
         path = trusted(MANAGED)
         if path.stat().st_size > 65536:
-            return False
+            raise ValueError('Oversized managed roles')
         roles = json.loads(path.read_text()).get('roles')
-        return isinstance(roles, list) and 'gateway' in roles
+        if isinstance(roles, list) and 'gateway' in roles:
+            return True
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+    # Standard installation and upgrade routines derive the gateway role from
+    # this explicit local setting. Check it even when the enrolled role file is
+    # valid: that file can predate a gateway role change and is refreshed only
+    # by an upgrade.
+    try:
+        path = trusted(Path('/etc/tarasecfw.conf'))
+        if path.stat().st_size > 65536:
+            return False
+        configured = None
+        for line in path.read_text().splitlines():
+            match = re.fullmatch(r"\s*IS_GATEWAY\s*=\s*(?:['\"]([^'\"]*)['\"]|([^\s#]+))\s*(?:#.*)?", line)
+            if match:
+                configured = (match.group(1) if match.group(1) is not None else match.group(2)).lower()
+        return configured in {'1', 'yes', 'true', 'on'}
     except (OSError, ValueError, TypeError, AttributeError):
         return False
 
