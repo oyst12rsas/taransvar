@@ -99,8 +99,8 @@ if is_on "$SSH_HONEYPOT"; then
 fi
 
 # A node coexists with the host's NetBird firewall. Insert a rate-limited
-# logging rule before NetBird's terminal overlay DROP and remove its blanket
-# interface ACCEPT so new connections must match explicit service rules.
+# logging rule before NetBird's terminal overlay DROP, then install the scoped
+# input guard that replaces its blanket interface ACCEPT.
 IS_GATEWAY="${IS_GATEWAY:-}"
 if [[ "$IS_GATEWAY" == "0" ]]; then
     WAN_INTERFACE="${WAN_INTERFACE:-wt0}"
@@ -133,15 +133,9 @@ if [[ "$IS_GATEWAY" == "0" ]]; then
             "$family" -I INPUT "$position" -i "$WAN_INTERFACE" -j "$chain"
         fi
 
-        # A blanket VPN-interface ACCEPT bypasses explicit service rules and
-        # the terminal DROP. Delete only that exact rule. Established sessions
-        # and the remaining NetBird and host firewall policy are preserved.
-        while "$family" -C INPUT -i "$WAN_INTERFACE" -j ACCEPT 2>/dev/null; do
-            "$family" -D INPUT -i "$WAN_INTERFACE" -j ACCEPT
-            echo "Removed broad $family INPUT acceptance on $WAN_INTERFACE."
-        done
     done
-    echo "Node firewall hook installed with explicit VPN service rules (IPv4 and IPv6)."
+    bash "$(dirname -- "${BASH_SOURCE[0]}")/install_vpn_input_guard.sh"
+    echo "Node firewall hook installed before NetBird's terminal DROP (IPv4 and IPv6)."
     exit 0
 fi
 if [[ "$IS_GATEWAY" != "1" ]]; then
@@ -356,4 +350,8 @@ if ! dpkg-query -W -f='${Status}' netfilter-persistent 2>/dev/null | grep -q "in
     apt-get install -y netfilter-persistent
 fi
 netfilter-persistent save
+
+# Keep a scoped guard in front of NetBird's broad local-input rule after both
+# gateway and node firewall setup. The guard does not flush existing rules.
+bash "$(dirname -- "${BASH_SOURCE[0]}")/install_vpn_input_guard.sh"
 
