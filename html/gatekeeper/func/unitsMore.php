@@ -148,9 +148,13 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
     }
     if (isset($status["ld"])) {
         $loads = array_map("floatval", explode(" ", trim($status["ld"])));
-        $v = max(array_slice($loads, 0, 2));
-        if ($v >= 2) addUnitIssue($issues, "red", "Server load", "Load is ".$v.".");
-        elseif ($v > .7) addUnitIssue($issues, "yellow", "Server load", "Load is ".$v.".");
+        $systemLoad = max(array_slice($loads, 0, 2));
+        $cpuCount = isset($status["cpuCount"]) && is_numeric($status["cpuCount"])
+            ? max(1, (int)$status["cpuCount"]) : 1;
+        $v = $systemLoad / $cpuCount;
+        $loadMessage = "Load is ".round($v, 2)." per CPU (".$systemLoad." across ".$cpuCount." CPUs).";
+        if ($v >= 2) addUnitIssue($issues, "red", "Server load", $loadMessage);
+        elseif ($v > .7) addUnitIssue($issues, "yellow", "Server load", $loadMessage);
     }
     foreach (array("cpu" => array(70,90,"CPU usage","%"), "cpuWait" => array(10,25,"CPU I/O wait","%"), "dbScan" => array(100,1000,"DB scan rate"," rows/second")) as $field => $cfg) {
         if (!isset($status[$field])) continue;
