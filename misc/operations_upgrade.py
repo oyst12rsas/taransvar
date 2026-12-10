@@ -6,6 +6,7 @@ import time
 from operations_policy import maintenance_enabled
 from operations_issues import observe
 from operations_reboot import session_activity
+from operations_gateway_wifi import is_gateway, sample as gateway_wifi_sample
 
 NOTICE = Path('/var/lib/tarasec/upgrade/notice.json')
 SOFTWARE = Path('/var/lib/tarasec/upgrade/software.json')
@@ -93,15 +94,38 @@ def maintain(state, policy, now, run, trusted, quiet, persist, record):
         if attempts['count'] >= 3 or now - state.get('last_upgrade_at', 0) < 3600:
             state['upgrade']['reason'] = 'Automatic upgrade retry budget/cooldown'
             return False
-        probe = trusted(policy['quiet_probe'])
-        observed = run([str(probe)], timeout=20)
-        sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
-        if not quiet(state, sample, now, max(60, int(policy.get('quiet_seconds', 300)))):
-            state['upgrade']['reason'] = 'Waiting for quiet activity evidence'
-            return False
-        if session_activity(run, policy)['blockers']:
-            state['upgrade']['reason'] = 'Interactive sessions active or unknown'
-            return False
+        gateway = is_gateway(trusted)
+        if gateway:
+            sample = gateway_wifi_sample(run, trusted, now)
+            state['activity'] = sample
+            if not sample.get('complete'):
+                state['upgrade']['reason'] = 'Gateway Wi-Fi client activity is unavailable'
+                return False
+            if not quiet(state, sample, now, 120):
+                state['upgrade']['reason'] = 'Waiting for authenticated Wi-Fi clients to be inactive for 2 minutes'
+                return False
+        else:
+            probe = trusted(policy['quiet_probe'])
+            observed = run([str(probe)], timeout=20)
+            sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
+            if not quiet(state, sample, now, max(60, int(policy.get('quiet_seconds', 300)))):
+                state['upgrade']['reason'] = 'Waiting for quiet activity evidence'
+                return False
+            if session_activity(run, policy)['blockers']:
+                state['upgrade']['reason'] = 'Interactive sessions active or unknown'
+                return False
+        # Recheck immediately before dispatch so a client that became active
+        # during preflight defers the automatic upgrade.
+        if gateway:
+            dispatch_at = time.time()
+            sample = gateway_wifi_sample(run, trusted, dispatch_at)
+            state['activity'] = sample
+            if not sample.get('complete'):
+                state['upgrade']['reason'] = 'Gateway Wi-Fi client activity is unavailable'
+                return False
+            if not quiet(state, sample, dispatch_at, 120):
+                state['upgrade']['reason'] = 'Waiting for authenticated Wi-Fi clients to be inactive for 2 minutes'
+                return False
         state['last_upgrade_at'] = now
         attempts['count'] += 1
         state['upgrade']['status'] = 'running'

@@ -503,10 +503,18 @@ initramfs, headers, matching TaraKernel vermagic, installed DKMS registration an
 resolvable module dependencies. The first GRUB Linux entry must match that kernel,
 with explicit default entry zero and no saved/one-shot override. Custom bootloaders
 and enabled/unverified Secure Boot remain blocked for owner-specific verification.
-It checks the continuous activity observer and `loginctl` twice; active interactive
-sessions or missing session evidence defer reboot. Failed or interrupted operations
-remain visible; a reboot attempt consumes the configured daily allowance even if
-systemctl fails. Readiness and quiet time are rechecked immediately before dispatch.
+On non-gateway nodes it checks the continuous activity observer and `loginctl`
+twice; active interactive sessions or missing session evidence defer reboot. On a
+node explicitly enrolled with the `gateway` role, reboot readiness instead checks
+only authenticated openNDS clients that are currently associated with the hotspot
+Wi-Fi interface. A client defers maintenance while its last Wi-Fi frame was less
+than 120 seconds ago. With no such client, reboot may proceed immediately; central
+DB traffic, demo activity, and local login sessions do not hold a gateway reboot.
+If openNDS or Wi-Fi activity cannot be read, the gateway check fails closed and
+waits. Automatic upgrades use the same gateway client check and recheck it before
+dispatch. Failed or interrupted operations remain visible; a reboot attempt
+consumes the configured daily allowance even if systemctl fails. Readiness and
+the applicable activity check are repeated immediately before dispatch.
 
 The root-local checkpoint retains the target kernel, old boot ID, reason, packages,
 service requirements, forwarding settings and current task before dispatch. After
