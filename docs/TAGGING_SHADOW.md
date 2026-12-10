@@ -34,11 +34,19 @@ weights or severities.
 
 ## Install and use
 
+The normal upgrade installs and starts it on every node (`tarasec upgrade`: the
+database step creates the tables, and the runtime step runs
+`misc/install_tagging_shadow.sh`). A failure there is reported but does not stop the
+upgrade. To install by hand:
+
 ```bash
 sudo perl misc/upgrade_db.pl          # creates taggingEvidence and taggingShadowScore
 sudo bash misc/install_tagging_shadow.sh
 sudo perl /root/taransvar/perl/tagging_shadow.pl --report
 ```
+
+To switch it off on one node, put `{ "enabled": false }` in
+`/etc/tarasec/tagging_policy.json`. The timer keeps running, but each run exits at once.
 
 The report lists sources with active evidence, the severity they would get, their
 current tag, and `<- differs from current tag` where they differ. Those differences are

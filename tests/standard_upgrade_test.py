@@ -961,6 +961,15 @@ class UpgradeTests(unittest.TestCase):
             refresh=['bash',u.REPO/'misc/setup_manager_ssh.sh','--refresh-only']
             self.assertEqual(refresh in [c.args[0] for c in run.call_args_list], present)
 
+    def test_runtime_installs_shadow_tagging_without_stopping_on_failure(self):
+        for code in (0, 1):
+            with patch.object(u,'backup'),patch.object(u,'copy_tree'),patch.object(u,'atomic'),patch.object(u,'run'),\
+                 patch('install_operations_reporter_bridge.patched_source',return_value=''),patch.object(Path,'read_text',return_value=''),\
+                 patch.object(u.subprocess,'run',return_value=u.subprocess.CompletedProcess([],code)) as sub,patch('sys.stdout',new=io.StringIO()) as out:
+                u.apply_feature('runtime',self.root/'backup')
+            self.assertIn(['bash',str(u.REPO/'misc/install_tagging_shadow.sh')],[c.args[0] for c in sub.call_args_list])
+            self.assertEqual('Shadow tagging assessment is NOT on' in out.getvalue(), code != 0)
+
     def test_runtime_repoints_launcher_only_from_a_git_checkout(self):
         # Managed upgrades run from a temporary release export without .git.
         for checkout in (True, False):

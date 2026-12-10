@@ -35,6 +35,11 @@ if (-r '/etc/tarasec/tagging_policy.json') {
     }
 }
 
+unless ($policy->{enabled} // 1) {
+    print "tagging shadow: disabled in /etc/tarasec/tagging_policy.json\n";
+    exit 0;
+}
+
 my $dbh = connect_db();
 for my $table (qw(taggingEvidence taggingShadowScore)) {
     my ($n) = $dbh->selectrow_array(
@@ -85,14 +90,19 @@ sub read_ssh_flows {
         "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'traffic' AND COLUMN_NAME = 'observedBytes'");
     my $bytes = $has_bytes ? 'IF(SUM(observedBytes IS NULL) > 0, NULL, SUM(observedBytes))' : 'NULL';
     my $in = join(',', ('?') x @ports);
-    my $rows = $dbh->selectall_arrayref(<<"SQL", { Slice => {} }, @ports, $minutes);
+    # Two index-friendly halves (lastSeen, and created for rows never updated)
+    # so the 5-minute run reads only recent rows, not the whole table.
+    my $rows = $dbh->selectall_arrayref(<<"SQL", { Slice => {} }, @ports, $minutes, @ports, $minutes);
 SELECT INET_NTOA(ipFrom) AS src, INET_NTOA(ipTo) AS dst, portFrom AS sport,
        SUM(`count`) AS packets, $bytes AS bytes,
        UNIX_TIMESTAMP(MIN(created)) AS first,
        UNIX_TIMESTAMP(MAX(COALESCE(lastSeen, created))) AS last,
        MAX(isLan + 0) AS lan
-FROM traffic
-WHERE portTo IN ($in) AND COALESCE(lastSeen, created) >= NOW() - INTERVAL ? MINUTE
+FROM (
+    SELECT * FROM traffic WHERE portTo IN ($in) AND lastSeen >= NOW() - INTERVAL ? MINUTE
+    UNION ALL
+    SELECT * FROM traffic WHERE portTo IN ($in) AND lastSeen IS NULL AND created >= NOW() - INTERVAL ? MINUTE
+) recent
 GROUP BY ipFrom, portFrom, ipTo, portTo
 SQL
     return $rows;
