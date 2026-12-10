@@ -6,6 +6,7 @@ import time
 import math
 import stat
 from operations_policy import maintenance_enabled
+from operations_gateway_wifi import is_gateway, sample as gateway_wifi_sample
 
 DEFAULT_PROBE = "/usr/local/lib/tarasec-operations/reboot-verification-probe"
 
@@ -372,6 +373,15 @@ def activity_blockers(sample, now):
     return ['quiet_period_not_yet_elapsed']
 
 
+def _gateway_wifi_quiet(state, run, trusted, quiet, now):
+    sample = gateway_wifi_sample(run, trusted, now)
+    state['activity'] = sample
+    if not sample.get('complete'):
+        return False, ['gateway_wifi_activity_unavailable']
+    idle = quiet(state, sample, now, 120)
+    return idle, [] if idle else ['wifi_client_active_within_2_minutes']
+
+
 def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, record, root=Path('/'),
              operator_requested=False):
     """Return True when reboot maintenance owns this tick (including blockers)."""
@@ -424,19 +434,24 @@ def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, r
         state['reboot']['session_activity'] = {'status': 'bypassed_by_operator', 'checked_at': now}
         record({'reboot_idle_guard_bypassed': {'requested_at': now, 'target_kernel': evidence['target_kernel']}})
     else:
-        sessions = session_activity(run, policy, root)
-        state['reboot']['session_activity'] = sessions
-        observed = run([str(trusted(policy['quiet_probe']))], 20)
-        import json
-        try:
-            sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
-            if not isinstance(sample, dict): sample = {}
-        except ValueError:
-            sample = {}
-        state['activity'] = sample
-        blockers = list(sessions['blockers'])
-        if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
-            blockers += activity_blockers(sample, time.time())
+        if is_gateway(trusted):
+            state['reboot']['activity_policy'] = 'gateway_authenticated_wifi_only'
+            idle, blockers = _gateway_wifi_quiet(state, run, trusted, quiet, time.time())
+        else:
+            sessions = session_activity(run, policy, root)
+            state['reboot']['session_activity'] = sessions
+            observed = run([str(trusted(policy['quiet_probe']))], 20)
+            import json
+            try:
+                sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
+                if not isinstance(sample, dict): sample = {}
+            except ValueError:
+                sample = {}
+            state['activity'] = sample
+            blockers = list(sessions['blockers'])
+            idle = quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300))))
+            if not idle:
+                blockers += activity_blockers(sample, time.time())
         if blockers:
             state['reboot'].update(status='waiting_for_quiet', blockers=blockers)
             if 'demo_currently_active' in blockers and isinstance(sample.get('active_demo_sources'), list):
@@ -450,16 +465,22 @@ def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, r
         state['reboot'] = dict(fresh, status='readiness_changed')
         return False
     if not operator_requested:
-        observed = run([str(trusted(policy['quiet_probe']))], 20)
-        sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
-        if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
-            state['reboot'].update(status='waiting_for_quiet', blockers=['activity_changed_before_dispatch'])
-            return False
-        sessions = session_activity(run, policy, root)
-        state['reboot']['session_activity'] = sessions
-        if sessions['blockers']:
-            state['reboot'].update(status='waiting_for_quiet', blockers=sessions['blockers'])
-            return False
+        if is_gateway(trusted):
+            idle, blockers = _gateway_wifi_quiet(state, run, trusted, quiet, time.time())
+            if not idle:
+                state['reboot'].update(status='waiting_for_quiet', blockers=blockers)
+                return False
+        else:
+            observed = run([str(trusted(policy['quiet_probe']))], 20)
+            sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
+            if not quiet(state, sample, time.time(), max(60, int(policy.get('quiet_seconds', 300)))):
+                state['reboot'].update(status='waiting_for_quiet', blockers=['activity_changed_before_dispatch'])
+                return False
+            sessions = session_activity(run, policy, root)
+            state['reboot']['session_activity'] = sessions
+            if sessions['blockers']:
+                state['reboot'].update(status='waiting_for_quiet', blockers=sessions['blockers'])
+                return False
     checkpoint = {'boot_id': boot, 'requested_at': now, 'target_kernel': evidence['target_kernel'],
                   'reason': 'Operator-requested reboot' if operator_requested else 'OS reboot-required marker',
                   'operator_requested': bool(operator_requested), 'packages': evidence.get('packages', []),

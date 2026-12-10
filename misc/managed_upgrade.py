@@ -172,6 +172,12 @@ def gate(policy, offered, version):
 def quiet(policy):
     from operations_reboot import session_activity
     from operations_agent import run as safe_run, trusted
+    from operations_gateway_wifi import is_gateway, sample as gateway_wifi_sample
+    if is_gateway(trusted):
+        data = gateway_wifi_sample(safe_run, trusted, time.time())
+        return (data.get('complete') is True
+                and data.get('meaningful_traffic') is False
+                and data.get('quiet_for_seconds', 0) >= 120)
     data = json.loads(trusted('/run/tarasec-operations/activity.json').read_text())
     if (data.get('complete') is not True or data.get('active_demo') is not False
             or data.get('meaningful_traffic') is not False
@@ -632,6 +638,8 @@ def manual_promotion_wait(decision, offered):
 
 
 def daily(policy, *, manual=False):
+    from operations_agent import trusted
+    from operations_gateway_wifi import is_gateway
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
         try: daily_step('Central local identity refresh',refresh_rollout_local_addresses)
         except DailyBlocked as error:
@@ -692,11 +700,12 @@ def daily(policy, *, manual=False):
             and installed != target and installed_is_newer(policy, target, installed)):
         print('Daily upgrade skipped: this unit already runs '+installed[:9]+', newer than the fleet release '+target[:9]+'.')
         return 0
-    # Test units run in the nightly window no matter what: no activity, session or freeze blockers.
-    # Fleet units keep them; they only get releases that test units have already run.
+    # Test units run in the nightly window without the fleet's DB/demo/session
+    # quiet gate. A gateway still protects authenticated hotspot clients.
     test_unit = decision.get('cohort') == 'canary'
     manual_run = decision.get('cohort') == 'manual'
-    unblocked = manual or test_unit
+    gateway = is_gateway(trusted)
+    unblocked = (manual or test_unit) and not gateway
     if not unblocked and not daily_step('Local activity evidence',quiet,policy):
         busy_notice('Waiting for quiet activity and inactive sessions')
         return 0
