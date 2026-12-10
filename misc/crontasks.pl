@@ -229,6 +229,8 @@ sub agentStatusForReport {
 # Read-only systemd properties; no journal text, which can contain secrets.
 sub approvalWorkerState {
 	my ($now) = @_;
+	# The caller slurps its snapshot with local $/; read systemctl output line by line.
+	local $/ = "\n";
 	my %state;
 	for my $unit (["timer", "tarasec-agent-approvals.timer", "ActiveState,UnitFileState"],
 	              ["service", "tarasec-agent-approvals.service", "ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp"]) {
