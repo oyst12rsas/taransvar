@@ -53,10 +53,31 @@ starts. Run `sudo perl misc/check_db_version.pl` manually to inspect a
 mismatch. Inspect migration failures with
 `journalctl -u tarasec-db-migrate.service -b`.
 
-The installer reuses `/usr/src/tarakernel-1.0` only when it matches the
-checkout's source exactly; it refuses to overwrite a different registered
-source. A future TaraSec module source update needs a deliberate DKMS version
-bump and installation of that version. Building a module for a new kernel does
-not fix a kernel bug in the module or a module-signing requirement such as
-Secure Boot. After reboot, check `systemctl status taralink`,
-`lsmod | grep tarakernel`, and `journalctl -u taralink -b`.
+Each distinct module source is its own DKMS version, `1.0+<digest>`: the
+`PACKAGE_VERSION` from `tarakernel/dkms.conf` plus the first 12 hex digits of a
+SHA-256 over the source files. The registered copy in
+`/usr/src/tarakernel-<version>` is the repository source with only
+`PACKAGE_VERSION` rewritten. An unchanged source maps to the same version, and
+the installer only verifies it. When the source changes, the installer:
+
+1. registers the new version and builds it for the running and the newest
+   installed kernel; if a build fails nothing installed changes;
+2. for each kernel, uninstalls the previous version and installs the new one,
+   reinstalling the previous one if that fails;
+3. verifies both kernels, then unregisters older versions (with
+   `AUTOINSTALL=yes`, two registered versions would compete at the next kernel
+   update) and keeps their source under
+   `/var/lib/tarasec/upgrade/backups/dkms-<time>/source/` for rollback.
+
+Nodes registered with the old fixed `1.0` version migrate the same way on their
+next run. The installer refuses a `/usr/src/tarakernel-<version>` that differs
+from the source it is named after. The module on disk changes; the loaded
+module does not. Load the new module deliberately, after Taralink is updated if
+the kernel report format changed (for example #422): reboot, or stop
+`taralink.service`, `rmmod tarakernel` and start `taralink.service` again (its
+`modprobe` does nothing while the old module is loaded).
+
+Building a module for a new kernel does not fix a kernel bug in the module or a
+module-signing requirement such as Secure Boot. After reboot, check
+`systemctl status taralink`, `lsmod | grep tarakernel`,
+`dkms status -m tarakernel` and `journalctl -u taralink -b`.
