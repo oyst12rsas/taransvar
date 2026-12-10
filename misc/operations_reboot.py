@@ -13,8 +13,12 @@ DEFAULT_PROBE = "/usr/local/lib/tarasec-operations/reboot-verification-probe"
 TTY_NAME = r'(?:pts/[0-9]+|tty(?:S|AMA|USB|ACM|hvc)?[0-9]+|hvc[0-9]+|xvc[0-9]+)'
 
 
-def session_terminals(run, session, properties, root):
-    """Resolve missing logind TTY through kernel session-scope membership."""
+NO_SHELL = {'/usr/sbin/nologin', '/sbin/nologin', '/usr/bin/nologin', '/bin/false', '/usr/bin/false'}
+SSHD = {'/usr/sbin/sshd', '/usr/lib/openssh/sshd-session'}
+
+
+def session_members(run, session, properties, root):
+    """Process IDs in the exact systemd scope of one login session."""
     scope = properties.get('Scope', '')
     if scope != 'session-' + session + '.scope':
         raise ValueError('Session scope unavailable')
@@ -29,6 +33,48 @@ def session_terminals(run, session, properties, root):
         members.update(path.read_text().split())
     if not members or len(members) > 512:
         raise ValueError('Session process inventory unavailable')
+    return group, members
+
+
+def forwarding_only(run, session, properties, root):
+    """True only for an SSH port-forwarding connection which cannot hold a user.
+
+    Requires an account without a login shell and nothing but sshd in the scope.
+    sshd titles a connection "sshd: name" until a terminal, command or file
+    transfer is opened, then "sshd: name@...". Anything unclear is not a tunnel.
+    """
+    name = properties.get('Name', '')
+    if properties.get('Service') != 'sshd' or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', name):
+        return False
+    try:
+        accounts = [line.split(':') for line in (root / 'etc/passwd').read_text().splitlines()]
+        shells = [a[6] for a in accounts if len(a) == 7 and a[0] == name and a[2] == properties.get('User')]
+        if len(shells) != 1 or shells[0] not in NO_SHELL:
+            return False
+        group, members = session_members(run, session, properties, root)
+        titles = []
+        for pid in sorted(members):
+            if not pid.isdigit():
+                return False
+            proc = root / 'proc' / pid
+            memberships = [line.split(':', 2)[2] for line in (proc / 'cgroup').read_text().splitlines()]
+            if not any(g == group or g.startswith(group + '/') for g in memberships):
+                return False
+            # A replaced binary (package update) still identifies the same sshd.
+            if os.readlink(proc / 'exe').removesuffix(' (deleted)') not in SSHD:
+                return False
+            fields = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
+            if int(fields[4]) != 0:  # Has a controlling terminal.
+                return False
+            titles.append((proc / 'cmdline').read_bytes().rstrip(b'\0 ').decode())
+        return sorted(titles) == sorted(['sshd: ' + name, 'sshd: ' + name + ' [priv]'])
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def session_terminals(run, session, properties, root):
+    """Resolve missing logind TTY through kernel session-scope membership."""
+    group, members = session_members(run, session, properties, root)
     terminals = set()
     for pid in members:
         if not pid.isdigit():
@@ -100,7 +146,8 @@ def session_activity(run, policy, root=Path('/')):
             continue
         details = run(['loginctl', 'show-session', session, '--no-pager',
                        '-p', 'Class', '-p', 'TTY', '-p', 'TimestampMonotonic', '-p', 'IdleHint',
-                       '-p', 'IdleSinceHintMonotonic', '-p', 'Scope'], 20)
+                       '-p', 'IdleSinceHintMonotonic', '-p', 'Scope',
+                       '-p', 'Name', '-p', 'User', '-p', 'Service'], 20)
         try:
             if details['exit_code'] != 0:
                 raise ValueError('Session inspection failed')
@@ -121,6 +168,9 @@ def session_activity(run, policy, root=Path('/')):
                 if since <= 0:
                     raise ValueError('Missing idle timestamp')
                 idle = min(age, uptime - since)
+            elif forwarding_only(run, session, properties, root):
+                item['status'] = 'forwarding_only'
+                continue
             else:
                 terminals = session_terminals(run, session, properties, root)
                 idle = min([age] + [now - (root / 'dev' / t).stat().st_atime for t in terminals])
