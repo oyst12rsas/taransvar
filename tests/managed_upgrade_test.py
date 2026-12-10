@@ -315,6 +315,19 @@ class ManagedTests(unittest.TestCase):
                 self.assertIn('Daily maintenance blocked',out.getvalue())
                 self.assertEqual('--standalone' in out.getvalue(),expected)
 
+    def test_manual_upgrade_reports_but_ignores_freeze(self):
+        import contextlib,io
+        with contextlib.ExitStack() as stack:
+            for context in self.daily_ready(): stack.enter_context(context)
+            stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+            stack.enter_context(patch.object(m,'collab_freeze',side_effect=OSError('GitHub unreachable')))
+            stack.enter_context(patch.object(m,'export_release'))
+            execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='',returncode=0)))
+            out=stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertEqual(m.daily(self.policy,manual=True),0)
+            execute.assert_called_once()
+            self.assertIn('continuing because this is a manual upgrade',out.getvalue())
+
     def test_test_unit_runs_nightly_despite_activity_sessions_and_freeze(self):
         import contextlib
         for cohort,expected in (('canary',1),('fleet',0)):

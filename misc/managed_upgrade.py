@@ -698,7 +698,10 @@ def daily(policy, *, manual=False):
     if not unblocked and not daily_step('Local activity evidence',quiet,policy):
         busy_notice('Waiting for quiet activity and inactive sessions')
         return 0
-    if not test_unit and collab_frozen(policy):
+    if manual and collab_frozen(policy):
+        # The owner asked for this run: a freeze (or an unreachable GitHub) is reported, not obeyed.
+        print('Note: AI collaboration freeze open or freeze status unavailable; continuing because this is a manual upgrade.')
+    elif not test_unit and collab_frozen(policy):
         scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
         print('Daily upgrade waiting: AI collaboration freeze open or freeze status unavailable.')
         standalone_hint(manual)
@@ -720,7 +723,7 @@ def daily(policy, *, manual=False):
         if ((not manual_recheck and (latest.get('allowed') is not True or
                 latest.get('target_revision')!=target or latest.get('generation')!=generation or
                 latest.get('cohort')!=decision.get('cohort'))) or
-                (not test_unit and collab_frozen(policy))):
+                (not test_unit and not manual and collab_frozen(policy))):
             scheduler_notice('waiting','Rollout or freeze changed before dispatch')
             if manual: print('Daily upgrade waiting: rollout or freeze changed before dispatch.')
             standalone_hint(manual)
