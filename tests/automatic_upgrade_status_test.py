@@ -32,5 +32,36 @@ class CollectorTest(unittest.TestCase):
             self.assertNotIn('private', json.dumps(result))
             self.assertNotIn('must-not-leak', json.dumps(result))
 
+    def enrolled_root(self, temp):
+        root = Path(temp)
+        policy = root/'etc/tarasec/managed-upgrade.json'
+        policy.parent.mkdir(parents=True)
+        policy.write_text('{}')
+        return root
+
+    def test_run_before_reboot_counts_from_timer_stamp(self):
+        import os
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.enrolled_root(temp)
+            stamp = root/'var/lib/systemd/timers/stamp-tarasec-managed-upgrade.timer'
+            stamp.parent.mkdir(parents=True)
+            stamp.touch()
+            os.utime(stamp, (1000, 1000))
+            values = {'UnitFileState':'enabled','ActiveState':'active','Result':'success','ExecMainExitTimestampMonotonic':'0'}
+            result = module.collect(root, lambda unit, prop: values[prop], now=1000 + 9*3600)
+            self.assertEqual(result['last_run_age_seconds'], 9*3600)
+
+    def test_future_stamp_is_ignored(self):
+        import os
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.enrolled_root(temp)
+            stamp = root/'var/lib/systemd/timers/stamp-tarasec-managed-upgrade.timer'
+            stamp.parent.mkdir(parents=True)
+            stamp.touch()
+            os.utime(stamp, (5000, 5000))
+            values = {'UnitFileState':'enabled','ActiveState':'active','Result':'success','ExecMainExitTimestampMonotonic':'0'}
+            result = module.collect(root, lambda unit, prop: values[prop], now=1000)
+            self.assertNotIn('last_run_age_seconds', result)
+
 if __name__ == '__main__':
     unittest.main()
