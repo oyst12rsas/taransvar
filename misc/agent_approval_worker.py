@@ -429,7 +429,8 @@ def health(evidence):
     if evidence["filter_rules"].get("exit_code") != 0 or not rules:
         concerns.append("IPv4 firewall evidence unavailable")
     # An SSH listener on IPv6 needs separately inspected IPv6 firewall policy.
-    ipv6_listener = any("[::]:" + port in line and "sshd" in line
+    # Socket activation: after a boot only systemd holds the port until sshd starts.
+    ipv6_listener = any("[::]:" + port + " " in line and ('"sshd"' in line or '"systemd",pid=1,' in line)
                         for line in listeners.splitlines())
     if ipv6_listener:
         ipv6 = evidence.get("ipv6_filter_rules", {})
