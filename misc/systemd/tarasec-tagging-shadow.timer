@@ -1,0 +1,11 @@
+[Unit]
+Description=Run TaraSec shadow-mode tagging assessment every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+Unit=tarasec-tagging-shadow.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=TaraSec shadow-mode tagging assessment (scores only; changes no tags)
+After=network-online.target mysql.service mariadb.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/root/taransvar/perl
+ExecStart=/usr/bin/flock -n /run/tarasec-tagging-shadow.lock /usr/bin/perl /root/taransvar/perl/tagging_shadow.pl
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=120

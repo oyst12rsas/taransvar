@@ -1,0 +1,43 @@
+{
+  "_comment": "Defaults from tarasec_AI docs/TAGGING_ASSESSMENT_POLICY.md section 12. Shadow mode: nothing here changes a tag. Override per node in /etc/tarasec/tagging_policy.json (same keys; missing keys fall back to these).",
+  "scoring": {
+    "max_score": 100,
+    "severity_bands": [10, 20, 35, 50, 65, 85],
+    "min_contribution": 1,
+    "half_life_hours": {
+      "ssh_bruteforce_flows": 24,
+      "ssh_possible_breach": 168,
+      "ssh_regular_retry": 24,
+      "scan_activity": 72
+    }
+  },
+  "weights": {
+    "_comment": "Initial guesses, to be tuned from shadow data (policy section 16).",
+    "ssh_bruteforce_flows": 40,
+    "ssh_possible_breach": 55,
+    "ssh_regular_retry": 10,
+    "scan_activity": 30
+  },
+  "ssh_traffic": {
+    "ssh_ports": [22],
+    "window_minutes": 15,
+    "short_max_packets": 30,
+    "short_max_seconds": 10,
+    "short_max_bytes": null,
+    "long_min_packets": 100,
+    "long_min_seconds": 60,
+    "long_min_bytes": null,
+    "bruteforce_min_short": 10,
+    "spray_min_targets": 5,
+    "breach_burst_lookback_minutes": 30,
+    "retry_window_minutes": 60,
+    "retry_min_connections": 4,
+    "retry_max_interval_variation": 0.2,
+    "lan_source_weight_factor": 0.5,
+    "traffic_pattern_only_max_severity": 4,
+    "allowlist": []
+  },
+  "retention": {
+    "evidence_days": 90
+  }
+}

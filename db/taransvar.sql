@@ -1197,3 +1197,33 @@ CREATE TABLE demo4BulkAssessment (
   PRIMARY KEY (unitId),
   KEY demo4_bulk_assessed_at (assessedAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE taggingEvidence (
+    evidenceId BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    evidenceKey CHAR(64) NOT NULL,
+    subjectType ENUM('SourceIP','Device','Account','Unit','Cluster') NOT NULL,
+    subject VARCHAR(64) NOT NULL,
+    evidenceType VARCHAR(48) NOT NULL,
+    target VARCHAR(64) NOT NULL DEFAULT '',
+    weight DECIMAL(6,2) NOT NULL,
+    halfLifeHours DECIMAL(8,2) NOT NULL,
+    sourceAgent VARCHAR(16) NOT NULL DEFAULT 'local',
+    observedAt DATETIME NOT NULL,
+    explanation VARCHAR(500) NOT NULL,
+    details TEXT NULL,
+    isDemo BIT(1) NOT NULL DEFAULT b'0',
+    PRIMARY KEY (evidenceId),
+    UNIQUE KEY uq_tagging_evidence_key (evidenceKey),
+    KEY idx_tagging_evidence_subject (subjectType, subject, observedAt),
+    KEY idx_tagging_evidence_observed (observedAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE taggingShadowScore (
+    subjectType ENUM('SourceIP','Device','Account','Unit','Cluster') NOT NULL,
+    subject VARCHAR(64) NOT NULL,
+    score DECIMAL(6,2) NOT NULL DEFAULT 0,
+    severity TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    currentTag INT NULL,
+    evidenceCount INT UNSIGNED NOT NULL DEFAULT 0,
+    computedAt DATETIME NOT NULL,
+    PRIMARY KEY (subjectType, subject),
+    KEY idx_tagging_shadow_severity (severity, score)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
