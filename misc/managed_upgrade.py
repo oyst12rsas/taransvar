@@ -149,6 +149,9 @@ def gate(policy, offered, version):
     from operations_agent import run as collector_run, trusted
     from operations_collectors import validate_feed_url
     cfg = json.loads(trusted('/etc/tarasec/operations-activity.json').read_text())
+    if not cfg.get('demo_url'):
+        # Same wording as the activity collector: this node is not enrolled in the feed.
+        raise ValueError('Demo feed URL not configured; run: sudo tarasec upgrade --configure-activity')
     validate_feed_url(cfg, collector_run)
     token = trusted(cfg['demo_key_file']).read_text().strip()
     url = cfg['demo_url'] + '?' + urllib.parse.urlencode(dict(rollout=1, revision=offered, version=version))
