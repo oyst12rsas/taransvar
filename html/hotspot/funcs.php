@@ -852,23 +852,37 @@ function addClient()
 function listUsage()
 {
 	if (!loggedIn())
+	{
+		print h1("Data usage")."<p>Please log in to view usage.</p>";
 		return;
+	}
 
-	if (isSuperUser())
-		$szWhere = "user = :user or user <> 'ertyljrltyjrwerhihiwehrwekrhwekr'";
-	else
-		$szWhere = "user = :user";
-	
-	print h1("Data usage");
+	print h1("Data usage per IP (5-minute intervals)");
+	print '<p>Traffic totals are grouped into five-minute intervals for the last 24 hours.</p>';
 	$pDb = new CDb;
-	
-	$cFlds = array(":user"=>$_SESSION["user"]);
+	$isAdmin = isSuperUser();
+	$user = (string)($_SESSION["user"] ?? "");
+	$cFlds = $isAdmin ? array() : array(":user"=>$user);
 	$szRows = "";
-	while ($cFetched = $pDb->fetchNext("select user, ip, yyyymmddhh, round(mb,1) as mb from userusage where $szWhere order by yyyymmddhh desc, ip limit 100", $cFlds))
-		$szRows .= tr(td($cFetched["user"]).td($cFetched["ip"]).td($cFetched["yyyymmddhh"]).td($cFetched["mb"]));//.td(a("[Delete]","index.php?f=users_deluser&unm=".$cFetched["username"]))
-	
-	print table(tr(th("User name").th("IP").th("Time").th("MB")).$szRows);
-	
+	try {
+		$szUserWhere = $isAdmin ? "1=1" : "user = :user";
+		$szSQL = "select user, ip, date_format(minute_time - interval mod(minute(minute_time),5) minute, '%Y-%m-%d %H:%i') as interval_start, round(sum(mb),1) as mb from (select user, ip, str_to_date(yyyymmddhh, '%Y-%m-%d %H:%i') as minute_time, mb from userusage where $szUserWhere and str_to_date(yyyymmddhh, '%Y-%m-%d %H:%i') >= date_sub(now(), interval 24 hour)) as usage_minutes group by user, ip, interval_start order by interval_start desc, ip limit 500";
+		while ($cFetched = $pDb->fetchNext($szSQL, $cFlds)) {
+			$szRows .= tr(
+				td(htmlspecialchars((string)$cFetched["user"], ENT_QUOTES, "UTF-8")).
+				td(htmlspecialchars((string)$cFetched["ip"], ENT_QUOTES, "UTF-8")).
+				td(htmlspecialchars((string)$cFetched["interval_start"], ENT_QUOTES, "UTF-8")).
+				td(htmlspecialchars((string)$cFetched["mb"], ENT_QUOTES, "UTF-8"))
+			);
+		}
+	} catch (Throwable $error) {
+		error_log("Hotspot five-minute usage query failed: " . $error->getMessage());
+		print '<p>Usage data is temporarily unavailable. Check the hotspot database and accounting service.</p>';
+	}
+
+	if ($szRows === "")
+		$szRows = tr(td("No per-IP traffic was recorded in the last 24 hours.", 4));
+	print table(tr(th("User name").th("IP").th("5-minute interval starting").th("MB")).$szRows);
 }
 
 function listSessions()

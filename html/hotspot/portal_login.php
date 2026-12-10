@@ -63,7 +63,8 @@ if (empty($user['confirmedTime'])) portalReply('Account not confirmed', 'This ho
 
 // Authentication ends here. Access policy is owned by tarasec-access-refresh,
 // the same producer used by tarasec-access.service. The portal creates the
-// connection-scoped session and asks that authority to reconcile access.
+// subscriber session and asks that authority to reconcile access. A client
+// disconnect does not revoke this login unless local policy enables it.
 $db->execute('update session set active=0, logouttime=NOW() where ip=:ip and active=1 and logouttime is null',array(':ip'=>$clientIp));
 $db->execute('insert into session (ip,username,logintime,lastrequest,active) values (:ip,:username,NOW(),NOW(),1)',array(':ip'=>$clientIp,':username'=>$username));
 

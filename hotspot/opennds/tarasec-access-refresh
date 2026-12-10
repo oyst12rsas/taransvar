@@ -11,6 +11,17 @@ MYSQL_CNF="${TARASEC_ACCESS_MYSQL_CNF:-/etc/tarasec/access-mysql.cnf}"
 OUT="${TARASEC_ACCESS_REFRESH_STATE:-/run/tarasec-access-refresh.json}"
 LOCK="${TARASEC_ACCESS_REFRESH_LOCK:-/run/tarasec-access-refresh.lock}"
 ACCESS_CHECKER="${TARASEC_ACCESS_CHECKER:-/usr/local/sbin/tarasec-access-check}"
+SESSION_CONFIG="${TARASEC_SESSION_CONFIG:-/etc/tarasec/hotspot-session.conf}"
+if [ -r "$SESSION_CONFIG" ]; then
+    # shellcheck disable=SC1090
+    source "$SESSION_CONFIG"
+fi
+RECONNECT_GRACE_HOURS="${TARASEC_RECONNECT_GRACE_HOURS:-24}"
+if [[ ! "$RECONNECT_GRACE_HOURS" =~ ^[0-9]+$ ]] || \
+   [ "$RECONNECT_GRACE_HOURS" -lt 1 ] || [ "$RECONNECT_GRACE_HOURS" -gt 720 ]; then
+    logger -t tarasec-access "invalid TARASEC_RECONNECT_GRACE_HOURS; expected 1..720"
+    exit 1
+fi
 
 exec 9>"$LOCK"
 if ! flock -w 5 9; then
@@ -69,7 +80,9 @@ SELECT DISTINCT s.ip,1,NOW()
    AND CAST(admin_user.isAdmin AS UNSIGNED)=1
  WHERE s.active=1
    AND s.logouttime IS NULL
-   AND s.lastrequest>DATE_SUB(NOW(),INTERVAL 1 HOUR)
+   # Keep disconnects resumable for the configured grace; explicit logout, quota and
+   # subscription validity are enforced independently.
+   AND s.lastrequest>DATE_SUB(NOW(),INTERVAL $RECONNECT_GRACE_HOURS HOUR)
    AND s.ip REGEXP '^[0-9]{1,3}(\\.[0-9]{1,3}){3}$'
    AND CAST(hs.enabled AS UNSIGNED)=1
    AND hs.confirmedTime IS NOT NULL

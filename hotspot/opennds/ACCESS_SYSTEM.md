@@ -38,6 +38,12 @@ The serving price and provider reward percentage are copied into `hotspotSession
 8. Subscriber credits are debited at the session price. The serving hotspot owner's reward account is credited separately according to `providerRewardBps`.
 9. If the subscriber balance reaches zero, accounting returns `allow:false` and closes the session.
 
+## Reconnecting Wi-Fi clients
+
+Wi-Fi disconnect is not a subscriber logout by default. The gateway keeps the account session, and access refresh can restore the client's access at the same hotspot IP for 24 hours, provided the account remains enabled, in quota, and unexpired. The captive portal's explicit **Log out** action closes the session immediately.
+
+An operator who requires a new login after every disconnect can set `TARASEC_LOGOUT_ON_DISCONNECT=1` in `/etc/tarasec/hotspot-session.conf`. Set `TARASEC_RECONNECT_GRACE_HOURS` there to a value from 1 to 720 to tune how long a disconnected login can resume. New installations default to disconnect logout off and a 24-hour reconnect grace.
+
 ## Settlement model
 
 `hotspotOwner.primaryCountry` identifies the owner's primary jurisdiction. A hotspot can also have its own `countryCode`, allowing an owner to operate in more than one country.
