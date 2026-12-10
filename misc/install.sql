@@ -475,7 +475,7 @@ update setup set dbVersion = 88;
 #version 89 (260915)
 #The per-packet traffic lookup matches a complete network tuple and then selects
 #the newest row. Without this index MariaDB scans and sorts the traffic table.
-alter table traffic add index idx_traffic_flow_latest (ipFrom, portFrom, ipTo, portTo, trafficId);
+alter table traffic add index if not exists idx_traffic_flow_latest (ipFrom, portFrom, ipTo, portTo, trafficId);
 update setup set dbVersion = 89;
 
 #version 90 (260917)
@@ -747,22 +747,27 @@ UPDATE setup SET dbVersion = 102;
 # public: the Internet-facing addresses of the partner.
 # administrative: used to talk to other routers, AI, DB servers and more,
 # for example the NetBird address of a hotspot. Prefer administrative, then public.
-ALTER TABLE partnerRouter ADD COLUMN ipCategory ENUM('public','administrative') NOT NULL DEFAULT 'public' AFTER nettmask;
+ALTER TABLE partnerRouter ADD COLUMN IF NOT EXISTS ipCategory ENUM('public','administrative') NOT NULL DEFAULT 'public' AFTER nettmask;
 UPDATE setup SET dbVersion = 103;
 
 #version 104 (261205)
 # Point client units at the central database over NetBird.
+# Only units still on the original public address (or none) are moved, so a
+# rerun never overwrites an address set by hand.
 UPDATE setup SET globalDb1ip = INET_ATON('100.68.126.0')
-WHERE isGlobalDbServer = b'0';
+WHERE isGlobalDbServer = b'0' AND (globalDb1ip IS NULL OR globalDb1ip = INET_ATON('81.88.19.252'));
 UPDATE setup SET dbVersion = 104;
 
 #version 105 (261205)
 # Keep the node's NetBird management identity separate from its Internet route.
-ALTER TABLE setup ADD COLUMN publicIP int(10) unsigned DEFAULT NULL AFTER adminIP;
+ALTER TABLE setup ADD COLUMN IF NOT EXISTS publicIP int(10) unsigned DEFAULT NULL AFTER adminIP;
 UPDATE setup SET publicIP = adminIP WHERE publicIP IS NULL AND adminIP IS NOT NULL;
 UPDATE setup SET dbVersion = 105;
 
 #******** NEXT TIME ALSO add *****
+# Every change must be safe to run again, on MySQL and MariaDB alike: see the
+# rules at the top of misc/db_migration.pm. Write IF NOT EXISTS on CREATE TABLE,
+# ADD COLUMN and ADD INDEX; give every UPDATE a WHERE that makes a rerun a no-op.
 #update setup set dbVersion = 106;
 
 #NOTE! The versions (#version nn ...) are imported by the installed

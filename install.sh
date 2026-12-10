@@ -54,6 +54,11 @@ table_count=$(mariadb -NBe "SELECT COUNT(*) FROM information_schema.tables WHERE
 if [[ $table_count == 0 ]]; then
     mariadb taransvar < db/taransvar.sql || exit 1
     mariadb taransvar < db/postcreate.sql || exit 1
+    # The fresh schema can lag the numbered migrations. They are all rerun-safe,
+    # so run them from 89 to add whatever the snapshot lacks.
+    perl misc/upgrade_db.pl --confirmed --from 89 || exit 1
+else
+    perl misc/upgrade_db.pl --confirmed || exit 1
 fi
 expected_version=$(awk '/^#version[[:space:]]+[0-9]+/ { if ($2 > max) max = $2 } END { print max }' misc/install.sql) || exit 1
 installed_version=$(mariadb -NB taransvar -e 'SELECT dbVersion FROM setup') || exit 1

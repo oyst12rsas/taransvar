@@ -62,6 +62,32 @@ upgrade steps; it does not cancel the website request. Approve later and rerun
 the upgrade to resume. Unattended runs do not wait for browser interaction.
 
 Database upgrades first compare the live schema version with this checkout.
+
+### Rerun-safe migrations (MySQL and MariaDB)
+
+`misc/upgrade_db.pl` starts from the **lower** of `setup.dbVersion` and the newest
+`#version` in this checkout's `misc/install.sql`, and runs every change from there.
+A database that claims a newer number than the checkout (a test branch, or a number
+later reused on `main`) is moved back to the checkout's number instead of stopping
+the upgrade. `--from N` (N ≥ 89) reruns from an earlier version, for example to repair
+a node that recorded a number for a different change.
+
+This works because every change from version 89 on is safe to run again, on MySQL and
+MariaDB alike (`misc/db_migration.pm`):
+
+- `CREATE TABLE IF NOT EXISTS`;
+- `ADD COLUMN IF NOT EXISTS`, `ADD INDEX IF NOT EXISTS` and `CREATE INDEX`: MySQL
+  rejects `IF NOT EXISTS` here, so the runner checks `information_schema` itself and
+  skips what already exists;
+- `MODIFY` / `ALTER COLUMN`, which converge on rerun;
+- `UPDATE` only with a `WHERE` that makes a rerun change nothing;
+  `INSERT` only as `INSERT IGNORE` or with `ON DUPLICATE KEY UPDATE`.
+
+Any other statement stops the migration before it runs. `tests/db_migration_test.pl`
+checks every migration against these rules. `tests/db_migration_engine_test.pl` runs
+them all twice on a real MariaDB and MySQL, in CI. The boot-time updater
+(`checkDbVersion` in `lib_cron.pm`) and `install.sh` use the same runner.
+
 An already current schema is recorded without another database dump or migration.
 When migration is needed, free space must cover a conservative size estimate and
 a 256 MiB reserve before dumping. A dump is published as taransvar.sql only after
