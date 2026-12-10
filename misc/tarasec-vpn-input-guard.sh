@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONF="${TARASEC_FIREWALL_CONFIG:-/etc/tarasecfw.conf}"
+MANAGER_CONF="${TARASEC_MANAGER_CONFIG:-/etc/tarasec-server-manager.conf}"
+[[ $EUID -eq 0 ]] || { echo "Run as root" >&2; exit 1; }
+[[ -r "$CONF" ]] || { echo "Missing $CONF" >&2; exit 1; }
+# shellcheck disable=SC1090
+source "$CONF"
+
+WAN_INTERFACE="${WAN_INTERFACE:-wt0}"
+SSH_PORT="${SSH_PORT:-22}"
+ALLOW_WEB="${ALLOW_WEB:-1}"
+ALLOW_SSH="${ALLOW_SSH:-1}"
+SSH_HONEYPOT="${SSH_HONEYPOT:-off}"
+SSH_HONEYPOT_PORTS="${SSH_HONEYPOT_PORTS:-${SSH_HONEYPOT_PORT:-22}}"
+SSH_HONEYPOT_DEMO_PORT="${SSH_HONEYPOT_DEMO_PORT:-0}"
+TCP_PORTS="${TCP_PORTS:-}"
+UDP_PORTS="${UDP_PORTS:-}"
+ALLOW_PING="${ALLOW_PING:-1}"
+CHAIN="TARASEC_VPN_INPUT"
+
+[[ "$WAN_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Invalid WAN_INTERFACE" >&2; exit 1; }
+[[ "$SSH_PORT" =~ ^[0-9]+$ ]] && (( SSH_PORT >= 1 && SSH_PORT <= 65535 )) || { echo "Invalid SSH_PORT" >&2; exit 1; }
+ip link show "$WAN_INTERFACE" >/dev/null 2>&1 || { echo "VPN interface $WAN_INTERFACE is missing" >&2; exit 1; }
+
+manager_setting() {
+    local key="$1"
+    [[ -r "$MANAGER_CONF" ]] || return 1
+    sed -nE "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*['\"]?([^'\"#[:space:]]+).*$/\1/p" "$MANAGER_CONF" | tail -n 1
+}
+
+ssh_google_value="$(manager_setting SSH_GOOGLE_REOPEN_ENABLED || true)"
+ssh_google_enabled=0
+case "${ssh_google_value,,}" in
+    1|yes|true|on) ssh_google_enabled=1 ;;
+esac
+
+valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+add_port_rules() {
+    local family="$1" protocol="$2" list="$3" item
+    IFS=',' read -ra entries <<< "$list"
+    for item in "${entries[@]}"; do
+        item="${item//[[:space:]]/}"
+        [[ -z "$item" ]] && continue
+        if [[ "$item" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+            valid_port "${BASH_REMATCH[1]}" && valid_port "${BASH_REMATCH[2]}" &&
+                (( 10#${BASH_REMATCH[1]} <= 10#${BASH_REMATCH[2]} )) || {
+                    echo "Invalid $protocol port range: $item" >&2; exit 1;
+                }
+        elif ! valid_port "$item"; then
+            echo "Invalid $protocol port: $item" >&2; exit 1
+        fi
+        "$family" -A "$CHAIN" -p "$protocol" --dport "$item" -j ACCEPT
+    done
+}
+
+for family in iptables ip6tables; do
+    command -v "$family" >/dev/null 2>&1 || { echo "$family is required" >&2; exit 1; }
+    if [[ "$ssh_google_enabled" == 1 ]] &&
+       ! "$family" -C INPUT -p tcp --dport "$SSH_PORT" -m conntrack --ctstate NEW -j TARASEC_SSH_GOOGLE 2>/dev/null; then
+        echo "Google SSH policy is enabled but its $family INPUT gate is missing; refusing to change this firewall." >&2
+        exit 1
+    fi
+    "$family" -N "$CHAIN" 2>/dev/null || true
+    "$family" -F "$CHAIN"
+    "$family" -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    "$family" -A "$CHAIN" -m conntrack --ctstate INVALID -j DROP
+
+    # The Google SSH gate is already an earlier INPUT rule. Keep its policy in
+    # front of this chain; this port rule only handles traffic that passed it.
+    if [[ "$ssh_google_enabled" == 1 || "$ALLOW_SSH" == 1 ]]; then
+        "$family" -A "$CHAIN" -p tcp --dport "$SSH_PORT" -j ACCEPT
+    fi
+    if [[ "${ALLOW_WEB,,}" == 1 || "${ALLOW_WEB,,}" == yes || "${ALLOW_WEB,,}" == true || "${ALLOW_WEB,,}" == on ]]; then
+        "$family" -A "$CHAIN" -p tcp --dport 80 -j ACCEPT
+        "$family" -A "$CHAIN" -p tcp --dport 443 -j ACCEPT
+    fi
+    add_port_rules "$family" tcp "$TCP_PORTS"
+    add_port_rules "$family" udp "$UDP_PORTS"
+    case "${SSH_HONEYPOT,,}" in
+        1|yes|true|on)
+            add_port_rules "$family" tcp "$SSH_HONEYPOT_PORTS"
+            if [[ "$SSH_HONEYPOT_DEMO_PORT" != 0 ]]; then
+                valid_port "$SSH_HONEYPOT_DEMO_PORT" || { echo "Invalid honeypot demo port" >&2; exit 1; }
+                "$family" -A "$CHAIN" -p tcp --dport "$SSH_HONEYPOT_DEMO_PORT" -j ACCEPT
+            fi
+            ;;
+    esac
+    case "${ALLOW_PING,,}" in
+        1|yes|true|on)
+            if [[ "$family" == iptables ]]; then
+                "$family" -A "$CHAIN" -p icmp --icmp-type echo-request -j ACCEPT
+            else
+                "$family" -A "$CHAIN" -p ipv6-icmp --icmpv6-type echo-request -j ACCEPT
+            fi
+            ;;
+    esac
+    "$family" -A "$CHAIN" -j DROP
+
+    # Place the guard after the existing SSH-window jump and before any
+    # interface-wide accept. It is scoped only to the NetBird interface.
+    if ! "$family" -C INPUT -i "$WAN_INTERFACE" -j "$CHAIN" 2>/dev/null; then
+        position=$("$family" -S INPUT | awk -v iface="$WAN_INTERFACE" '
+            $0 == "-A INPUT -i " iface " -j ACCEPT" { print NR - 1; exit }
+            $0 == "-A INPUT -i " iface " -j DROP" { print NR - 1; exit }
+            END { if (NR < 2) print 1 }')
+        [[ "$position" =~ ^[0-9]+$ ]] || position=2
+        (( position < 2 )) && position=2
+        "$family" -I INPUT "$position" -i "$WAN_INTERFACE" -j "$CHAIN"
+    fi
+
+    while "$family" -C INPUT -i "$WAN_INTERFACE" -j ACCEPT 2>/dev/null; do
+        "$family" -D INPUT -i "$WAN_INTERFACE" -j ACCEPT
+        echo "Removed broad $family INPUT acceptance on $WAN_INTERFACE."
+    done
+done
+
+echo "VPN INPUT is limited to established flows and configured local services on $WAN_INTERFACE."

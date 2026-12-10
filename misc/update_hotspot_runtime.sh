@@ -189,6 +189,16 @@ EOF
 
 update_identity_walled_garden
 
+# Keep VPN-originated local traffic on explicit service rules on gateway hosts.
+if [ -r /etc/tarasecfw.conf ]; then
+    # shellcheck disable=SC1091
+    source /etc/tarasecfw.conf
+    if [ "${IS_GATEWAY:-0}" = "1" ] && command -v ip >/dev/null 2>&1 && \
+       ip link show "${WAN_INTERFACE:-wt0}" >/dev/null 2>&1; then
+        bash "$REPO_ROOT/misc/install_vpn_input_guard.sh"
+    fi
+fi
+
 # Existing hotspot hosts may predate the Wi-Fi session accounting watcher.
 # The one-time interface setup installs it, but runtime updates must also
 # activate it so local sessions produce per-IP usage records.

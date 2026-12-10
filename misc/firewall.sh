@@ -99,8 +99,8 @@ if is_on "$SSH_HONEYPOT"; then
 fi
 
 # A node coexists with the host's NetBird firewall. Insert a rate-limited
-# logging rule immediately before NetBird's terminal overlay DROP, without
-# changing forwarding, existing ACLs, interface policy, or live SSH sessions.
+# logging rule before NetBird's terminal overlay DROP, then install the scoped
+# input guard that replaces its blanket interface ACCEPT.
 IS_GATEWAY="${IS_GATEWAY:-}"
 if [[ "$IS_GATEWAY" == "0" ]]; then
     WAN_INTERFACE="${WAN_INTERFACE:-wt0}"
@@ -132,8 +132,10 @@ if [[ "$IS_GATEWAY" == "0" ]]; then
                 $0 == "-A INPUT -i " iface " -j DROP" { print NR - 1; exit }')
             "$family" -I INPUT "$position" -i "$WAN_INTERFACE" -j "$chain"
         fi
+
     done
-    echo "Node firewall logging installed before NetBird's terminal DROP (IPv4 and IPv6)."
+    bash "$(dirname -- "${BASH_SOURCE[0]}")/install_vpn_input_guard.sh"
+    echo "Node firewall hook installed before NetBird's terminal DROP (IPv4 and IPv6)."
     exit 0
 fi
 if [[ "$IS_GATEWAY" != "1" ]]; then
@@ -348,4 +350,8 @@ if ! dpkg-query -W -f='${Status}' netfilter-persistent 2>/dev/null | grep -q "in
     apt-get install -y netfilter-persistent
 fi
 netfilter-persistent save
+
+# Keep a scoped guard in front of NetBird's broad local-input rule after both
+# gateway and node firewall setup. The guard does not flush existing rules.
+bash "$(dirname -- "${BASH_SOURCE[0]}")/install_vpn_input_guard.sh"
 
