@@ -55,6 +55,8 @@ char *bufferToHex(char *lpBuffer, int len, char* lpTarget, int nBufSize)
 void doPointerTest(void);
 
 #define N_SENDBUF_SIZE 2000
+/* 49 records of up to 55 characters plus the prefix and terminator. */
+#define TRAFFIC_SENDBUF_SIZE 2800
 //#define N_SENDBUF_SIZE 200
 
 bool getTrafficReport(char *lpSendBuf, int bufSize);
@@ -77,13 +79,16 @@ bool getTrafficReport(char *lpSendBuf, int bufSize)
         //ØT 260305 - Here's where sending...
         char cThisNode[150];
 
-        snprintf(cThisNode, sizeof(cThisNode), "%08X-%X-%08X-%X-%X-%X^", swappedEndian(pRec->sIp), pRec->sPort, swappedEndian(pRec->dIp), pRec->dPort, pRec->nCount, pRec->nTag);
+        snprintf(cThisNode, sizeof(cThisNode), "%08X-%X-%08X-%X-%X-%X-%llX^",
+                 swappedEndian(pRec->sIp), pRec->sPort, swappedEndian(pRec->dIp),
+                 pRec->dPort, pRec->nCount, pRec->nTag,
+                 (unsigned long long)pRec->nObservedBytes);
 
-        int nMaxWrite = N_SENDBUF_SIZE - strlen(lpSendBuf);
+        int nMaxWrite = bufSize - strlen(lpSendBuf);
 
         if (nMaxWrite <= strlen(cThisNode)+strlen("EOF"))
         {
-            pr_info("tarakernel: ******* WARNING ******* Buffer is too small to hold traffic info.. Increase from current %d or chop it up.\n", N_SENDBUF_SIZE);
+            pr_info("tarakernel: ******* WARNING ******* Buffer is too small to hold traffic info.. Increase from current %d or chop it up.\n", bufSize);
             break;
         }
 
@@ -195,9 +200,13 @@ void sendTrafficReport()
     }
     pSetup->bTrafficReportsBeingHandled = true;
 
-    char *lpSendBuf = kmalloc(N_SENDBUF_SIZE, GFP_KERNEL);
+    char *lpSendBuf = kmalloc(TRAFFIC_SENDBUF_SIZE, GFP_KERNEL);
+    if (!lpSendBuf) {
+        pSetup->bTrafficReportsBeingHandled = false;
+        return;
+    }
 
-    if (getTrafficReport(lpSendBuf, N_SENDBUF_SIZE))
+    if (getTrafficReport(lpSendBuf, TRAFFIC_SENDBUF_SIZE))
     {
         //pr_warn("tarakernel: About to send: %s\n", lpSendBuf);
     	send_to_user(lpSendBuf);

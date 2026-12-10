@@ -762,8 +762,14 @@ ALTER TABLE setup ADD COLUMN publicIP int(10) unsigned DEFAULT NULL AFTER adminI
 UPDATE setup SET publicIP = adminIP WHERE publicIP IS NULL AND adminIP IS NOT NULL;
 UPDATE setup SET dbVersion = 105;
 
+#version 106 (261210)
+# Observed TCP bytes per flow at the hook (not on-wire billing totals).
+# NULL when any part of a row has unknown byte coverage.
+ALTER TABLE traffic ADD COLUMN observedBytes BIGINT UNSIGNED NULL AFTER count;
+UPDATE setup SET dbVersion = 106;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 106;
+#update setup set dbVersion = 107;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

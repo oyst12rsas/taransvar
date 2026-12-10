@@ -32,9 +32,10 @@ my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
 # The reviewed range includes separating the NetBird management address from
-# the default-route address (setup.publicIP).
+# the default-route address (setup.publicIP), and the nullable
+# traffic.observedBytes column (106).
 # Future versions must be reviewed before enabling unattended execution.
-my $reviewed_through = 105;
+my $reviewed_through = 106;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
@@ -75,6 +76,8 @@ my $ok = eval {
                 if $guard_sql =~ /\b(?:DROP|DELETE|TRUNCATE|RENAME)\b/i;
             if ($target == 103 && $statement =~ /^ALTER TABLE partnerRouter ADD COLUMN ipCategory\b/i) {
                 add_column($dbh, 'partnerRouter', 'ipCategory', $statement, "enum('public','administrative')", 'public');
+            } elsif ($target == 106 && $statement =~ /^ALTER TABLE traffic ADD COLUMN observedBytes\b/i) {
+                add_nullable_column($dbh, 'traffic', 'observedBytes', $statement, qr/^bigint(?:\(20\))? unsigned$/);
             } else {
                 $dbh->do($statement);
             }
@@ -97,6 +100,24 @@ my $error = $@;
 $dbh->selectrow_array('SELECT RELEASE_LOCK(?)', undef, $lock);
 $dbh->disconnect;
 die "DB migration stopped: $error" unless $ok;
+
+# MySQL has no ADD COLUMN IF NOT EXISTS: add the column only when it is missing,
+# then check that an existing column has the expected nullable type.
+sub add_nullable_column {
+    my ($dbh, $table, $column, $statement, $type_pattern) = @_;
+    my $metadata_sql = <<'SQL';
+SELECT COLUMN_TYPE, IS_NULLABLE
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+SQL
+    my $definition = $dbh->selectrow_arrayref($metadata_sql, undef, $table, $column);
+    unless ($definition) {
+        $dbh->do($statement);
+        $definition = $dbh->selectrow_arrayref($metadata_sql, undef, $table, $column);
+    }
+    die "Unexpected definition for $table.$column\n"
+        unless $definition && lc($definition->[0]) =~ $type_pattern && $definition->[1] eq 'YES';
+}
 
 # The migration lock serializes schema checks and changes across upgrade runs.
 sub add_column {

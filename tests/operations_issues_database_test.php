@@ -8,6 +8,7 @@ $conn=new mysqli('127.0.0.1','root',getenv('ISSUE_TEST_PASSWORD') ?: '', '', (in
 $conn->query('CREATE DATABASE IF NOT EXISTS tarasec_issue_test'); $conn->select_db('tarasec_issue_test');
 $conn->query('DROP TABLE IF EXISTS issueReport'); $conn->query('DROP TABLE IF EXISTS issue'); $conn->query('DROP TABLE IF EXISTS setup');
 $conn->query('DROP TABLE IF EXISTS partnerRouter'); $conn->query('CREATE TABLE partnerRouter (routerId INT PRIMARY KEY, ip INT UNSIGNED, nettmask INT UNSIGNED)'); // Migration 103 alters this existing table.
+$conn->query('DROP TABLE IF EXISTS traffic'); $conn->query('CREATE TABLE traffic (trafficId INT PRIMARY KEY, `count` INT UNSIGNED NOT NULL DEFAULT 1)'); // Migration 106 alters this existing table.
 $conn->query('CREATE TABLE setup (dbVersion INT, globalDb1ip INT UNSIGNED, adminIP INT UNSIGNED, isGlobalDbServer BIT(1) NOT NULL DEFAULT b\'0\')'); $conn->query('INSERT INTO setup (dbVersion) VALUES (99)');
 $item=['key'=>'service:test.service','incarnation'=>str_repeat('a',32),'discovered_at'=>100,'last_seen_at'=>100,'checked_at'=>100,'description'=>'Failed <script>','status'=>'open','verification'=>'service','next_action_at'=>100,'history'=>[['event_id'=>1,'at'=>100,'kind'=>'discovered','detail'=>'Failed']]];
 if (storeOperationsIssues($conn,'100.68.165.190',['issues'=>[$item]]) !== []) throw new Exception('Old schema must skip ingestion');

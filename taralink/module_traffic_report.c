@@ -383,11 +383,13 @@ if (mysql_stmt_bind_param(stmtSelect, bindSelectParam) != 0) {
 
 
 MYSQL_STMT *stmtInsert;
-MYSQL_BIND bindInsert[6];
+MYSQL_BIND bindInsert[7];
+unsigned long long observedBytes = 0;
+TARASEC_MY_BOOL observedBytesUnknown = 1;
 const char *sqlInsert =
     "INSERT INTO traffic "
-    "(ipFrom, portFrom, ipTo, portTo, count, tag, lastSeen) "
-    "VALUES (?, ?, ?, ?, ?, ?, NOW())";
+    "(ipFrom, portFrom, ipTo, portTo, count, tag, observedBytes, lastSeen) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, NOW())";
 
 stmtInsert = mysql_stmt_init(conn);
 if (!stmtInsert) {
@@ -426,6 +428,11 @@ bindInsert[4].is_unsigned = 1;
 bindInsert[5].buffer_type = MYSQL_TYPE_LONG;
 bindInsert[5].buffer = &tag;
 bindInsert[5].is_unsigned = 1;
+
+bindInsert[6].buffer_type = MYSQL_TYPE_LONGLONG;
+bindInsert[6].buffer = &observedBytes;
+bindInsert[6].is_unsigned = 1;
+bindInsert[6].is_null = &observedBytesUnknown;
 
 if (mysql_stmt_bind_param(stmtInsert, bindInsert) != 0) {
     fprintf(stderr, "Insert bind failed: %s\n", mysql_stmt_error(stmtInsert));
@@ -508,13 +515,23 @@ if (mysql_stmt_bind_result(stmtSelect, bindSelectResult) != 0) {
 		 * during rolling upgrades; cFields[6..9] remain available for schema-
 		 * aware handling without losing the traffic/conntrack correlation.
 		 */
-		if (token != NULL || (n != 6 && n != 10))
+		if (token != NULL || (n != 6 && n != 7 && n != 10))
 		{
-			printf("***** ERROR ****** Invalid traffic record field count %d (expected 6 or 10). Skipping record: %s\n", n, cBackup);
+			printf("***** ERROR ****** Invalid traffic record field count %d (expected 6, 7 or 10). Skipping record: %s\n", n, cBackup);
 		}
 		else
 		{
 			char *end;
+
+			/* Seven fields include observed bytes. Legacy records have unknown totals. */
+			observedBytesUnknown = 1;
+			if (n == 7) {
+				errno = 0;
+				observedBytes = strtoull(cFields[6], &end, 16);
+				if (errno == 0 && *end == '\0' &&
+				    strspn(cFields[6], "0123456789abcdefABCDEF") == strlen(cFields[6]))
+					observedBytesUnknown = 0;
+			}
 
 			ip_from = strtoul(cFields[0], &end, 16);
 			if (*cFields[0] == '\0' || *end != '\0') {
@@ -641,8 +658,12 @@ if (mysql_stmt_bind_result(stmtSelect, bindSelectResult) != 0) {
 			if (nUpdateTrafficId)
 			{
 				char cSql[400];
-				sprintf(cSql, "update traffic set count = count + 0x%s, lastSeen = now() where trafficId = %d", 
-						cFields[4], nUpdateTrafficId);
+				char bytes[32] = "NULL";
+				if (!observedBytesUnknown)
+					snprintf(bytes, sizeof(bytes), "%llu", observedBytes);
+				snprintf(cSql, sizeof(cSql), "UPDATE traffic SET count = count + %lu, "
+				         "observedBytes = observedBytes + %s, lastSeen = NOW() WHERE trafficId = %u",
+				         count, bytes, nUpdateTrafficId);
 				nUpdates++;
 
 				if (!mysql_query(conn, cSql)){
