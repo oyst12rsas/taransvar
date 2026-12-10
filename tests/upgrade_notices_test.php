@@ -48,7 +48,9 @@ ensure(autoView(array_replace($healthy,['timer_active'=>'inactive']),$now)['colo
 ensure(autoView(array_replace($healthy,['service_result'=>'exit-code']),$now)['color']==='red','Failed service must be red');
 ensure(autoView(array_replace($healthy,['checked_at'=>$now-301]),$now)['color']==='yellow','Old report must be yellow');
 ensure(autoView(array_replace($healthy,['last_run_age_seconds'=>37*3600]),$now)['color']==='yellow','Overdue daily run must be yellow');
-ensure(autoView(array_replace($healthy,['scheduler_status'=>'waiting']),$now)['color']==='yellow','Withheld rollout must be visible');
+$waiting=autoView(array_replace($healthy,['scheduler_status'=>'waiting']),$now);
+ensure($waiting['color']==='green'&&str_contains($waiting['message'],'waiting for rollout permission'),'Withheld rollout is shown without a warning dot');
+ensure(autoView(array_replace($healthy,['scheduler_status'=>'superseded']),$now)['color']==='green','A failed run superseded by a later verified upgrade is not red');
 ensure(autoView(array_replace($healthy,['service_active'=>'activating']),$now)['color']==='green','Running must be identified');
 $combined = taraSecUpgradeView(['software'=>['version'=>999,'automatic_upgrade'=>['enrolled'=>false,'checked_at'=>$now]]]);
 // Red means not being upgraded; policy-skipped tasks and enrolled units' release notices are not failures.

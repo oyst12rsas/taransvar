@@ -155,6 +155,8 @@ verify($b!==null&&str_contains($b['message'],'Blocked by: Bravo (Not running the
 $b=upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.3']);
 verify($b['severity']==='red'&&str_starts_with($b['message'],'This test unit holds fleet upgrades')&&str_contains($b['message'],'Also blocking: Bravo')&&!str_contains($b['message'],'Also blocking: Charlie'),'A blocking test unit is told it holds the fleet, and who else does');
 verify(str_contains(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.1'])['message'],'This test unit is ready'),'A ready test unit is told it waits for the others');
+verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9'])['severity']==='green'&&upgradeRolloutBlockers(array_replace($bp,[]),array_replace($bs,['failing'=>['100.68.5.3'=>true]]),$bu,['100.68.9.9'])['severity']==='green','Problems on other units are information on a fleet unit, not a warning');
+verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.1'])['severity']==='green','A ready test unit waiting for others gets no warning');
 verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9'],false)===null,'A unit outside managed upgrades gets no rollout blocker');
 verify(upgradeRolloutBlockers($bp,array_replace($bs,['stable_revision'=>str_repeat('c',40)]),$bu,['100.68.9.9'])===null,'Nothing blocks once the candidate is promoted');
 verify(str_contains(upgradeRolloutBlockers(array_replace($bp,['paused'=>true]),$bs,$bu,['100.68.9.9'])['message'],'paused'),'A paused rollout is named as the blocker');

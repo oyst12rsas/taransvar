@@ -32,6 +32,27 @@ class CollectorTest(unittest.TestCase):
             self.assertNotIn('private', json.dumps(result))
             self.assertNotIn('must-not-leak', json.dumps(result))
 
+    def test_later_verified_upgrade_supersedes_failed_nightly_run(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.enrolled_root(temp)
+            state = root/'var/lib/tarasec/upgrade/state.json'
+            state.parent.mkdir(parents=True)
+            failed = {'UnitFileState':'enabled','ActiveState':'failed','Result':'exit-code','ExecMainExitTimestampMonotonic':'0'}
+            # Nightly failed, then a manual run verified the release afterwards.
+            state.write_text(json.dumps({'managed_upgrade': {'status':'verified','verified_at':5000,'scheduler':{'status':'blocked','checked_at':4000}}}))
+            result = module.collect(root, lambda unit, prop: failed[prop], now=6000)
+            self.assertEqual(result['service_result'], 'success')
+            self.assertEqual(result['service_active'], 'inactive')
+            self.assertEqual(result['scheduler_status'], 'superseded')
+            # A failure after the verified run stays a failure.
+            state.write_text(json.dumps({'managed_upgrade': {'status':'verified','verified_at':3000,'scheduler':{'status':'blocked','checked_at':4000}}}))
+            result = module.collect(root, lambda unit, prop: failed[prop], now=6000)
+            self.assertEqual(result['scheduler_status'], 'blocked')
+            # Not verified: nothing is superseded.
+            state.write_text(json.dumps({'managed_upgrade': {'status':'failed','verified_at':5000}}))
+            result = module.collect(root, lambda unit, prop: failed[prop], now=6000)
+            self.assertEqual(result['service_result'], 'exit-code')
+
     def enrolled_root(self, temp):
         root = Path(temp)
         policy = root/'etc/tarasec/managed-upgrade.json'

@@ -141,8 +141,9 @@ function taraSecAutomaticUpgradeView(array $status, ?int $now = null): array
     $age = $a['last_run_age_seconds'] ?? null;
     if (!is_numeric($age) || $age < 0 || $age > 36*3600)
         return $view('yellow', 'timer active, but no completed run within 36 hours.');
+    // Waiting for the staged rollout or an idle node is normal: shown, not a warning.
     if (($a['scheduler_status'] ?? '') === 'waiting')
-        return $view('yellow', 'timer active; waiting for rollout permission or an idle node.');
+        return $view('green', 'timer active; waiting for rollout permission or an idle node.');
     if (($a['service_result'] ?? '') !== 'success') return $view('yellow', 'last run result unavailable.');
     return $view('green', 'daily timer enabled and active; recent maintenance run completed.');
 }
