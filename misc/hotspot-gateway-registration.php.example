@@ -1,0 +1,4 @@
+<?php
+// Install as /etc/tarasec/hotspot-gateway-registration.php after restricting
+// access to the dedicated TCP 8091 listener through NetBird policy.
+return ['server_ip' => '100.68.126.0'];

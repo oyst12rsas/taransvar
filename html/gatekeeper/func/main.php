@@ -42,8 +42,8 @@ function main()
 			$age = (int)$local['seconds_since'];
 			print '<table><tr><td><a href="index.php?f=unitsMore">Status details</a></td><td>'.getServerStatus($age, $local['status'], 0).'</td></tr></table>';
 			$status = json_decode($local['status'], true);
-			if (is_array($status) && count(collectUnitIssues($status, $age)))
-				printUnitIssues($status, $age);
+			if (is_array($status) && count(collectUnitIssues($status, $age, 'local')))
+				printUnitIssues($status, $age, 'local');
 		} else {
 			print '<p><a href="index.php?f=unitsMore"><img src="img/yellow_dot.png" alt="Status unavailable"> Status unavailable for this computer</a></p>';
 		}

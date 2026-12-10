@@ -203,6 +203,34 @@ fixed systemd metadata and startup executable access; full command arguments
 and log contents are never submitted. Interpreter/mount restrictions may still
 need a subsequent reviewed diagnostic; do not claim the root cause without proof.
 
+## Server manager findings and VPN firewall narrowing
+
+The operations worker also reads the server manager's assessment
+(`/var/lib/tarasec/agent-status.json`, root-owned and at most 30 minutes old)
+and records each finding as a `security_check:<finding>` issue, for example
+`security_check:broad_vpn_input_acceptance`. A missing or stale assessment is
+not evidence, so it neither opens nor closes issues. An issue closes only when a
+fresh assessment stops reporting it.
+
+For a broad VPN INPUT finding the model uses the read-only `firewall_input`
+diagnostic: IPv4/IPv6 INPUT rules with packet counters, `iptables -S INPUT`,
+TCP/UDP listeners and the configured `WAN_INTERFACE` and `SSH_PORT`. It then
+proposes the narrowing as commands, one per step, each with the exact restore
+command as its recovery plan:
+
+1. insert explicit ACCEPT rules on the VPN interface for the ports that carry traffic;
+2. delete the exact `-A INPUT -i <interface> -j ACCEPT` rule (IPv4 and IPv6 separately);
+3. set the IPv6 INPUT policy to DROP once the explicit IPv6 rules exist;
+4. persist with `netfilter-persistent save`.
+
+Every command goes through command approvals (`docs/OPERATIONS_COMMAND_APPROVALS.md`),
+so the operator approves each step. Risk alone is not a reason to report a
+blocker, because leaving the VPN interface fully open is also a risk. Chain
+flushes stay blocked by the base rule pack, and rules must not bypass the SSH
+gate chains for `SSH_PORT`. The command action exists only where commands
+are enabled (demo mode). In other modes the worker cannot run these steps, and
+the change stays with the operator.
+
 Add this to the Flowise Response Prompt (the worker also supplies it):
 Allow action diagnostic in addition to report, procedure and reboot. For a
 diagnostic action include diagnostic as an exact name from Read-only diagnostics.
@@ -490,6 +518,14 @@ and TaraLink running. Missing DB receipt keeps verification pending and prevents
 another reboot; it never becomes a successful reboot merely because systemctl
 returned zero. A custom root-owned executable may replace this functional probe.
 
+An operator at an interactive root-authorized terminal may explicitly request an
+immediate reboot with `sudo tarasec reboot --operator-request`. This bypasses only
+the quiet-period and interactive-session-idle checks. The OS reboot marker,
+kernel/boot readiness checks, trusted verification probe, maintenance mode,
+pending-command guard and daily reboot limit still apply. The request and bypass
+are recorded in the local operations audit and reboot checkpoint. Automated
+reboots never use this override.
+
 Upgrade **both** the node worker and central feed. Install the minute reporter
 bridge so reports include `operationsAgent.boot_id`. Existing pilot configuration,
 node-specific activity enrollment and observer acceptance remain required:
@@ -652,6 +688,22 @@ Gatekeeper unit details show status, discovery, blockers, next action and the mo
 recent 16 centrally received lifecycle events. Complete history can be queried
 from `issueReport` ordered by `reportId`.
 
+### Issue catalog: ignore, handle locally or send to the AI
+
+`misc/operations_issue_catalog.json` gives each issue key an action: `ignore`
+(shown, not worked on), `handle_locally` (a named local handler, no AI) or
+`send_inhouse_ai` (the AI this unit is configured to use). Each entry also says
+how to fix the issue by hand; the model gets that text for its focus issue.
+Keys without an entry go to the AI. The shipped defaults send every issue to the
+AI except `being_tested` upgrade tasks, so behaviour only changes when a unit
+adds a local catalog in `/etc/tarasec/operations-issue-catalog.json`. That file
+can override actions per key or per role, add keys and define handlers, which
+are fixed root-owned commands. A failed handler escalates to the AI after
+`escalate_after` attempts. Issues close only on a fresh check, as before. Each
+issue's `action` and the local catalog's entry and handler names are reported;
+handler commands stay on the unit. Upgrade tasks withheld by the daily upgrade
+now become `upgrade_task:<task>` issues. All entries: `docs/ISSUES.md`.
+
 ### Deployment order
 
 1. Update the DB checkout and apply the additive migration using
@@ -762,6 +814,16 @@ DB assessment verifies the deployed release. No SSH bypass is added. See
 The deployment inventory recognizes root minute reporting jobs in root’s crontab, `/etc/crontab`, and valid files under `/etc/cron.d`. A reporter scheduled in `/etc/cron.d/tarasec-status` does not need a duplicate root crontab entry. Schedule detection does not prove database receipt.
 
 Under measured disk pressure, the agent performs log rotation, package-cache cleanup, then upgrade database-dump retention if pressure persists. This housekeeping runs before model scheduling and reboot quiet-time checks in demo and production maintenance modes. It retains the two newest dumps bearing a completion marker under `/var/lib/tarasec/upgrade/backups` (only the newest one at or above `resource_protection.disk_critical_percent`, default 90%), counting both standard (`YYYYMMDDTHHMMSS.ffffffZ`) and managed (`daily-<epoch>`) backup folders and ordering them by when the dump was written, leaves incomplete dumps and configuration backups intact, and skips pruning while the standard upgrade lock is held. A completion marker is not a restore test. Cleanup counts and bytes are recorded in `last_log_rotation.upgrade_backup_cleanup`.
+
+## Request size
+
+The model endpoint rejects large requests with HTTP 413. The node keeps each
+request under `max_prompt_bytes` in `/etc/tarasec/operations-agent.json`
+(default 26000, minimum 8000), measured as the JSON body it sends. When a
+request would be larger, long strings in the evidence, diagnostic results and
+previous task state are clipped step by step (4000 down to 200 characters, each
+marked `...[N chars clipped]`). Open issues are clipped last, and the focus
+issue is also restated near the end of the request, where small models look.
 
 ## Routine and escalated tiers
 

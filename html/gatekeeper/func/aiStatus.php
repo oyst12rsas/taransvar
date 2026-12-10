@@ -114,14 +114,31 @@ function aiStatusIssues($secondsSince, $status)
     return $issues;
 }
 
-function aiStatusAppendServer(&$lines, $name, $ip, $reportedAt, $secondsSince, $rawStatus, $kind)
+function aiStatusAddress($value)
+{
+    if (is_int($value) || (is_string($value) && preg_match('/^\d{1,10}$/D', $value))) {
+        $number = (float)$value;
+        if ($number > 0 && $number <= 4294967295) return long2ip((int)$number);
+    }
+    return is_string($value) && filter_var($value, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? $value : '';
+}
+
+function aiStatusAppendServer(&$lines, $name, $ip, $adminIp, $publicIp, $reportedAt, $secondsSince, $rawStatus, $kind)
 {
     $status = json_decode((string)$rawStatus, true);
+    $status = is_array($status) ? $status : [];
+    $reportedPublicIp = aiStatusAddress($status['publicIP'] ?? null);
+    $reportedAdminIp = aiStatusAddress($status['adminIP'] ?? null);
+    $publicIp = $reportedPublicIp ?: aiStatusAddress($publicIp);
+    $adminIp = $reportedAdminIp ?: aiStatusAddress($adminIp);
+    $ip = $adminIp ?: aiStatusAddress($status['ip'] ?? null) ?: $publicIp ?: aiStatusAddress($ip);
     $lines[] = '';
     $lines[] = '============================================================';
     $lines[] = 'SERVER: ' . ($name !== '' ? $name : 'Unnamed');
     $lines[] = 'ROLE: ' . $kind;
     $lines[] = 'IP: ' . ($ip !== '' ? $ip : 'local/not reported');
+    $lines[] = 'ADMIN_IP: ' . ($adminIp !== '' ? $adminIp : 'not reported');
+    $lines[] = 'PUBLIC_IP: ' . ($publicIp !== '' ? $publicIp : 'not reported');
     $lines[] = 'REPORTED_AT: ' . aiStatusScalar($reportedAt);
     $lines[] = 'SECONDS_SINCE_REPORT: ' . aiStatusScalar($secondsSince);
     $lines[] = 'ASSESSMENT:';
@@ -166,6 +183,8 @@ function aiStatus()
         'FIELD NOTES:',
         '- knl, lnk and cron: 1 means running.',
 		'- sshListen: 1 means the configured administrative SSH port is listening; the port number is not reported.',
+		'- IP and ADMIN_IP identify the node through its NetBird management address.',
+		'- ADMIN_IP is the node NetBird address used for management and central reporting; PUBLIC_IP is the default-route source address.',
         '- dmesg and trfc: seconds since newest local record; old data alone does not mean failure.',
 		'- dmesgOk and trfcOk: 1 means the corresponding collection/reporting pipeline is running.',
         '- sqlThrds: current actively running MariaDB threads.',
@@ -178,10 +197,10 @@ function aiStatus()
         '- Absent traffic can be normal on an idle node.',
     );
 
-    $localSql = "SELECT COALESCE(nickname,'Local server') AS name, COALESCE(INET_NTOA(adminIP),'') AS ip, networkStatusChecked AS reported_at, TIMESTAMPDIFF(SECOND,networkStatusChecked,NOW()) AS seconds_since, networkStatus AS status FROM setup LIMIT 1";
+    $localSql = "SELECT COALESCE(nickname,'Local server') AS name, COALESCE(INET_NTOA(NULLIF(adminIP,0)),INET_NTOA(NULLIF(publicIP,0)),'') AS ip, COALESCE(INET_NTOA(NULLIF(adminIP,0)),'') AS admin_ip, COALESCE(INET_NTOA(NULLIF(publicIP,0)),'') AS public_ip, networkStatusChecked AS reported_at, TIMESTAMPDIFF(SECOND,networkStatusChecked,NOW()) AS seconds_since, networkStatus AS status FROM setup LIMIT 1";
     $localResult = $conn->query($localSql);
     if ($localResult && ($row = $localResult->fetch_assoc())) {
-        aiStatusAppendServer($lines, (string)$row['name'], (string)$row['ip'], $row['reported_at'], $row['seconds_since'], $row['status'], 'local server');
+        aiStatusAppendServer($lines, (string)$row['name'], (string)$row['ip'], (string)$row['admin_ip'], (string)$row['public_ip'], $row['reported_at'], $row['seconds_since'], $row['status'], 'local server');
         $localResult->free();
     }
 
@@ -189,7 +208,7 @@ function aiStatus()
     $partnerResult = $conn->query($partnerSql);
     if ($partnerResult) {
         while ($row = $partnerResult->fetch_assoc()) {
-            aiStatusAppendServer($lines, (string)$row['name'], (string)$row['ip'], $row['reported_at'], $row['seconds_since'], $row['status'], 'partner router');
+            aiStatusAppendServer($lines, (string)$row['name'], (string)$row['ip'], '', '', $row['reported_at'], $row['seconds_since'], $row['status'], 'partner router');
         }
         $partnerResult->free();
     }

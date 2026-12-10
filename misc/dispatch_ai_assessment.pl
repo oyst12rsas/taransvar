@@ -6,7 +6,9 @@ use Fcntl qw(:flock);
 my $pending = '/run/tarasec-ai.pending';
 my $lastRun = '/run/tarasec-ai.last';
 my $lockFile = '/run/tarasec-ai-dispatch.lock';
+my $failures = '/run/tarasec-ai.failures';
 my $cooldown = $ENV{TARASEC_AI_COOLDOWN_SEC} || 300;
+my $maxCooldown = 3600;
 
 exit 0 unless -s $pending;
 
@@ -22,8 +24,24 @@ if (-e $lastRun) {
     $last = int($v || 0);
 }
 
-if ($last && ($now - $last) < $cooldown) {
-    print "AI assessment pending; cooldown has ".($cooldown - ($now - $last))." seconds left.\n";
+# A failed run keeps the trigger pending. Without counting the attempt, the
+# one-minute timer retried a failing assessment every minute; back off instead.
+my $failed = 0;
+if (open(my $ff, '<', $failures)) {
+    my $v = <$ff>;
+    close($ff);
+    $failed = int($v || 0);
+}
+sub backoff {
+    my ($n) = @_;
+    $n = 10 if $n > 10;
+    my $wait = $cooldown * (2 ** $n);
+    return $wait > $maxCooldown && $maxCooldown > $cooldown ? $maxCooldown : $wait;
+}
+my $wait = backoff($failed);
+
+if ($last && ($now - $last) < $wait) {
+    print "AI assessment pending; cooldown has ".($wait - ($now - $last))." seconds left.\n";
     exit 0;
 }
 
@@ -34,13 +52,20 @@ if (open(my $pf, '<', $pending)) {
     close($pf);
 }
 
+open(my $lf, '>', $lastRun) or die "Cannot write $lastRun: $!\n";
+print $lf $now."\n";
+close($lf);
+
 my $rc = system('/usr/bin/systemctl', 'start', 'tarasec-ai.service');
 if ($rc == 0) {
     unlink $pending;
-    open(my $lf, '>', $lastRun) or die "Cannot write $lastRun: $!\n";
-    print $lf $now."\n";
-    close($lf);
+    unlink $failures;
     print "Triggered TaraSec AI assessment for queued events:\n$queued";
 } else {
-    warn "Could not start tarasec-ai.service; pending trigger retained.\n";
+    $failed++;
+    open(my $ff, '>', $failures) or die "Cannot write $failures: $!\n";
+    print $ff $failed."\n";
+    close($ff);
+    my $next = backoff($failed);
+    warn "tarasec-ai.service failed ($failed in a row); pending trigger retained, next try in about ${next}s.\n";
 }

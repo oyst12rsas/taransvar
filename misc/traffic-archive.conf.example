@@ -1,0 +1,6 @@
+# Copy to /etc/tarasec-traffic-archive.conf (root, mode 0600).
+RETENTION_DAYS=1
+BATCH_ROWS=5000
+MAX_BATCHES=12
+ARCHIVE_TARGET=archive-upload@archive.example
+ARCHIVE_KEY=/root/.ssh/tarasec_archive_ed25519

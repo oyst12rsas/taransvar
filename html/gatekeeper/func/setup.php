@@ -4,9 +4,13 @@
 
 function getUpdateSetupIp($lpField, $lpIp, $cConn)
 {
-	$szNewIp = (isset($_GET[$lpIp]) && filter_var($_GET[$lpIp], FILTER_VALIDATE_IP)?"inet_aton('".$_GET[$lpIp]."')":"NULL");
-	$szSQL = "update setup set $lpField = $szNewIp;\n";
-	$cConn->query($szSQL) or die ("Error in sql: $szSQL");//mysql_error());
+	$allowed = array('adminIP', 'publicIP', 'internalIP', 'nettmask', 'globalDb1ip', 'globalDb2ip', 'globalDb3ip');
+	if (!in_array($lpField, $allowed, true)) throw new RuntimeException('Invalid setup IP field.');
+	$value = isset($_GET[$lpIp]) && filter_var($_GET[$lpIp], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+		? $_GET[$lpIp] : null;
+	$stmt = $cConn->prepare("UPDATE setup SET `$lpField` = INET_ATON(?)");
+	$stmt->bind_param('s', $value);
+	$stmt->execute();
 }
 
 function getUpdateIntField($lpField, $szVal, $cConn)
@@ -35,14 +39,15 @@ function updateSetupString($lpField, $szVal, $conn)
 
 function saveSetupNew()
 {
-	if (!filter_var($_GET["ip"], FILTER_VALIDATE_IP) || !filter_var($_GET["intIp"], FILTER_VALIDATE_IP) || !filter_var($_GET["nett"], FILTER_VALIDATE_IP))
+	if (!filter_var($_GET["adminIp"], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || !filter_var($_GET["intIp"], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || !filter_var($_GET["nett"], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4))
 	{
 		print "Error in one of the IP addresses! Saving anyway<br>";
 	}
 		
         print "Should save......";
 	$cConn = getConnection();
-	getUpdateSetupIp("adminIp", 			"ip", $cConn);
+	getUpdateSetupIp("adminIP", 			"adminIp", $cConn);
+	getUpdateSetupIp("publicIP", 			"publicIp", $cConn);
 	getUpdateSetupIp("internalIP", 			"intIp", $cConn);
 	getUpdateSetupIp("nettmask", 			"nett", $cConn);
 
@@ -106,7 +111,7 @@ function setup()
     }
 
     print "<h2>Setup</h2>";
-	$szSQL = "select adminIp, inet_ntoa(adminIp) as adminIpA, inet_ntoa(internalIP) as internalIP, inet_ntoa(nettmask) as nettmask, 
+	$szSQL = "select adminIp, inet_ntoa(adminIp) as adminIpA, inet_ntoa(publicIP) as publicIPA, inet_ntoa(internalIP) as internalIP, inet_ntoa(nettmask) as nettmask,
 		statusIntervalSec, if(showStatus,1,0) as showStatus, ifnull(blockIncomingTaggedTrafficThreshold,0) as threshold,
 		ifnull(blockSshThreshold,0) as sshThreshold, showPreRoutePartner, showPreRouteNonPartner, 
 		showForwardPartner, showForwardNonPartner, showUrgentPtrUsage, showOwnerless, showOther, showNew1, showNew2, doTagging, doReportTraffic, doInspection, doBlocking, doOther, 
@@ -129,7 +134,8 @@ function setup()
 	        <tr><td>
                 <?php if (isset($_SESSION["userid"])) print '<a href="index.php?f=logout">Logout</a>'; else print "Not logged in"; ?>
 	        <table>
-                <tr><td>External IP</td><td><input name="ip" value="<?php print $row["adminIpA"]; ?>"></td></tr>
+                <tr><td>Administrative IP (NetBird)</td><td><input name="adminIp" value="<?php print $row["adminIpA"]; ?>"></td></tr>
+                <tr><td>Public IP (default route)</td><td><input name="publicIp" value="<?php print $row["publicIPA"]; ?>"></td></tr>
                 <tr><td>Internal IP</td><td><input name="intIp" value="<?php print $row["internalIP"]; ?>"></td></tr>
                 <tr><td>Nettmask</td><td><input name="nett" value="<?php print $row["nettmask"]; ?>"></td></tr>
                 <tr><td>Status interval</td><td><input name="statusinterval" value="<?php print $row["statusIntervalSec"]; ?>"></td></tr>

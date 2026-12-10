@@ -606,8 +606,9 @@ class UpgradeTests(unittest.TestCase):
                 raise error
             return Mock(stdout='99' if 'taransvar' in argv else '1024')
         with patch.object(u.shutil, 'which', side_effect=lambda name:name), patch.object(u.shutil,'disk_usage',return_value=Mock(free=1024**3)), patch.object(u, 'run', side_effect=execute) as run:
-            with self.assertRaises(u.subprocess.CalledProcessError):
+            with self.assertRaises(u.DatabaseStepError) as caught:
                 u.apply_feature('database', self.root / 'backup')
+        self.assertEqual(caught.exception.safe_reason, 'Database backup failed (exit 1)')
         self.assertEqual(run.call_count, 3)
         self.assertEqual(run.call_args.args[0][0], 'mariadb-dump')
         self.assertFalse((self.root/'backup/taransvar.sql.partial').exists())
@@ -926,6 +927,29 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(u.MODE.read_text(), 'demo\n')
         self.assertIn('--interactive --mode production', output.getvalue())
 
+    def test_standalone_upgrades_core_without_enrolling_or_contacting_rollout(self):
+        import managed_upgrade
+        features = (('runtime', 'Runtime', {'node'}), ('operations', 'Operations', {'node'}))
+        policy = self.root/'managed-upgrade.json'
+        for enrolled in (False, True):
+            with self.subTest(enrolled=enrolled):
+                if enrolled:
+                    policy.touch()
+                with patch.object(managed_upgrade, 'POLICY', policy), \
+                     patch.object(managed_upgrade, 'enroll') as enroll, \
+                     patch.object(u, 'FEATURES', features), \
+                     patch.object(u, 'COMMAND', self.root/'tarasec'), \
+                     patch.object(u.sys.stdin, 'isatty', return_value=False), \
+                     patch('builtins.input', side_effect=AssertionError('Unexpected upgrade prompt')), \
+                     patch.object(u, 'source_revision', return_value='a'*40), patch.object(u, 'apply_feature', return_value=None) as apply, \
+                     patch.object(u.subprocess, 'run') as run, \
+                     patch('sys.stdout', new=io.StringIO()):
+                    self.assertEqual(u.main(['upgrade', '--standalone', '--automatic', '--roles', 'node']), 0)
+                enroll.assert_not_called()
+                run.assert_not_called()
+                apply.assert_called_once()
+                self.assertEqual(apply.call_args.args[0], 'runtime')
+
     def test_runtime_refreshes_installed_manager_ssh_worker_only_when_present(self):
         worker=Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php')
         for present in (True, False):
@@ -1020,6 +1044,21 @@ class OperationsRecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'finish the staged installation'):
                 u.resume_operations(u.load_state())
         activate.assert_not_called()
+
+    def test_unrecorded_local_install_can_start_inspection_without_a_release_receipt(self):
+        before = self.prepare_recovery()
+        del before['features']['operations']
+        u.save(before)
+        with patch.object(u, 'OPERATIONS_LOCK', self.root/'worker.lock'), \
+             patch.object(u, 'activate_operations', return_value={'activation':'active', 'mode':'inspect'}) as activate, \
+             patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.resume_operations(u.load_state()), 0)
+            self.assertEqual(u.resume_operations(u.load_state()), 0)
+        self.assertEqual(activate.call_count, 2)
+        self.assertEqual(activate.call_args.kwargs, {'interactive':True, 'inspection_only':True})
+        record = u.load_state()['features']['operations']
+        self.assertEqual(record['installed_version'], 0)
+        self.assertFalse(record.get('installed_revision'))
 
     def test_running_worker_blocks_configuration(self):
         self.prepare_recovery()

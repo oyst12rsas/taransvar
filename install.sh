@@ -10,6 +10,7 @@ fi
 mkdir -p /root/setup/log
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+bash "$SCRIPT_DIR/misc/install_deployment_mode.sh" /etc/tarasec-deployment-mode "$@" || exit 1
 echo $SCRIPT_DIR
 cd $SCRIPT_DIR
 printf "\nInstalling Taransvar Cyber Solution\n"
@@ -27,7 +28,7 @@ fi
 
 apt-get install -y apache2 perl libdbd-mysql-perl libmariadb-dev libmnl-dev
 apt-get install -y php libapache2-mod-php php-mysql php-curl php-mbstring
-apt-get install -y gcc make pkg-config curl libcurl4-openssl-dev libcjson-dev dhcpdump net-tools conntrack
+apt-get install -y gcc make dkms linux-headers-generic "linux-headers-$(uname -r)" pkg-config curl libcurl4-openssl-dev libcjson-dev dhcpdump net-tools conntrack
 apt-get install -y libdbi-perl libdbd-mysql-perl libjson-perl conntrack dhcpdump isc-dhcp-server
 apt-get install -y whois iptables ipset python3 logrotate
 python3 "$SCRIPT_DIR/misc/configure_log_retention.py"
@@ -143,10 +144,19 @@ bash "$SCRIPT_DIR/misc/install_netbird_management.sh" || exit 1
 bash "$SCRIPT_DIR/misc/install_taralink_service.sh" --core-install || exit 1
 systemctl is-active --quiet taralink.service || exit 1
 
+# Register the current TaraSec kernel source with DKMS and prepare both the
+# running and newest installed kernels before a later OS update/reboot.
+bash "$SCRIPT_DIR/misc/install_tarakernel_dkms.sh" || exit 1
+
 (
     cd misc
     perl startup.pl
 ) || exit 1
+
+# The status reporter checks these collectors on every non-central node. Install
+# them only after the local database and TaraSec runtime are ready so the helper
+# can verify the central-server role before starting either service.
+python3 "$SCRIPT_DIR/misc/install_telemetry_workers.py" || exit 1
 
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" --sync || exit 1

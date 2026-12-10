@@ -36,6 +36,8 @@ if ! command -v apt-get >/dev/null 2>&1; then
     exit 1
 fi
 
+bash "$REPO_ROOT/misc/install_deployment_mode.sh" /etc/tarasec-deployment-mode "$@"
+
 echo
 echo "Checking/installing TaraSec prerequisites..."
 apt-get update
@@ -275,7 +277,7 @@ if [ ! -e /etc/tarasecfw.conf ] || ! grep -Evq '^[[:space:]]*(#|$|AGENT_PUBLIC_N
     cat >> /etc/tarasecfw.conf <<EOF
 # TaraSec local firewall and demo policy
 DBSERVER="100.68.126.0"
-IS_GATEWAY=0
+IS_GATEWAY=1
 WAN_INTERFACE="wt0"
 NETBIRD_CIDR="100.68.0.0/16"
 
@@ -305,6 +307,11 @@ if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$REPO_ROOT/misc/install_agent_approvals.sh" --sync
 else
     echo 'To enable Google-controlled management later, run sudo bash misc/install_agent_approvals.sh --install-secret from the repository checkout.'
+fi
+
+if ! bash "$REPO_ROOT/misc/register_hotspot_gateway.sh"; then
+    echo 'Hotspot Wi-Fi setup will continue. After central setup, retry gateway self-registration with:'
+    printf '  sudo bash %q\n' "$REPO_ROOT/misc/register_hotspot_gateway.sh"
 fi
 
 # openNDS normally offloads established client flows. TaraSec must continue to

@@ -36,6 +36,12 @@ checkOperationsView(strpos(implode(' ', operationsStatusIssues($agent)), 'Decisi
     'Exhausted correction must give an actionable reason');
 checkOperationsView(strpos(operationsStatusDetails($agent), 'inspect &lt;logs&gt;') !== false,
     'Decision feedback must be escaped');
+// A stale assessment names the approval worker's state when the node reports it.
+$staleView = agentStatusView(array('status' => 'stale', 'age_seconds' => 28432, 'worker' => array('timer_activestate' => 'inactive', 'timer_unitfilestate' => 'enabled', 'service_result' => 'success', 'service_last_run_age' => 28400)));
+checkOperationsView(strpos($staleView['reason'], 'approval timer is inactive (enabled)') !== false, 'Stale assessment must name an inactive approval timer');
+$staleView = agentStatusView(array('status' => 'stale', 'age_seconds' => 900, 'worker' => array('timer_activestate' => 'active', 'service_result' => 'exit-code', 'service_execmainstatus' => '1<b>', 'service_last_run_age' => 40)));
+checkOperationsView(strpos($staleView['reason'], 'last worker run failed (exit-code, exit 1b)') !== false, 'Stale assessment must name a failing worker run, sanitised');
+checkOperationsView(agentStatusView(array('status' => 'stale', 'age_seconds' => 900))['reason'] === 'Agent assessment is 900 seconds old.', 'Older nodes without worker state keep the old text');
 echo "Operations status view checks passed.\n";
 
 require __DIR__.'/../html/gatekeeper/func/unitsMore.php';

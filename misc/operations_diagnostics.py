@@ -12,6 +12,7 @@ CATALOG = {
     'storage_summary': 'Measure allocated space under /var/log and /var/lib.',
     'gateway_startup': 'Inspect gateway service execution metadata and executable accessibility.',
     'ssh_access': 'Read SSH listening/authentication settings, TCP listeners, IPv4/IPv6 filter rules and the app SSH window set. No changes, credentials or command execution from report text.',
+    'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
 }
 
 
@@ -107,11 +108,47 @@ def ssh_access(run):
             'note': 'Existing SSH sessions can survive closure. These observations do not prove a new connection is rejected, nor authorize changes to access.'}
 
 
+def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
+    """Evidence for replacing a broad VPN INPUT accept with explicit rules. Read-only."""
+    def collect(argv):
+        try:
+            result = run(argv, 10)
+            # ss and iptables -L pad columns with runs of spaces; they carry no
+            # information and made this evidence too large for the model request.
+            output = re.sub(r'[ \t]+', ' ', result.get('output', ''))
+            return {'exit_code': result['exit_code'], 'output': output[:8000],
+                    'truncated': len(output) > 8000}
+        except OSError:
+            return {'exit_code': 127, 'output': 'Diagnostic executable unavailable.', 'truncated': False}
+    interface, ssh_port = 'wt0', '22'
+    try:
+        for line in conf.read_text(errors='replace').splitlines():
+            key, _, value = line.strip().partition('=')
+            value = value.strip().strip('"\'')
+            if key == 'WAN_INTERFACE' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', value):
+                interface = value
+            elif key == 'SSH_PORT' and re.fullmatch(r'[0-9]{1,5}', value):
+                ssh_port = value
+    except OSError:
+        pass
+    return {'vpn_interface': interface, 'ssh_port': ssh_port,
+            'ipv4_input': collect(['/usr/sbin/iptables', '-L', 'INPUT', '-v', '-n', '-x', '--line-numbers']),
+            'ipv6_input': collect(['/usr/sbin/ip6tables', '-L', 'INPUT', '-v', '-n', '-x', '--line-numbers']),
+            'ipv4_rules': collect(['/usr/sbin/iptables', '-S', 'INPUT']),
+            'ipv6_rules': collect(['/usr/sbin/ip6tables', '-S', 'INPUT']),
+            'listeners': collect(['/usr/bin/ss', '-lntupH']),
+            'note': ('Counters show traffic since the rules were loaded. A listener bound to 0.0.0.0, [::] '
+                     'or the VPN address is reachable over the VPN interface. SSH_PORT is governed by the '
+                     'SSH gate chains; do not add rules that bypass them.')}
+
+
 def diagnose(name, run):
     if name not in CATALOG:
         raise ValueError('Unknown read-only diagnostic')
     if name == 'ssh_access':
         return ssh_access(run)
+    if name == 'firewall_input':
+        return firewall_input(run)
     if name == 'deployment_status':
         from operations_deployment import deployment_inventory
         return deployment_inventory(run)

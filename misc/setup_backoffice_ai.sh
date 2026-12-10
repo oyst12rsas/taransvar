@@ -33,6 +33,11 @@ install_ai_worker() {
     install -m 0755 "$SCRIPT_DIR/$name" "/root/taransvar/perl/$name"
 }
 
+install_ai_trace_helper() {
+    install -d -m 0755 /root/taransvar/perl
+    install -m 0644 "$SCRIPT_DIR/request_trace.pm" /root/taransvar/perl/request_trace.pm
+}
+
 case "$ROLE" in
     db)
         install -d -o root -g syslog -m 0750 /var/log/tarasec
@@ -50,6 +55,7 @@ case "$ROLE" in
         # systemd runs the deployed copies below /root/taransvar/perl, not the
         # source checkout in ~/taransvar/misc. Keep those worker copies current.
         install_ai_worker request-AI.pl
+        install_ai_trace_helper
         install_ai_worker persist_ai_candidates.pl
         install_ai_worker remote_syslog_normalizer.pl
         install_ai_worker queue_ai_assessment.pl

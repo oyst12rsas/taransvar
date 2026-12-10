@@ -219,13 +219,40 @@ sub agentStatusForReport {
 		unless ref($value) eq "HASH" && defined($value->{checked_at}) &&
 		$value->{checked_at} =~ /^\d+$/;
 	my $age = $now - $value->{checked_at};
-	return { status => "stale", age_seconds => $age }
+	return { status => "stale", age_seconds => $age, worker => approvalWorkerState($now) }
 		if $age > 180 || $age < -60;
 	$value->{age_seconds} = $age < 0 ? 0 : $age;
 	return $value;
 }
 
+# Why the snapshot stopped refreshing: the approval worker's timer and last run.
+# Read-only systemd properties; no journal text, which can contain secrets.
+sub approvalWorkerState {
+	my ($now) = @_;
+	my %state;
+	for my $unit (["timer", "tarasec-agent-approvals.timer", "ActiveState,UnitFileState"],
+	              ["service", "tarasec-agent-approvals.service", "ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp"]) {
+		my ($key, $name, $props) = @$unit;
+		open(my $fh, "-|", "systemctl", "show", $name, "--no-pager", "--property=$props") or next;
+		while (my $line = <$fh>) {
+			chomp $line;
+			my ($prop, $val) = split(/=/, $line, 2);
+			next unless defined $val && length $val;
+			$val = substr($val, 0, 40);
+			if ($prop eq "ExecMainExitTimestamp") {
+				my $epoch = `date -d "$val" +%s 2>/dev/null`;
+				$state{service_last_run_age} = $now - $epoch if defined $epoch && $epoch =~ /^\d+$/;
+			} else {
+				$state{$key . "_" . lc($prop)} = $val;
+			}
+		}
+		close($fh);
+	}
+	return \%state;
+}
+
 sub statusDeploymentMode {
+	no autodie qw(open);
 	my ($szPath) = @_;
 	$szPath //= "/etc/tarasec-deployment-mode";
 	open(my $fh, "<", $szPath) or return "";
@@ -236,6 +263,7 @@ sub statusDeploymentMode {
 }
 
 sub configuredNodeGatewayRole {
+	no autodie qw(open);
 	my ($szConfig) = @_;
 	$szConfig //= "/etc/tarasecfw.conf";
 	open(my $fh, "<", $szConfig) or return undef;
@@ -247,6 +275,18 @@ sub configuredNodeGatewayRole {
 	return $role;
 }
 
+sub hotspotStatusServer {
+	no autodie qw(open);
+	my ($config) = @_;
+	open(my $fh, '<', $config) or return;
+	while (my $line = <$fh>) {
+		next unless $line =~ /^\s*DBSERVER\s*=\s*["']?(100[.]68[.](\d{1,3})[.](\d{1,3}))["']?\s*(?:#.*)?$/;
+		my ($ip, $third, $fourth) = ($1, $2, $3);
+		return $ip if $third <= 255 && $fourth <= 255;
+	}
+	return;
+}
+
 sub reportStatus {
 	my ($dbh, $nTimeStarted) = @_;
 	use JSON;
@@ -254,7 +294,7 @@ sub reportStatus {
 	my %json;
 	$json{"software"} = softwareForReport();
 
-	my $sthSetup = $dbh->prepare("select adminIP as nAdminIp, LPAD(HEX(adminIP), 8, '0') as adminIP, nettmask as aNettmask, LPAD(HEX(nettmask), 8, '0') as nettmask, secondsSinceBoot, TIMESTAMPDIFF(SECOND, dmesgUpdated, NOW()) AS dmesg, inet_ntoa(globalDb1ip) as Db1, inet_ntoa(globalDb2ip) as Db2, inet_ntoa(globalDb3ip) as Db3, systemError, coalesce(systemErrorSeverity,0) as systemErrorSeverity, TIMESTAMPDIFF(SECOND, systemErrorSet, NOW()) AS systemErrorAge, CAST(isGlobalDbServer AS UNSIGNED) as isGlobalDbServer, CAST(hotspot AS UNSIGNED) as hotspot, coalesce(internalNic,'') as internalNic from setup") or die "prepare statement failed: $dbh->errstr()";
+	my $sthSetup = $dbh->prepare("select adminIP as nAdminIp, publicIP as nPublicIp, nettmask as aNettmask, LPAD(HEX(nettmask), 8, '0') as nettmask, secondsSinceBoot, TIMESTAMPDIFF(SECOND, dmesgUpdated, NOW()) AS dmesg, inet_ntoa(globalDb1ip) as Db1, inet_ntoa(globalDb2ip) as Db2, inet_ntoa(globalDb3ip) as Db3, systemError, coalesce(systemErrorSeverity,0) as systemErrorSeverity, TIMESTAMPDIFF(SECOND, systemErrorSet, NOW()) AS systemErrorAge, CAST(isGlobalDbServer AS UNSIGNED) as isGlobalDbServer, CAST(hotspot AS UNSIGNED) as hotspot, coalesce(internalNic,'') as internalNic from setup") or die "prepare statement failed: $dbh->errstr()";
 	$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
 	my $cSetup = $sthSetup->fetchrow_hashref();
 	$sthSetup->finish();
@@ -277,7 +317,22 @@ sub reportStatus {
 	my $agentStatus = agentStatusForReport();
 	$json{"aiAgent"} = $agentStatus if defined $agentStatus;
 
-	$json{"ip"} = (defined $cSetup->{"nAdminIP"}?$cSetup->{"nAdminIP"}+0:0);
+	my $adminIp = netbirdIPv4();
+	my $publicIp = defaultRouteIPv4();
+	my $adminNumber = defined($adminIp) ? unpack('N', Socket::inet_aton($adminIp)) : undef;
+	my $publicNumber = defined($publicIp) ? unpack('N', Socket::inet_aton($publicIp)) : undef;
+	if ((!defined($cSetup->{nAdminIp}) && defined($adminNumber)) ||
+		(defined($cSetup->{nAdminIp}) && (!defined($adminNumber) || $cSetup->{nAdminIp} != $adminNumber)) ||
+		(!defined($cSetup->{nPublicIp}) && defined($publicNumber)) ||
+		(defined($cSetup->{nPublicIp}) && (!defined($publicNumber) || $cSetup->{nPublicIp} != $publicNumber))) {
+		my $updateAddress = $dbh->prepare('UPDATE setup SET adminIP = INET_ATON(?), publicIP = INET_ATON(?)');
+		$updateAddress->execute($adminIp, $publicIp);
+		$updateAddress->finish();
+	}
+	# Keep the stable management identity as the report key; expose the default-route address separately.
+	$json{"ip"} = (defined($adminNumber) ? $adminNumber : 0);
+	$json{"adminIP"} = (defined($adminNumber) ? $adminNumber : 0);
+	$json{"publicIP"} = (defined($publicNumber) ? $publicNumber : 0);
 	$json{"nett"} = (defined $cSetup->{"nNettmask"}?$cSetup->{"nNettmask"}:0);
 	$json{"boot"} = $cSetup->{"secondsSinceBoot"}+0;
 	$json{"msg"} = $cSetup->{"dmesg"};
@@ -615,6 +670,12 @@ sub reportStatus {
 	print "Status: $cJson\n";
 	my $szReply;
 
+	# Hotspot registration and its heartbeat use the same central NetBird address.
+	if (!$isGlobalDbServer && ($cSetup->{"hotspot"} // 0) == 1) {
+		my $central = hotspotStatusServer('/etc/tarasecfw.conf');
+		$cSetup->{"Db1"} = "$central:8091" if defined $central;
+	}
+
 	for my $i (1 .. 3)
 	{
 		my $fieldName = "Db$i";
@@ -650,7 +711,10 @@ sub reportStatus {
 			
 			if ($bUserAgentPost) {
 				my $ua = LWP::UserAgent->new(
-   					timeout => 1,
+					# The central status receiver commits a transaction and returns a
+					# receipt; a one-second timeout caused healthy heartbeats to be
+					# discarded when the DB server was briefly busy.
+					timeout => 5,
 				);
 
 				my $url = "http://$ip/script/statusReport.php";
@@ -665,7 +729,7 @@ sub reportStatus {
 				upgradeReceipt($response, $i == 1);
 
 				if (!$response->is_success) {
-					my $msg = "Status report failed for DB server $1 ($ip): "
+					my $msg = "Status report failed for DB server $ip: "
       					. $response->status_line. "\n".$szReply;
    					addWarningRecord($dbh, $msg);
 					print $msg;
@@ -1239,7 +1303,8 @@ print "Starting workshopSetup()\n";
 workshopSetup();	#If workshopId is set in dashboard setup, it will register other computers with same workshopId as partners.
 start_iptables_monitor();	#Check if iptables_log_monitor.pl is already running. If not, starts it
 start_local_iptables_monitor();
-logDmesg();		#Just ensuring that worker_read_dmesg.pl is running
+# Optional cleanup must not interrupt the minute status report.
+eval { logDmesg(); 1 } or warn "Kernel log cleanup failed: $@";
 # A standardized service owns both processes, including intentional stops.
 # Do not revive the legacy launcher from cron while systemd is managing them.
 my $systemdTaralink = -e "/etc/tarasec/taralink-managed-by-systemd" ||

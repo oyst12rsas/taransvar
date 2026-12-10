@@ -7,17 +7,22 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import urllib.request
 import urllib.parse
 import urllib.error
 from operations_model_errors import read_model_http_error
+from operations_request_trace import new_request_trace
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
-from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report
+from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, event as issue_event, security_check_findings, shadowed_loopback_findings
+import operations_issue_catalog as issue_catalog
+import operations_evidence as evidence_flow
+import operations_report_evidence as report_evidence
 from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
@@ -142,11 +147,12 @@ def unfenced(answer):
     return answer
 
 
-def model(policy, prompt):
+def model(policy, prompt, trace=None):
+    trace = trace or new_request_trace()
     provider = policy.get('model_provider', 'flowise')
     if provider == 'openai':
         from operations_model import direct_model
-        return direct_model(policy, prompt, trusted)
+        return direct_model(policy, prompt, trusted, trace=trace)
     if provider != 'flowise':
         raise ValueError('Unknown model provider')
     url = policy.get('model_url', '')
@@ -154,17 +160,34 @@ def model(policy, prompt):
     if (parsed.scheme != 'https' and not (parsed.scheme == 'http' and policy.get('allow_insecure_model_http') is True)) or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError('Configure an HTTPS Flowise agent prediction URL without embedded credentials')
     key = trusted(policy['model_key_file']).read_text().strip()
-    request = urllib.request.Request(url, data=json.dumps({'question': prompt}).encode(),
-        headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
+    source_ip = trace.get('source_ip') or 'unknown'
+    # The Flowise socket adapter forwards only `question` to the dispatcher.
+    # Keep trace metadata in that forwarded value as a JSON object so the next
+    # hop can recover it without relying on proxy-derived client IP headers.
+    question = json.dumps({
+        'type': 'tarasec_request_trace', 'version': 1,
+        'request_id': trace['request_id'], 'source_ip': source_ip,
+        'question': prompt,
+    }, ensure_ascii=False, separators=(',', ':'))
+    payload = {'question': question, 'request_id': trace['request_id'],
+               'source_ip': source_ip,
+               'chatId': trace['request_id']}
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(),
+        headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key,
+                 'X-Request-ID': trace['request_id']})
     # Do not follow redirects with the bearer credential.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
     with urllib.request.build_opener(NoRedirect).open(request, timeout=max(30, min(180, int(policy.get("model_timeout_seconds", 180))))) as response:
         body = response.read(256001)
+        trace['flowise_chat_id'] = response.headers.get('x-flowise-chat-id')
+        trace['provider_request_id'] = response.headers.get('x-request-id')
     if len(body) > 256000:
         raise ValueError('Model response too large')
     content = json.loads(body)
+    trace['flowise_chat_id'] = content.get('chatId') or trace.get('flowise_chat_id')
+    trace['flowise_message_id'] = content.get('chatMessageId')
     answer = content.get('text', content.get('answer', ''))
     decision = json.loads(unfenced(answer))
     if not isinstance(decision, dict):
@@ -273,7 +296,16 @@ def start_command_approvals(state, policy, path, record):
         registry.save()  # record first, then DB
         ran = []
         for entry in approved:
-            outcome = run_approved_command(entry, state, policy, path, record)
+            evidence = report_evidence.owned(entry['ask_id'])
+            if evidence is not None:
+                # A read-only diagnostic the report AI asked for: its output goes
+                # back to the dispatcher, so it has its own runner.
+                outcome = report_evidence.run_approved(evidence, entry, run, record)
+            elif (entry.get('manual_review')
+                    and command_rules.evaluate(entry['argv'], registry.rules, registry.record)[0] == 'never'):
+                outcome = {'outcome': 'policy_refused'}
+            else:
+                outcome = run_approved_command(entry, state, policy, path, record)
             if outcome is None:
                 continue  # still waiting for quiet; stays approved until it expires
             registry.record['approved'].pop(entry['ask_id'], None)
@@ -346,9 +378,15 @@ def main():
     parser.add_argument('--tick', action='store_true', help='Cheap scheduled check; model only on a trigger')
     parser.add_argument('--reconcile', action='store_true',
                         help='Owner confirms an interrupted command was checked; clears its marker')
+    parser.add_argument('--operator-reboot', action='store_true',
+                        help='Operator explicitly requests reboot, bypassing only idle/quiet checks')
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit('Run as root')
+    if args.operator_reboot and not sys.stdin.isatty():
+        raise SystemExit('Operator-requested reboot requires an interactive operator terminal')
+    if args.operator_reboot and (args.tick or args.reconcile):
+        parser.error('--operator-reboot cannot be combined with --tick or --reconcile')
     if args.reconcile:
         raise SystemExit(owner_reconcile(Path('/var/lib/tarasec-operations')))
     policy = effective_policy(json.loads(trusted(args.config).read_text()))
@@ -358,6 +396,8 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        if args.operator_reboot:
+            raise SystemExit('Operations worker is active; retry the operator reboot request shortly')
         return
     path = directory / 'state.json'
     state = json.loads(path.read_text()) if path.exists() else {}
@@ -383,6 +423,23 @@ def main():
     def record(event):
         append_audit(directory, event)
 
+    if args.operator_reboot:
+        record({'operator_reboot_request_received': {
+            'requested_at': now, 'operator': os.environ.get('SUDO_USER') or 'root'}})
+        state['current_stage'] = 'operator_reboot'
+        save(path, state)
+        evidence = inspect_reboot(run)
+        maintain_reboot(state, policy, evidence, boot, time.time(), run, trusted, quiet,
+                        lambda: save(path, state), record, operator_requested=True)
+        save(path, state)
+        if state.get('reboot', {}).get('status') == 'requested':
+            print('Operator-requested reboot dispatched after readiness checks; idle/quiet checks were bypassed.')
+            return 0
+        blockers = state.get('reboot', {}).get('blockers', [])
+        print('Operator-requested reboot not dispatched: ' +
+              (', '.join(str(item) for item in blockers) if blockers else 'see the reboot status for details'))
+        return 1
+
     cleared = reconcile_interrupted(state, boot)
     if cleared:
         record({'interrupted_command_reconciled': cleared})
@@ -391,6 +448,12 @@ def main():
         save(path, state)
 
     registry = start_command_approvals(state, policy, path, record)
+    try:
+        report_evidence.process(registry, command_rules.evaluate, command_flow.ask_for, run, record)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        record({'report_evidence_unavailable': type(error).__name__})
+    # Set when this assessment started from evidence the worker collected itself.
+    evidence_run = {}
 
     try:
         state['current_stage'] = 'snapshot'
@@ -412,6 +475,14 @@ def main():
             observe_issues(state, 'service', {name: 'Service failed: ' + name for name in failed_services}, now)
         observe_issues(state, 'resource', {'pressure': 'Configured resource threshold exceeded'}
                        if snapshot['resource_pressure']['triggered'] else {}, now)
+        # Server manager findings (e.g. broad VPN INPUT acceptance) become tracked issues.
+        # A missing or stale assessment is no evidence either way, so nothing is observed.
+        security = security_check_findings(now)
+        if security is not None:
+            observe_issues(state, 'security_check', security, now)
+        shadowed = shadowed_loopback_findings(run)
+        if shadowed is not None:
+            observe_issues(state, 'loopback_address', shadowed, now)
         snapshot['activity_observer'] = maintain_activity(state, policy, now, run, trusted, lambda: save(path, state))
         # Inventory is independent of model budget and is refreshed every 15 minutes.
         if now - state.get('issue_inventory_checked_at', 0) >= 900:
@@ -469,6 +540,18 @@ def main():
         elif reboot.get('required') is False and state['reboot'].get('status') not in ('verification_pending', 'failed', 'awaiting_boot'):
             observe_issues(state, 'reboot', {}, now)
         snapshot['resource_pressure']['reboot_required'] = reboot['required']
+        # The issue catalog decides which issues the model may work on.
+        state['current_stage'] = 'issue_catalog'
+        catalog = issue_catalog.load(trust=trusted)
+        problem = catalog['meta'].get('local_error')
+        observe_issues(state, 'issue_catalog', {'local_overlay_invalid': 'Local issue catalog ignored: ' + problem}
+                       if problem else {}, now)
+        roles = issue_catalog.node_roles(catalog, trust=trusted)
+        issue_catalog.annotate(state, catalog, roles)
+        if maintenance_enabled(policy):
+            issue_catalog.run_local_handler(state, catalog, roles, now, run, trusted, record, issue_event)
+            issue_catalog.annotate(state, catalog, roles)
+        save(path, state)
         state['continuation_ready'] = False
         if state.get('last_assessment_status') == 'deferred_activity_or_unknown':
             observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
@@ -492,6 +575,7 @@ def main():
             return
         activate_issue(state, choose_issue(state, now, requested))
         state.pop('issue_decision', None)
+        previous_attempt_at = state.get('last_model_attempt_at', 0)
         state['last_model_attempt_at'] = now
         save(path, state)
         registry = json.loads(trusted(policy['procedures_file']).read_text())
@@ -523,6 +607,48 @@ def main():
         save(path, state)
         active = policy  # routine tier; switches to the paid tier only on escalate
         paid_tier = escalation_policy(policy)  # misconfiguration blocks visibly, not as model feedback
+        # The issue catalog can name read-only diagnostics for the selected issue.
+        # Run them now so the model starts from the evidence and is asked for the
+        # next step, instead of relying on it to request them.
+        focus_key = state.get('active_issue_key')
+        focus_item = state.get('issues', {}).get(focus_key) if focus_key else None
+        focus_guidance = issue_catalog.resolve(catalog, focus_key, roles) if focus_item else None
+        collect = evidence_flow.evidence_for(focus_guidance, policy, CATALOG) if focus_item else []
+        if collect:
+            route = evidence_flow.escalation(focus_item, focus_guidance, paid_tier is not None)
+            # An issue already handed to an operator keeps its evidence; do not
+            # collect it again every hour.
+            if not (route == 'operator' and focus_item.get('evidence_escalated')):
+                for name in collect:
+                    if name in diagnostic_results:
+                        continue
+                    state['current_stage'] = 'evidence:' + name
+                    save(path, state)
+                    result = diagnose(name, run)
+                    diagnostic_results[name] = {'checked_at': time.time(), 'result': result}
+                    record({'evidence_diagnostic': name, 'issue': focus_key, 'result': result})
+                state['diagnostics'] = diagnostic_results
+                issue_event(focus_item, 'evidence', time.time(), {'diagnostics': collect})
+            if route:
+                blocker = evidence_flow.blocker(focus_item, collect)
+                record({'evidence_escalation': route, 'issue': focus_key, 'blocker': blocker})
+                if route == 'paid_tier':
+                    focus_item['paid_tier_tried'] = True
+                    active = paid_tier
+                    snapshot['routine_escalation'] = blocker
+                else:
+                    focus_item['evidence_escalated'] = True
+                    # No model call was made: leave the cooldown to other issues,
+                    # and rotate to them before this issue comes up again.
+                    state['last_model_attempt_at'] = previous_attempt_at
+                    mark_issue_assessed(state, time.time())
+                    state['status'] = 'needs_escalation'
+                    state['summary'] = blocker
+                    state['decision_feedback'] = blocker
+                    save(path, state)
+                    return
+            evidence_run['key'] = focus_key
+            save(path, state)
         for round_number in range(4):
             # Diagnostics/model calls can outlive freshness; obtain a new sample
             # for each decision and still recheck independently at dispatch.
@@ -530,6 +656,9 @@ def main():
             snapshot['activity'] = json.loads(observed['output']) if observed['exit_code'] == 0 else {'complete': False}
             state['activity'] = snapshot['activity']
             snapshot['focus_issue_key'] = state.get('active_issue_key')
+            if snapshot['focus_issue_key']:
+                guidance = issue_catalog.resolve(catalog, snapshot['focus_issue_key'], roles)
+                snapshot['focus_issue_handling'] = guidance['handling'] or None
             snapshot['issues'] = prompt_issues(issue_report(state), snapshot['focus_issue_key'])
             snapshot['action_history'] = state.get('action_history', [])[-6:]
             snapshot['boot_id'] = state.get('boot_id')
@@ -553,10 +682,17 @@ def main():
             state['model_provider'] = 'openai' if active.get('model_provider') == 'openai' else 'flowise'
             save(path, state)
             request_started = time.monotonic()
+            request_trace = new_request_trace()
             record({'model_request_start': state['model_provider'], 'round': round_number,
-                    'prompt_bytes': len(prompt.encode())})
-            decision = model(request_policy, prompt)
+                    'request_id': request_trace['request_id'], 'source_ip': request_trace['source_ip'],
+                    'prompt_bytes': len(prompt.encode()),
+                    'evidence_supplied': sorted(name for name in collect if name in diagnostic_results)})
+            decision = model(request_policy, prompt, request_trace)
             record({'model_request_complete': state['model_provider'],
+                    'request_id': request_trace['request_id'], 'source_ip': request_trace['source_ip'],
+                    'flowise_chat_id': request_trace.get('flowise_chat_id'),
+                    'flowise_message_id': request_trace.get('flowise_message_id'),
+                    'provider_request_id': request_trace.get('provider_request_id'),
                     'duration_seconds': round(time.monotonic() - request_started, 3)})
             state['current_stage'] = 'decision_validation'
 
@@ -777,6 +913,11 @@ def main():
         save(path, state)
     except Exception as error:
         # Do not log HTTP payloads, auth headers or configuration secrets.
+        if state.get('current_stage') == 'model_request' and isinstance(locals().get('request_trace'), dict):
+            record({'model_request_failed': state.get('model_provider'),
+                    'request_id': request_trace.get('request_id'),
+                    'source_ip': request_trace.get('source_ip'),
+                    'error_type': type(error).__name__})
         state['status'] = 'blocked'
         state['error_type'] = type(error).__name__
         state['error_stage'] = state.get('current_stage', 'initialization')
@@ -787,6 +928,14 @@ def main():
         record({'blocked': type(error).__name__, 'detail': state['error_detail'], 'stage': state['error_stage']})
         save(path, state)
         raise SystemExit('Operations agent blocked: ' + state['error_detail'])
+    finally:
+        item = state.get('issues', {}).get(evidence_run.get('key'))
+        if item is not None:
+            evidence_flow.settle(item, state.get('status'),
+                                 state.get('decision_feedback') or state.get('summary'))
+            record({'evidence_outcome': state.get('status'), 'issue': evidence_run['key'],
+                    'no_progress_after_evidence': item.get('no_progress_after_evidence', 0)})
+            save(path, state)
 
 
 if __name__ == '__main__':

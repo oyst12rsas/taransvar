@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1] / 'misc'))
-from operations_reboot import inspect, maintain, permission, functional_receipt
+from operations_reboot import inspect, maintain, permission, functional_receipt, boot_evidence
 from operations_agent import quiet
 
 
@@ -327,3 +327,30 @@ class ReceiptTest(unittest.TestCase):
                         dict(kernel_running=False), dict(link_running=False), dict(central_received_at=True)):
             self.assertFalse(functional_receipt(dict(sample, **changes), 'new', 900, 1000))
 
+
+class BootEvidenceTest(unittest.TestCase):
+    """A reboot that lands on another kernel must say why, from evidence on the node."""
+    def evidence(self, cmdline, grub_default='0', grub_first='6.8.0-155-generic', env='', efi=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path, text in (('proc/cmdline', cmdline), ('etc/default/grub', 'GRUB_DEFAULT=' + grub_default + '\n'),
+                               ('boot/grub/grub.cfg', "menuentry 'Ubuntu' {\n\tlinux /boot/vmlinuz-" + grub_first + ' root=UUID=x ro\n}\n')):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            if efi:
+                (root / 'sys/firmware/efi').mkdir(parents=True)
+            def run(argv, timeout):
+                return {'exit_code': 0, 'output': env if argv[0] == 'grub-editenv' else 'kvm\n'}
+            with patch('os.uname', return_value=os.uname_result(('Linux', 'n', '6.8.0-151-generic', '#1', 'x86_64'))):
+                return boot_evidence('6.8.0-155-generic', run, root)
+
+    def test_cause_for_each_boot_path(self):
+        direct = self.evidence('console=ttyS0 root=/dev/vda1 secret=no')
+        self.assertIn('direct kernel boot', direct['cause'])
+        self.assertNotIn('secret', json.dumps(direct))
+        self.assertIn('update-grub', self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic ro', grub_first='6.8.0-151-generic')['cause'])
+        self.assertIn('GRUB_DEFAULT=1>2', self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic', grub_default='"1>2"')['cause'])
+        self.assertIn('saved GRUB entry', self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic', env='saved_entry=gnulinux-6.8.0-151\n')['cause'])
+        efi = self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic', efi=True)
+        self.assertIn('EFI boot loader', efi['cause'])
+        self.assertEqual((efi['booted_kernel'], efi['target_kernel'], efi['virtualization']), ('6.8.0-151-generic', '6.8.0-155-generic', 'kvm'))

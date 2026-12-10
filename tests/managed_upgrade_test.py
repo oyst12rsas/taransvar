@@ -45,6 +45,23 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(result['status'],'verified')
         self.assertEqual(applied,['google'],'healthy unchanged bundle must not reinstall')
 
+    def test_google_health_failure_says_which_check_failed(self):
+        import time as _time
+        with tempfile.TemporaryDirectory() as directory:
+            u=types.SimpleNamespace(existing_google_setup=lambda:True,approval_worker_current=lambda:True,
+                                    REPO=Path(directory),APPROVAL_WORKER_FILES=())
+            with patch.object(m,'active',return_value=False):
+                self.assertFalse(m.healthy('google',u,{}))
+            self.assertEqual(m.HEALTH_DETAIL['google'],'tarasec-agent-approvals.timer inactive')
+            stale=json.dumps({'checked_at':_time.time()-900,'approval_service':'connected'})
+            with patch.object(m,'active',return_value=True), patch.object(m.Path,'read_text',return_value=stale):
+                self.assertFalse(m.healthy('google',u,{}))
+            self.assertRegex(m.HEALTH_DETAIL['google'],r'agent-status.json is 9\d\ds old')
+            fresh=json.dumps({'checked_at':_time.time(),'approval_service':'connected'})
+            with patch.object(m,'active',return_value=True), patch.object(m.Path,'read_text',return_value=fresh):
+                self.assertTrue(m.healthy('google',u,{}))
+            self.assertNotIn('google',m.HEALTH_DETAIL)
+
     def test_rollout_identity_observes_interfaces_without_using_db_addresses(self):
         rows=[{'ifname':'lo','addr_info':[{'family':'inet','local':'127.0.0.1'}]},
               {'ifname':'overlay','addr_info':[{'family':'inet','local':'100.68.126.0'}]},
@@ -55,6 +72,14 @@ class ManagedTests(unittest.TestCase):
         with patch.object(m,'run',return_value=Mock(stdout=json.dumps(rows[:1]))):
             with self.assertRaisesRegex(ValueError,'No assigned'):
                 m.rollout_local_addresses()
+
+    def test_rollout_identity_skips_loopback_address_borrowed_from_attached_network(self):
+        rows=[{'ifname':'lo','addr_info':[{'family':'inet','local':'127.0.0.1','prefixlen':8},
+                                          {'family':'inet','local':'100.68.10.7','prefixlen':32},
+                                          {'family':'inet','local':'198.51.100.4','prefixlen':32}]},
+              {'ifname':'overlay','addr_info':[{'family':'inet','local':'100.68.126.0','prefixlen':16}]}]
+        with patch.object(m,'run',return_value=Mock(stdout=json.dumps(rows))):
+            self.assertEqual(m.rollout_local_addresses(),['100.68.126.0','198.51.100.4'])
 
     def test_task_states_and_test_machine_restriction(self):
         self.release['managed_tasks'].update(operations='being_tested',tarakernel='requires_local_testing')
@@ -109,6 +134,30 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(m.fingerprint(self.root,'runtime'),original)
         (self.root/'misc/test.txt').write_text('changed')
         self.assertNotEqual(m.fingerprint(self.root,'runtime'),original)
+
+    def test_runtime_health_source_keeps_telemetry_probe_inputs(self):
+        misc=self.root/'misc'
+        (misc/'systemd').mkdir(exist_ok=True)
+        for name in ('install_telemetry_workers.py','worker_read_dmesg.pl','worker_conntrack.pl',
+                     'systemd/worker_read_dmesg.service','systemd/worker_conntrack.service'):
+            path=misc/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text(name+'\n')
+        self.write_release()
+        (misc/'install.sql').write_text('-- test schema\n')
+        self.release['managed_tasks']['runtime']='ready'
+        install=self.root/'installed'
+        install.mkdir()
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()), \
+             patch.object(m,'STATE',self.root/'state.json'), patch.object(m,'INSTALL',install), \
+             patch.object(m,'record'), patch.object(m,'healthy',return_value=True), \
+             patch.object(m,'apply_component',return_value={}):
+            result=m.converge(self.policy,'a'*40,1,self.root,'canary')
+        self.assertEqual(result['status'],'verified')
+        health_misc=install/'health-source'/'misc'
+        for name in ('install_telemetry_workers.py','worker_read_dmesg.pl','worker_conntrack.pl',
+                     'systemd/worker_read_dmesg.service','systemd/worker_conntrack.service'):
+            self.assertEqual((health_misc/name).read_text(),name+'\n')
     def test_scheduler_notice_preserves_an_existing_failed_candidate(self):
         with patch.object(m,'STATE',self.root/'private/state.json'):
             m.record(dict(status='failed',revision='a'*40,generation=1))
@@ -122,8 +171,14 @@ class ManagedTests(unittest.TestCase):
         target=dict(revision='a'*40,generation=1,features=['runtime'])
         def save(value): state.write_text(json.dumps({'managed_upgrade':value}))
         with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',return_value=False),patch.object(m,'record',side_effect=save):
+            # The first failed check is only a suspicion; the unit stays verified.
+            self.assertEqual(m.check_health(self.policy),0)
+            suspect=json.loads(state.read_text())['managed_upgrade']
+            self.assertEqual(suspect['status'],'verified');self.assertNotIn('last_failure',suspect)
+            self.assertEqual(suspect['health_suspect']['failed'][0]['component'],'runtime')
             self.assertEqual(m.check_health(self.policy),1)
             self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'failed')
+            self.assertNotIn('health_suspect',json.loads(state.read_text())['managed_upgrade'])
             first=json.loads(state.read_text())['managed_upgrade']['last_failure']
             self.assertEqual(first['failed'][0]['component'],'runtime')
             self.assertEqual(m.check_health(self.policy),1)
@@ -139,6 +194,35 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(m.check_health(self.policy),0)
             result=json.loads(state.read_text())['managed_upgrade']
             self.assertEqual(result['status'],'verified');self.assertEqual(result['last_failure']['at'],5)
+
+    def test_single_health_blip_does_not_fail_the_release(self):
+        state=self.root/'state.json';state.write_text(json.dumps({'managed_upgrade':dict(status='verified',revision='a'*40,generation=1)}))
+        target=dict(revision='a'*40,generation=1,features=['google'])
+        def save(value): state.write_text(json.dumps({'managed_upgrade':value}))
+        with patch.dict(sys.modules,standard_upgrade=self.fake_standard()),patch.object(m,'STATE',state),patch.object(m,'private_json',return_value=target),patch.object(m,'healthy',side_effect=[False,True,False,True]),patch.object(m,'record',side_effect=save):
+            for _ in range(4):
+                self.assertEqual(m.check_health(self.policy),0)
+                result=json.loads(state.read_text())['managed_upgrade']
+                self.assertEqual(result['status'],'verified');self.assertNotIn('last_failure',result)
+            self.assertNotIn('health_suspect',result);self.assertTrue(result['health']['ok'])
+
+    def test_tarasec_command_follows_the_verified_release(self):
+        repo=self.root/'release';repo.mkdir();(repo/'tarasec').write_text('#!/bin/sh\necho new\n')
+        source=self.root/'checkout';source.mkdir();(source/'tarasec').write_text('#!/bin/sh\necho old\n')
+        install=self.root/'install';install.mkdir();link=self.root/'sbin-tarasec'
+        with patch.object(m,'INSTALL',install):
+            link.symlink_to(source/'tarasec')
+            m.install_launcher(repo,source,link)
+            self.assertEqual(link.resolve(),(install/'tarasec').resolve());self.assertIn('new',link.read_text())
+            (repo/'tarasec').write_text('#!/bin/sh\necho newer\n');m.install_launcher(repo,source,link)
+            self.assertIn('newer',link.read_text())
+            link.unlink();m.install_launcher(repo,source,link)
+            self.assertEqual(link.resolve(),(install/'tarasec').resolve())
+            # A command the owner pointed elsewhere, or a plain file, is left alone.
+            other=self.root/'own-tarasec';other.write_text('mine');link.unlink();link.symlink_to(other)
+            m.install_launcher(repo,source,link);self.assertEqual(link.resolve(),other.resolve())
+            link.unlink();link.write_text('plain');m.install_launcher(repo,source,link)
+            self.assertFalse(link.is_symlink());self.assertEqual(link.read_text(),'plain')
 
     def test_health_check_cannot_clear_a_failed_installation(self):
         state=self.root/'state.json'
@@ -178,6 +262,23 @@ class ManagedTests(unittest.TestCase):
             execute.assert_called_once()
             self.assertEqual(m.gate.call_count, 2)
 
+    def test_test_unit_runs_nightly_despite_activity_sessions_and_freeze(self):
+        import contextlib
+        for cohort,expected in (('canary',1),('fleet',0)):
+            with self.subTest(cohort),contextlib.ExitStack() as stack:
+                for p in self.daily_ready(): stack.enter_context(p)
+                m.gate.return_value['cohort']=cohort
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+                quiet=stack.enter_context(patch.object(m,'quiet',return_value=False))
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=True))
+                stack.enter_context(patch.object(m,'scheduler_notice'))
+                stack.enter_context(patch.object(m,'record'))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='')))
+                self.assertEqual(m.daily(self.policy),0)
+                self.assertEqual(execute.call_count,expected)
+                if cohort=='canary': quiet.assert_not_called()
+
     def test_taken_lock_is_busy_not_a_failed_release(self):
         import fcntl
         with (self.root/'l').open('w') as held,(self.root/'l').open('w') as lock:
@@ -199,6 +300,20 @@ class ManagedTests(unittest.TestCase):
             self.assertFalse(m.retry_when_due());start.assert_called_once()
             self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'verified')
             write('soon');self.assertFalse(m.retry_when_due())
+
+    def test_fleet_unit_never_installs_an_older_release(self):
+        import contextlib
+        for newer,expected in ((True,0),(False,1)):
+            with self.subTest(newer=newer),contextlib.ExitStack() as stack:
+                for p in self.daily_ready(): stack.enter_context(p)
+                (self.root/'missing.json').write_text(json.dumps({'managed_upgrade':dict(status='verified',revision='b'*40,generation=1)}))
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+                stack.enter_context(patch.object(m,'installed_is_newer',return_value=newer))
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='')))
+                self.assertEqual(m.daily(self.policy),0)
+                self.assertEqual(execute.call_count,expected)
 
     def test_failed_candidate_is_retried_by_test_units_only(self):
         import contextlib
@@ -286,7 +401,7 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(m.daily(self.policy),0);notice.assert_called_once_with('waiting','Paused');export.assert_not_called()
 
     def daily_ready(self,**patches):
-        allowed=dict(allowed=True,target_revision='a'*40,generation=1,cohort='canary')
+        allowed=dict(allowed=True,target_revision='a'*40,generation=1,cohort='fleet')  # Fleet keeps activity and freeze checks.
         git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
         return [patch.object(m,'STATE',self.root/'missing.json'),patch.object(m,'git',side_effect=git),
                 patch.object(m,'gate',return_value=allowed),patch.object(m,'quiet',return_value=True)]
@@ -353,6 +468,17 @@ class SchedulerDiagnosticTests(unittest.TestCase):
     def test_activity_error_is_distinct_from_source_error(self):
         with self.assertRaisesRegex(m.DailyBlocked,'Local activity evidence failed'):
             m.daily_step('Local activity evidence',Mock(side_effect=OSError('private-path')))
+
+    def test_check_failures_say_why(self):
+        with self.assertRaises(m.DailyBlocked) as caught:
+            m.daily_step('Central rollout evidence',Mock(side_effect=ValueError('Invalid demo feed URL')))
+        self.assertEqual(str(caught.exception),'Central rollout evidence failed (ValueError: Invalid demo feed URL)')
+        with self.assertRaises(m.DailyBlocked) as caught:
+            m.daily_step('Central rollout evidence',Mock(side_effect=KeyError('demo_key_file')))
+        self.assertEqual(str(caught.exception),'Central rollout evidence failed (KeyError: demo_key_file)')
+        with self.assertRaises(m.DailyBlocked) as caught:
+            m.daily_step('Central rollout evidence',Mock(side_effect=ValueError('x\n'*200)))
+        self.assertLessEqual(len(str(caught.exception)),200);self.assertNotIn('\n',str(caught.exception))
 
     def test_successful_stage_preserves_result(self):
         self.assertEqual(m.daily_step('Central rollout evidence',lambda:{'allowed':False}),{'allowed':False})

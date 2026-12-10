@@ -312,6 +312,8 @@ def verify_decision(entry, row, authority, now=None):
     if now > entry['deadline']:
         raise ValueError('Ask expired')
     choice, via = row.get('decision'), row.get('decided_via')
+    if entry.get('manual_review') and (via == 'ai' or choice not in ('no', 'run')):
+        raise ValueError('Reopened ask requires a manual one-time decision')
     if via == 'ai':
         # The worker asks the AI itself and stores the verdict in the root record before
         # writing the DB; a DB row claiming an AI decision must match that verdict.

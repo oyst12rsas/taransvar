@@ -1,0 +1,220 @@
+{
+  "schema": 1,
+  "version": 1,
+  "unknown_action": "send_inhouse_ai",
+  "entries": {
+    "service:*": {
+      "title": "A TaraSec service has failed",
+      "action": "send_inhouse_ai",
+      "source": "operations_agent.py: systemctl list-units",
+      "handling": "Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.",
+      "verification": "systemctl reports the unit as no longer failed."
+    },
+    "resource:pressure": {
+      "title": "Disk or memory over the configured threshold",
+      "action": "send_inhouse_ai",
+      "source": "operations_agent.py: resource_protection thresholds",
+      "handling": "The agent first rotates explicitly disposable logs and runs any configured automatic_actions. If pressure remains, find what grew (du -xh / | sort -h | tail, or ps for memory) and free space only from paths the owner has marked as disposable. Never delete database files.",
+      "verification": "A new measurement is below the configured thresholds."
+    },
+    "reboot:required": {
+      "title": "The operating system needs a reboot",
+      "action": "send_inhouse_ai",
+      "source": "operations_agent.py: /var/run/reboot-required",
+      "handling": "The agent's governed reboot routine dispatches only when the readiness inspector reports no blockers and quiet-time/session checks pass. Treat reboot.blockers as authoritative; a missing service alone is not a reason to reboot. If target_tarakernel_missing_or_mismatched, target_dkms_installation_unverified, or target_module_dependencies_failed is reported, propose the owner-approved manual upgrade command so the DKMS adapter can prepare and verify the running and target kernels. Do not claim the reboot will fix module or service findings.",
+      "verification": "After the reboot, the post-boot checks pass and no reboot is required."
+    },
+    "upgrade:*": {
+      "title": "Upgrade notice from the primary DB",
+      "action": "send_inhouse_ai",
+      "source": "operations_upgrade.py: upgrade notice receipt",
+      "handling": "Run sudo tarasec upgrade from the reviewed checkout. Production units need confirmation for each upgrade; demo units upgrade automatically in a quiet window.",
+      "verification": "A fresh notice receipt no longer lists the notice."
+    },
+    "upgrade_task:*": {
+      "title": "The daily upgrade withheld a task",
+      "action": "send_inhouse_ai",
+      "source": "operations_upgrade.py: managed upgrade state (withheld_tasks)",
+      "handling": "The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.",
+      "verification": "The next daily upgrade run no longer withholds the task."
+    },
+    "upgrade_task:tarakernel": {
+      "title": "Kernel module needs local testing",
+      "action": "send_inhouse_ai",
+      "source": "managed_upgrade.py: release.json managed_tasks.tarakernel",
+      "handling": "Nightly upgrades continue to withhold tarakernel for local testing. An explicit owner-run `sudo tarasec upgrade` selects its reviewed DKMS adapter, which prepares and verifies the currently running and newest installed kernels without replacing the loaded module or rebooting. If DKMS, build tools, or matching headers are missing, resolve that prerequisite and rerun the manual upgrade. The nightly task remains withheld until a separately reviewed release changes its state.",
+      "verification": "The manual upgrade receipt reports tarakernel completed, and the reboot readiness inspector no longer reports target-kernel module/DKMS blockers."
+    },
+    "upgrade_task:operations": {
+      "title": "Operations agent update is still being tested",
+      "action": "ignore",
+      "reason": "being_tested tasks run only on the designated test units and reach the rest of the fleet once promoted.",
+      "source": "managed_upgrade.py: release.json managed_tasks.operations",
+      "handling": "Nothing to do on this unit. The task reaches it when the release marks it ready.",
+      "verification": "The next daily upgrade run no longer withholds the task."
+    },
+    "upgrade_task:ssh-key": {
+      "title": "Administrator SSH key needs manual installation",
+      "action": "send_inhouse_ai",
+      "source": "managed_upgrade.py: release.json managed_tasks.ssh-key",
+      "handling": "Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.",
+      "verification": "The next daily upgrade run no longer withholds the task."
+    },
+    "upgrade_task:ssh-auth": {
+      "title": "SSH login controls need local testing",
+      "action": "send_inhouse_ai",
+      "source": "managed_upgrade.py: release.json managed_tasks.ssh-auth",
+      "handling": "Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).",
+      "verification": "The next daily upgrade run no longer withholds the task."
+    },
+    "upgrade_task:ssh-window": {
+      "title": "Timed SSH window needs local testing",
+      "action": "send_inhouse_ai",
+      "source": "managed_upgrade.py: release.json managed_tasks.ssh-window",
+      "handling": "Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).",
+      "verification": "The next daily upgrade run no longer withholds the task."
+    },
+    "deployment:*": {
+      "title": "Deployment inventory finding",
+      "action": "send_inhouse_ai",
+      "source": "operations_deployment.py: deployment_status",
+      "handling": "A TaraSec component is missing or not configured. Reinstall it from the reviewed checkout (see docs/AI_OPERATIONS_MANUAL.md, Deployment coverage).",
+      "verification": "The next deployment inventory no longer reports the finding."
+    },
+    "deployment:minute_reporter_not_found_in_cron": {
+      "title": "Minute status reporter is not scheduled",
+      "action": "send_inhouse_ai",
+      "source": "operations_deployment.py: deployment_status",
+      "handling": "Reinstall the minute status reporter from the reviewed checkout so it is scheduled in root's crontab or /etc/cron.d.",
+      "verification": "The next deployment inventory finds the reporter."
+    },
+    "deployment:minute_reporter_inventory_unknown": {
+      "title": "Could not inspect the cron tables",
+      "action": "send_inhouse_ai",
+      "source": "operations_deployment.py: deployment_status",
+      "handling": "Check that root's crontab and /etc/cron.d can be read. This finding never closes other findings.",
+      "verification": "The next deployment inventory inspects cron completely."
+    },
+    "deployment:security_enrollment_missing_or_unverified": {
+      "title": "Node security enrollment missing",
+      "action": "send_inhouse_ai",
+      "source": "operations_deployment.py: deployment_status",
+      "handling": "Enroll the node with the security/approval service so /etc/tarasec/agent-node.token exists (docs/OPERATIONS_ACTIVITY_DEPLOYMENT.md).",
+      "verification": "The next deployment inventory finds a non-empty token file."
+    },
+    "security:command-tamper": {
+      "title": "Command approval records were changed outside the approval path",
+      "action": "send_inhouse_ai",
+      "source": "operations_command_flow.py: report_tamper",
+      "handling": "Treat as a possible intrusion. Do not act on the changed records. Compare the local approval records with the audit log and escalate to whoever handles security incidents.",
+      "verification": "A fresh check of the approval records finds no tampering."
+    },
+    "manual:*": {
+      "title": "Issue reported by an administrator",
+      "action": "send_inhouse_ai",
+      "source": "Gatekeeper: Report an issue",
+      "handling": "Read the administrator's description and investigate. Only an administrator can mark it solved, in Gatekeeper → Report an issue.",
+      "verification": "An administrator records the check result in Gatekeeper."
+    },
+    "issue_catalog:local_overlay_invalid": {
+      "title": "Local issue catalog is invalid",
+      "action": "send_inhouse_ai",
+      "source": "operations_issue_catalog.py",
+      "handling": "The local catalog file is ignored until it is fixed, so only the shipped defaults apply. Check it with: sudo python3 /usr/local/lib/tarasec-operations/operations_issue_catalog.py --check. The file must be owned by root and not writable by group or others.",
+      "verification": "The next agent run loads the local catalog without errors."
+    },
+    "security_check:*": {
+      "title": "Server manager finding",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Read the finding in Gatekeeper (Server manager) and the evidence in /var/lib/tarasec/agent-status.json.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "loopback_address:*": {
+      "title": "An address on lo hides another host",
+      "action": "send_inhouse_ai",
+      "source": "operations_issues.py: shadowed_loopback_findings",
+      "handling": "An address on the loopback interface lies inside a network this node is attached to, usually a VPN peer's address left behind by a network test that ran outside a disposable namespace. That host can no longer connect to this node (SSH included). Check that no listener is bound to the address (ss -tulnp), then remove it with ip addr del <address>/<prefix> dev lo. If it comes back, find what adds it (systemd units and scripts that run ip addr add ... dev lo) and fix that routine in the repository.",
+      "verification": "The next agent run finds no lo address inside an attached network."
+    },
+    "security_check:ssh_configuration_invalid": {
+      "title": "SSH configuration is invalid",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Run sshd -t to see the error and fix the configuration. Do not restart sshd before sshd -t passes, or the next restart can lock everyone out.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:ssh_listener_missing": {
+      "title": "SSH is not listening on the configured port",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Compare SSH_PORT in /etc/tarasecfw.conf with ss -ltnp and the sshd configuration. Fix it from a console or another working session.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:honeypot_listener_missing": {
+      "title": "SSH honeypot is configured but not listening",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Check the honeypot service and SSH_HONEYPOT_PORT in /etc/tarasecfw.conf, then restart the honeypot.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:password_alone_may_authenticate": {
+      "title": "A password alone can log in over SSH",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Require a key or a second factor. Check that key login works in a separate session before turning passwords off (docs/SSH_OPERATOR_CONTROLS.md).",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:broad_vpn_input_acceptance": {
+      "title": "All IPv4 traffic from the VPN interface is accepted",
+      "action": "send_inhouse_ai",
+      "evidence": [
+        "firewall_input"
+      ],
+      "escalate_after": 2,
+      "source": "agent_approval_worker.py: health()",
+      "handling": "The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:broad_vpn_ipv6_input_acceptance": {
+      "title": "All IPv6 traffic from the VPN interface is accepted",
+      "action": "send_inhouse_ai",
+      "evidence": [
+        "firewall_input"
+      ],
+      "escalate_after": 2,
+      "source": "agent_approval_worker.py: health()",
+      "handling": "On a gateway, firewall_ipv6.sh replaces the broad rule with explicit IPv6 rules: back up with ip6tables-save, schedule a rollback, run sudo bash misc/firewall.sh --ipv6-only, check connectivity, then save to /etc/iptables/rules.v6 and cancel the rollback (docs/GATEWAY_IPV6_INPUT.md). On other units, narrow the rule by hand the same way as for IPv4.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:ipv6_input_policy_accepts_traffic_by_default": {
+      "title": "IPv6 INPUT policy is ACCEPT",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Add explicit IPv6 rules for the services that must stay reachable, then set ip6tables -P INPUT DROP. On a gateway, firewall_ipv6.sh does both (docs/GATEWAY_IPV6_INPUT.md).",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:ipv4_firewall_evidence_unavailable": {
+      "title": "IPv4 firewall rules could not be read",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Check that iptables -S works for root and that the server manager runs as root.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:ipv6_firewall_evidence_unavailable": {
+      "title": "IPv6 firewall rules could not be read",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Check that ip6tables -S works for root and that the server manager runs as root.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    },
+    "security_check:failed_local_service": {
+      "title": "The gateway firewall service has failed",
+      "action": "send_inhouse_ai",
+      "source": "agent_approval_worker.py: health()",
+      "handling": "Read journalctl -u tarasec-gateway.service. On a unit that is not a gateway the unit may be obsolete; the server manager can propose disabling it.",
+      "verification": "The next server manager assessment no longer reports the finding."
+    }
+  },
+  "handlers": {}
+}

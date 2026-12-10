@@ -742,12 +742,34 @@ CREATE TABLE IF NOT EXISTS demo4BulkAssessment (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 102;
 
-#version 103 (261203)
-ALTER TABLE traffic ADD COLUMN IF NOT EXISTS observedBytes BIGINT UNSIGNED NULL;
+#version 103 (261204)
+# Category of the address range a partner router is registered with.
+# public: the Internet-facing addresses of the partner.
+# administrative: used to talk to other routers, AI, DB servers and more,
+# for example the NetBird address of a hotspot. Prefer administrative, then public.
+ALTER TABLE partnerRouter ADD COLUMN ipCategory ENUM('public','administrative') NOT NULL DEFAULT 'public' AFTER nettmask;
 UPDATE setup SET dbVersion = 103;
 
+#version 104 (261205)
+# Point client units at the central database over NetBird.
+UPDATE setup SET globalDb1ip = INET_ATON('100.68.126.0')
+WHERE isGlobalDbServer = b'0';
+UPDATE setup SET dbVersion = 104;
+
+#version 105 (261205)
+# Keep the node's NetBird management identity separate from its Internet route.
+ALTER TABLE setup ADD COLUMN publicIP int(10) unsigned DEFAULT NULL AFTER adminIP;
+UPDATE setup SET publicIP = adminIP WHERE publicIP IS NULL AND adminIP IS NOT NULL;
+UPDATE setup SET dbVersion = 105;
+
+#version 106 (261210)
+# Observed TCP bytes per flow at the hook (not on-wire billing totals).
+# NULL when any part of a row has unknown byte coverage.
+ALTER TABLE traffic ADD COLUMN observedBytes BIGINT UNSIGNED NULL AFTER count;
+UPDATE setup SET dbVersion = 106;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 104;
+#update setup set dbVersion = 107;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

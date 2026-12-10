@@ -990,7 +990,7 @@ def operations_model_origin(policy):
     return f'{url.scheme}://{host}' + (f':{port}' if port is not None else '')
 
 
-def activate_operations(directory, root=Path('/'), interactive=False):
+def activate_operations(directory, root=Path('/'), interactive=False, inspection_only=False):
     policy_path = root / 'etc/tarasec/operations-agent.json'
     policy = json.loads(policy_path.read_text())
     mode = read_mode()
@@ -1036,6 +1036,11 @@ def activate_operations(directory, root=Path('/'), interactive=False):
         return {'pending_configuration': True, 'activation': 'pending_model_connection',
                 **({'connection_check':code} if code in allowed_codes else {})}
     backup(policy_path, directory)
+    if inspection_only:
+        mode = 'inspect'
+        schedule = policy.setdefault('model_schedule', {})
+        if not schedule.get('periodic_review_seconds'):
+            schedule['periodic_review_seconds'] = 900
     policy['mode'] = mode
     atomic(policy_path, json.dumps(policy, indent=2) + '\n')
     run(['systemctl', 'enable', '--now', 'tarasec-operations-agent.timer'])
@@ -1059,6 +1064,21 @@ def dump_can_skip_table_data(dump):
     return result.returncode == 0 and '--ignore-table-data' in result.stdout
 
 
+class DatabaseStepError(ValueError):
+    def __init__(self, stage, error):
+        code = getattr(error, 'returncode', None)
+        self.safe_reason = stage + ' failed' + (' (exit ' + str(code) + ')' if type(code) is int else '')
+        super().__init__(self.safe_reason)
+
+
+def database_run(stage, argv, **kwargs):
+    try:
+        return run(argv, **kwargs)
+    except subprocess.CalledProcessError as error:
+        # Keep the central status free of raw command output and database values.
+        raise DatabaseStepError(stage, error) from None
+
+
 def apply_feature(name, directory, allow_enrollment=False, configure_activity=False):
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     if name == 'database':
@@ -1067,7 +1087,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         versions = re.findall(r'^#version\s+(\d+)\b', (REPO / 'misc/install.sql').read_text(), re.M)
         if not versions: raise ValueError('No database migrations found')
         latest = max(map(int, versions))
-        current_text = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
+        current_text = database_run('Schema version query', [client, '--batch', '--skip-column-names', 'taransvar', '-e',
                             'SELECT dbVersion FROM setup'], capture_output=True, text=True).stdout.strip()
         if not current_text.isdigit(): raise ValueError('Expected one database schema version')
         current = int(current_text)
@@ -1082,7 +1102,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # recoverable from their archives/source logs, not from this backup.
         skip_rows = BULK_TELEMETRY_TABLES if dump_can_skip_table_data(dump) else ()
         excluded = ''.join(f" AND table_name<>'{table}'" for table in skip_rows)
-        size = run([client, '--batch', '--skip-column-names', '-e',
+        size = database_run('Database backup size query', [client, '--batch', '--skip-column-names', '-e',
                     "SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema='taransvar'" + excluded],
                    capture_output=True, text=True).stdout.strip()
         if not size.isdigit(): raise ValueError('Could not estimate database backup size')
@@ -1096,18 +1116,19 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
                 created = True
                 if skip_rows:
                     print('Database backup keeps the table definitions but not the rows of ' + ', '.join(skip_rows) + '; restore those rows from their archives if ever needed.')
-                run([dump, '--single-transaction', '--routines', '--events', '--triggers',
+                database_run('Database backup', [dump, '--single-transaction', '--routines', '--events', '--triggers',
                      *[f'--ignore-table-data=taransvar.{table}' for table in skip_rows], 'taransvar'], stdout=out)
                 out.flush(); os.fsync(out.fileno())
             partial.replace(directory / 'taransvar.sql')
         except BaseException:
             if created: partial.unlink(missing_ok=True)
             raise
-        run(['perl', REPO / 'misc/upgrade_db.pl', '--confirmed'])
+        database_run('Schema migration', ['perl', REPO / 'misc/upgrade_db.pl', '--confirmed'])
     elif name == 'runtime':
         target = Path('/root/taransvar/perl')
         backup(target, directory)
         copy_tree(REPO / 'misc', target, ('dbfunc.php',))
+        run(['python3', REPO / 'misc/install_telemetry_workers.py'])
         # Runtime replacement must preserve operations reporting/receipt integration.
         from install_operations_reporter_bridge import patched_source
         reporter = target / 'crontasks.pl'
@@ -1314,7 +1335,10 @@ def resume_operations(state):
             raise ValueError('An upgrade or operations assessment is running; retry after it finishes') from None
         state = load_state()
         record = state.setdefault('features', {}).setdefault('operations', {})
-        if record.get('status') not in ('partial', 'completed'):
+        inspection_only = not record or (
+            record.get('local_inspection_only') is True and not record.get('installed_revision')
+        )
+        if not inspection_only and record.get('status') not in ('partial', 'completed'):
             raise ValueError('No completed operations installation receipt; finish the staged installation before activation')
         revision = record.get('installed_revision', '')
         version = record.get('installed_version', 0)
@@ -1337,7 +1361,11 @@ def resume_operations(state):
         directory = STATE.parent / 'backups' / ('operations-setup-' + stamp)
         directory.mkdir(parents=True, mode=0o700)
         backup(Path('/etc/tarasec/operations-agent.json'), directory)
-        result = activate_operations(directory, interactive=True)
+        if inspection_only:
+            result = activate_operations(directory, interactive=True, inspection_only=True)
+            record['local_inspection_only'] = True
+        else:
+            result = activate_operations(directory, interactive=True)
         record_feature_result(record, 'operations', result, version, revision)
         state.setdefault('history', []).append({'time':stamp,'feature':'operations',
             'status':record['status'],'configuration_only':True})
@@ -1381,6 +1409,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('upgrade',))
     parser.add_argument('--enable-daily', action='store_true', help='Configure daily maintenance without running an immediate upgrade')
+    parser.add_argument('--standalone', action='store_true',
+                        help='Upgrade local core components unattended without a central activity credential')
     parser.add_argument('--interactive', action='store_true', help='Explicit legacy setup workflow for an unenrolled installation')
     parser.add_argument('--assign-roles', action='store_true', help='Explicitly reassign the roles of an enrolled unit')
     parser.add_argument('--automatic', action='store_true', help='Run staged maintenance with scheduled activity checks')
@@ -1395,6 +1425,10 @@ def main(argv=None):
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
     parser.add_argument('--plan', action='store_true', help='Show applicable features without changing anything')
     args = parser.parse_args(argv)
+    if args.standalone and any((args.enable_daily, args.assign_roles, args.mode,
+                                args.configure_activity, args.configure_operations,
+                                args.configure_ssh_window, args.interactive)):
+        parser.error('--standalone is a local owner-run upgrade')
     if args.configure_ssh_window:
         if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
                 args.mode, args.roles, args.review_declined, args.configure_operations,
@@ -1421,6 +1455,9 @@ def main(argv=None):
     print('TaraSec upgrade — host: ' + os.uname().nodename)
     print('Mode: ' + old_mode + '; profile: TaraSec core with existing optional functions')
     applicable = [f for f in FEATURES if set(roles) & f[2]]
+    if args.standalone:
+        applicable = [feature for feature in applicable
+                      if feature[0] in ('database', 'runtime', 'taralink', 'gatekeeper')]
     for name, title, _ in applicable:
         prior = state['features'].get(name, {})
         print(f"  {name}: {title} [{prior.get('status', 'not recorded')}; risk: {upgrade_risk(name, release_info(REPO), state)}]")
@@ -1450,7 +1487,7 @@ def main(argv=None):
         managed_command = ['python3', '/usr/local/lib/tarasec-upgrade/managed_upgrade.py', 'daily']
     else:
         managed_command = ['python3', str(REPO / 'misc/managed_upgrade.py'), 'manual']
-    if not args.configure_activity and not args.interactive and staged_default and not managed_policy.exists():
+    if not (args.standalone or args.configure_activity or args.interactive) and staged_default and not managed_policy.exists():
         if os.geteuid() != 0: parser.error('Run automatic maintenance with sudo')
         if args.mode or args.review_declined:
             parser.error('Use --interactive for initial mode/access setup before daily enrollment')
@@ -1459,7 +1496,9 @@ def main(argv=None):
         print('Automatic maintenance scope: ' + ', '.join(roles))
         enroll(REPO, roles, admin_user)
         return subprocess.run(managed_command).returncode
-    if managed_policy.exists() and not args.configure_activity:
+    if args.standalone and managed_policy.exists() and roles != state.get('roles'):
+        parser.error('Roles are fixed; use --enable-daily --assign-roles for an intentional reassignment')
+    if managed_policy.exists() and not (args.configure_activity or args.standalone):
         if args.interactive:
             parser.error('This unit uses staged maintenance; configure prerequisites through their explicit setup commands')
         if os.geteuid() != 0: parser.error('Run automatic maintenance with sudo')
@@ -1483,24 +1522,30 @@ def main(argv=None):
             readiness = ensure_operations_activity(interactive=True)
             print('Activity observer: ' + readiness)
             return 0 if readiness == 'active' else 1
-    if args.automatic: return automatic_upgrade(args, state, old_mode)
+    if args.automatic and not args.standalone: return automatic_upgrade(args, state, old_mode)
     if os.geteuid() != 0: parser.error('Run with sudo on the intended server')
-    if not sys.stdin.isatty(): parser.error('An interactive terminal is required for owner confirmation')
+    if not args.standalone and not sys.stdin.isatty():
+        parser.error('An interactive terminal is required for owner confirmation')
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent / 'upgrade.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = load_state()
         roles = args.roles.split(',') if args.roles else state.get('roles', roles)
-        mode = args.mode or ('demo' if old_mode == 'unconfigured' else old_mode)
+        mode = read_mode()
+        if not args.standalone:
+            mode = args.mode or ('demo' if mode == 'unconfigured' else mode)
         print('Source: ' + str(REPO))
-        print('Demo automatically applies none/low/medium risk upgrades; production confirms each upgrade. High/unknown risk always requires confirmation.')
+        if args.standalone:
+            print('Applying core updates unattended. Required backups run automatically.')
+        else:
+            print('Demo automatically applies none/low/medium risk upgrades; production confirms each upgrade. High/unknown risk always requires confirmation.')
         print_local_inventory()
         # Backups and audit state are private even when the caller has a permissive umask.
         os.umask(0o077)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
         directory = STATE.parent / 'backups' / stamp
         directory.mkdir(parents=True, mode=0o700)
-        if mode != old_mode:
+        if not args.standalone and mode != old_mode:
             print('Mode change: ' + old_mode + ' → ' + mode)
             if mode == 'production':
                 print('Production updates the installed web tree to enforce demo API/page restrictions; local DB credentials are preserved. Live demo services/sessions must be released first. History is preserved.')
@@ -1514,21 +1559,21 @@ def main(argv=None):
             atomic(MODE, mode + '\n', 0o644)
             state['mode'] = mode
             state['history'].append({'time': stamp, 'mode': mode, 'previous_mode': old_mode})
-        if mode == 'demo':
+        if not args.standalone and mode == 'demo':
             print('Running in demo mode. To switch to production, run: sudo tarasec upgrade --interactive --mode production')
-        if mode == 'production':
+        if not args.standalone and mode == 'production':
             disable_production_migration_timer()
         state['roles'] = roles
         state['mode'] = mode
         save(state)
         launcher = COMMAND
-        if launcher.exists() and launcher.resolve() != REPO / 'tarasec':
+        if not args.standalone and launcher.exists() and launcher.resolve() != REPO / 'tarasec':
             raise ValueError('An unrelated /usr/local/sbin/tarasec exists; refusing to replace it')
-        if not launcher.exists():
+        if not args.standalone and not launcher.exists():
             launcher.parent.mkdir(parents=True, exist_ok=True)
             launcher.symlink_to(REPO / 'tarasec')
         failed = False
-        for name, title, feature_roles in FEATURES:
+        for name, title, feature_roles in applicable:
             if not set(roles) & feature_roles: continue
             prior = state['features'].get(name, {})
             if prior.get('choice') == 'never' and not args.review_declined: continue
@@ -1555,7 +1600,7 @@ def main(argv=None):
                 print('Google login already configured: refresh existing integration only.')
             risk = upgrade_risk(name, release, state)
             # A low-risk dependent still waits for its schema/runtime prerequisites.
-            applicable_names = [n for n, _, rs in FEATURES if set(roles) & rs]
+            applicable_names = [n for n, _, _ in applicable]
             auto = mode == 'demo' and name in automatic_features(state, applicable_names, mode, release)
             if name == 'operations':
                 installed = operations_installed()
@@ -1563,13 +1608,15 @@ def main(argv=None):
                 if not installed:
                     auto = False
             print('Risk: ' + risk + '; release: ' + str(release['version']))
-            if auto:
+            if args.standalone:
+                answer = 'yes'
+            elif auto:
                 print('Applying automatically under demo testing policy.')
                 answer = 'yes'
             else:
                 answer = choice('Apply ' + name)
             record = dict(prior, choice=answer, time=stamp, risk=risk,
-                          approval='demo_policy' if auto else 'user_confirmation')
+                          approval='local_standalone' if args.standalone else ('demo_policy' if auto else 'user_confirmation'))
             if answer != 'yes':
                 record['status'] = 'declined' if answer == 'never' else 'postponed'
             else:

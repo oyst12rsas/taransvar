@@ -30,11 +30,56 @@ function addUnitIssue(&$issues, $severity, $label, $message)
     $issues[] = array("severity" => $severity, "label" => $label, "message" => $message);
 }
 
-function collectUnitIssues($status, $secondsSince)
+/**
+ * Central server only: what blocks upgrades for one unit, naming the other units responsible.
+ * $unitIp is the unit's address, 'local' for this computer, or null when unknown (no entry).
+ */
+function unitRolloutBlocker($unitIp, $enrolled = true)
+{
+    static $context = false;
+    if ($unitIp === null || $unitIp === '') return null;
+    if ($context === false) {
+        $context = null;
+        $dir = '/var/lib/tarasec-rollout';
+        $policy = @json_decode((string)@file_get_contents($dir.'/policy.json'), true);
+        $state = @json_decode((string)@file_get_contents($dir.'/state.json'), true);
+        if (is_array($policy) && is_array($state) && function_exists('getConnection')) {
+            require_once __DIR__.'/../../script/upgradeRolloutLib.php';
+            $units = array();
+            try {
+                $conn = getConnection();
+                $result = $conn->query("select p.name, inet_ntoa(r.ip) as ip, r.status from partnerRouter r join partner p on p.partnerId = r.partnerId");
+                while ($result && ($row = $result->fetch_assoc())) {
+                    $failed = array();
+                    $s = json_decode((string)$row['status'], true);
+                    foreach ((array)($s['software']['managed_upgrade']['failed'] ?? array()) as $f)
+                        if (is_array($f)) $failed[] = substr((string)($f['component'] ?? ''), 0, 32).': '.substr((string)($f['reason'] ?? ''), 0, 60)
+                            .(isset($f['detail']) ? ' ('.substr((string)$f['detail'], 0, 120).')' : '');
+                    $units[(string)$row['ip']] = array('name' => (string)$row['name'], 'failed' => $failed);
+                }
+                $local = array();
+                try { $local = upgradeRolloutLocalAddresses(); } catch (Throwable $e) {}
+                $self = $conn->query("select nickname from setup limit 1");
+                $selfName = ($self && ($r = $self->fetch_assoc()) && trim((string)$r['nickname']) !== '') ? trim((string)$r['nickname']) : 'this central server';
+                foreach ($local as $ip) $units[$ip] = array('name' => $selfName, 'failed' => $units[$ip]['failed'] ?? array());
+            } catch (Throwable $e) { return null; }
+            $context = array('policy' => $policy, 'state' => $state, 'units' => $units, 'local' => $local);
+        }
+    }
+    if ($context === null) return null;
+    $own = $unitIp === 'local' ? $context['local'] : array((string)$unitIp);
+    return upgradeRolloutBlockers($context['policy'], $context['state'], $context['units'], $own, $enrolled);
+}
+
+function collectUnitIssues($status, $secondsSince, $unitIp = null)
 {
     $issues = array();
     $upgrade = taraSecUpgradeView($status);
     if ($upgrade['color'] !== 'green') addUnitIssue($issues, $upgrade['color'], 'TaraSec upgrade', $upgrade['message']);
+    $software = is_array($status['software'] ?? null) ? $status['software'] : array();
+    $enrolled = !empty($software['managed_upgrade']) || (($software['automatic_upgrade']['enrolled'] ?? null) === true);
+    $blocker = unitRolloutBlocker($unitIp, $enrolled);
+    if ($blocker !== null) addUnitIssue($issues, $blocker['severity'], 'Blocked by', $blocker['message']);
     if (isset($status['df'])) {
         $diskIssue = diskStatusIssue($status['df'], diskStatusThreshold($status));
         if ($diskIssue !== null) $issues[] = $diskIssue;
@@ -127,9 +172,9 @@ function collectUnitIssues($status, $secondsSince)
     return $issues;
 }
 
-function printUnitIssues($status, $secondsSince)
+function printUnitIssues($status, $secondsSince, $unitIp = null)
 {
-    $issues = collectUnitIssues($status, $secondsSince);
+    $issues = collectUnitIssues($status, $secondsSince, $unitIp);
     print '<h2>Issues</h2>';
     if (!count($issues)) {
         print '<p><b><font color="green">No issues detected.</font></b></p>';
@@ -226,9 +271,10 @@ function unitsMore()
 
 		// Show the issue summary only when there is something to act on.
 		// Healthy units open directly to the complete status list.
-		$issues = collectUnitIssues($status, $row["seconds_since"]+0);
+		$unitIp = !empty($row['routerId']) ? ($row['ip'] ?? null) : 'local';
+		$issues = collectUnitIssues($status, $row["seconds_since"]+0, $unitIp);
 		if (count($issues))
-			printUnitIssues($status, $row["seconds_since"]+0);
+			printUnitIssues($status, $row["seconds_since"]+0, $unitIp);
 		$routerId = isset($row["routerId"]) ? (int)$row["routerId"] : 0;
 		$allStatusUrl = "index.php?f=unitsMore".($routerId > 0 ? "&id=".$routerId : "")."&view=all";
 		if (count($issues) && (!isset($_GET["view"]) || $_GET["view"] !== "all"))

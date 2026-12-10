@@ -22,17 +22,22 @@ import urllib.request
 POLICY = Path('/etc/tarasec/managed-upgrade.json')
 STATE = Path('/var/lib/tarasec/upgrade/state.json')
 INSTALL = Path('/usr/local/lib/tarasec-upgrade')
-CORE = ('tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
+CORE = ('telemetry', 'tarakernel', 'database', 'runtime', 'taralink', 'gatekeeper', 'google', 'operations',
         'ssh-key', 'ssh-auth', 'ssh-window', 'honeypot')
 SHA = re.compile(r'[a-f0-9]{40}')
 HEALTH_FAILED = 'Post-deployment health failed'
-PATHS = {'database': ('misc/install.sql',), 'runtime': ('misc/',),
+PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dmesg.pl',
+                       'misc/worker_conntrack.pl', 'misc/systemd/worker_read_dmesg.service',
+                       'misc/systemd/worker_conntrack.service'),
+         'database': ('misc/install.sql',), 'runtime': ('misc/',),
          'taralink': ('taralink/',), 'gatekeeper': ('html/',),
          'google': ('misc/install_agent_approvals.sh', 'misc/ssh_port_setup.py', 'misc/ssh_honeypot_route.py', 'misc/agent_approval_worker.py', 'misc/ssh_device_enrollment.py', 'misc/ssh_enrollment_source.py',
                     'misc/ssh_google_window.py', 'misc/ssh_approval_poll.py',
                     'misc/ssh_security_evidence.py', 'misc/local_manager_policy.py',
                     'misc/enroll_google_manager.py', 'misc/enroll_gatekeeper_google.py'),
-         'operations': ('misc/operations*.py', 'misc/install_operations*.py', 'misc/install_operations_agent.sh'),
+         'operations': ('misc/operations*.py', 'misc/install_operations*.py', 'misc/install_operations_agent.sh',
+                        'misc/server_ai_report_client.py'),
+         'tarakernel': ('tarakernel/', 'misc/install_tarakernel_dkms.sh'),
          'honeypot': ('misc/setup_ssh_honeypot.sh', 'misc/tarasec_ssh_honeypot.py')}
 
 
@@ -186,7 +191,8 @@ def feature_plan(policy, release, cohort='fleet'):
         if name in ('database', 'gatekeeper') and not set(policy['roles']) & {'database', 'gateway'}:
             continue
         status = tasks.get(name, 'requires_local_testing')
-        if status == 'ready' or (status == 'being_tested' and cohort == 'canary'):
+        manual_kernel = name == 'tarakernel' and status == 'requires_local_testing' and cohort == 'manual'
+        if status == 'ready' or (status == 'being_tested' and cohort in ('canary', 'manual')) or manual_kernel:
             selected.append(name)
         else: skipped.append({'component':name, 'state':status})
     # New tasks require an implemented adapter; unknown IDs can never become commands.
@@ -222,16 +228,62 @@ def active(*units):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 for unit in units)
 
 
+# Why the last healthy() call for a component failed, reported with the failure
+# so the central server shows the cause instead of only "health failed".
+HEALTH_DETAIL = {}
+
+
+def unhealthy(name, detail):
+    HEALTH_DETAIL[name] = detail
+    return False
+
+
 def healthy(name, u, policy):
-    if name == 'tarakernel': return Path('/sys/module/tarakernel').is_dir()
-    if name == 'runtime': return Path('/root/taransvar/perl/crontasks.pl').is_file()
+    HEALTH_DETAIL.pop(name, None)
+    if name == 'tarakernel':
+        kernels = [p.name[8:] for p in Path('/boot').glob('vmlinuz-*') if p.is_file()]
+        if not kernels: return False
+        target = kernels[0]
+        for candidate in kernels[1:]:
+            newer = subprocess.run(['dpkg', '--compare-versions', candidate, 'gt', target],
+                                   capture_output=True, timeout=10)
+            if newer.returncode == 0: target = candidate
+        try:
+            module = subprocess.run(['modinfo', '-k', target, '-F', 'vermagic', 'tarakernel'],
+                                    capture_output=True, text=True, timeout=20)
+            dkms = subprocess.run(['dkms', 'status', '-m', 'tarakernel', '-k', target],
+                                  capture_output=True, text=True, timeout=20)
+            dependencies = subprocess.run(['modprobe', '--dry-run', '--set-version', target, 'tarakernel'],
+                                          capture_output=True, text=True, timeout=20)
+            installed = any(target in line and line.rstrip().endswith((': installed', ': installed (Original modules exist)'))
+                            for line in dkms.stdout.splitlines())
+            return (module.returncode == 0 and module.stdout.split()[:1] == [target]
+                    and dkms.returncode == 0 and installed and dependencies.returncode == 0)
+        except (OSError, subprocess.SubprocessError): return False
+    if name == 'telemetry':
+        try:
+            result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
+                         capture_output=True, timeout=30)
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError): return False
+    if name == 'runtime':
+        if not Path('/root/taransvar/perl/crontasks.pl').is_file(): return False
+        try:
+            result = run(['python3', u.REPO/'misc/install_telemetry_workers.py', '--check'],
+                         capture_output=True, timeout=30)
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError): return False
     if name == 'database':
         try:
-            value = run(['mariadb', '--batch', '--skip-column-names', 'taransvar', '-e',
+            client = shutil.which('mariadb') or shutil.which('mysql')
+            if not client:
+                return unhealthy(name, 'no mariadb/mysql client')
+            value = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
                          'SELECT dbVersion FROM setup LIMIT 1'], capture_output=True).stdout.strip()
             versions = re.findall(r'^#version\s+(\d+)\b', (u.REPO/'misc/install.sql').read_text(), re.M)
-            return value.isdigit() and int(value) == max(map(int, versions))
-        except (OSError, ValueError, subprocess.SubprocessError): return False
+            if value.isdigit() and int(value) == max(map(int, versions)): return True
+            return unhealthy(name, f'dbVersion {value[:12] or "unreadable"}, release expects {max(map(int, versions))}')
+        except (OSError, ValueError, subprocess.SubprocessError) as error: return unhealthy(name, 'database check error: '+type(error).__name__)
     if name == 'taralink': return active('taralink.service')
     if name == 'gatekeeper':
         if not Path('/var/www/html/gatekeeper/index.php').is_file() or not active('apache2.service','nginx.service'): return False
@@ -243,12 +295,23 @@ def healthy(name, u, policy):
                 return response.status==200 and b'tarasec-product' in body and not body.lstrip().startswith(b'<?')
         except (OSError,ValueError): return False
     if name == 'google':
-        if not u.existing_google_setup() or not u.approval_worker_current(): return False
-        if not active('tarasec-agent-approvals.timer'): return False
+        if not u.existing_google_setup(): return unhealthy(name, 'no Google/agent enrollment files')
+        if not u.approval_worker_current():
+            installed, differing = Path('/usr/local/lib/tarasec'), []
+            for n in getattr(u, 'APPROVAL_WORKER_FILES', ()):
+                try:
+                    if (installed/n).read_bytes() != (u.REPO/'misc'/n).read_bytes(): differing.append(n)
+                except OSError: differing.append(n)
+            return unhealthy(name, 'approval worker differs from release: '+(', '.join(differing[:6]) or 'unknown files'))
+        if not active('tarasec-agent-approvals.timer'): return unhealthy(name, 'tarasec-agent-approvals.timer inactive')
         try:
             snapshot=json.loads(Path('/var/lib/tarasec/agent-status.json').read_text())
-            return 0<=time.time()-snapshot.get('checked_at',0)<=180 and snapshot.get('approval_service') in ('connected','checking')
-        except (OSError,ValueError): return False
+            age=time.time()-float(snapshot.get('checked_at',0) or 0)
+            if not 0<=age<=180: return unhealthy(name, f'agent-status.json is {int(age)}s old (limit 180s)')
+            if snapshot.get('approval_service') not in ('connected','checking'):
+                return unhealthy(name, 'approval_service is '+str(snapshot.get('approval_service'))[:40])
+            return True
+        except (OSError,ValueError,TypeError) as error: return unhealthy(name, 'agent-status.json unreadable: '+type(error).__name__)
     if name == 'operations': return u.operations_installed() and active('tarasec-operations-agent.timer')
     if name == 'ssh-window': return u.ssh_window_current()
     if name == 'ssh-auth': return u.ssh_auth_policy(policy['admin_user']).get('authenticationmethods') == 'publickey,password'
@@ -268,7 +331,13 @@ class Prerequisite(Exception): pass
 
 def apply_component(name, u, policy, backup):
     # All adapters are noninteractive. A missing real prerequisite is an issue, not an input prompt.
-    if name == 'tarakernel': raise Prerequisite('Experimental kernel adapter requires a deployment-tested procedure')
+    if name == 'tarakernel':
+        run(['bash', u.REPO/'misc/install_tarakernel_dkms.sh', '--managed-upgrade'])
+        return {'dkms': 'installed_for_running_and_next_kernel', 'running_module_reloaded': False,
+                'reboot_requested': False}
+    if name == 'telemetry':
+        run(['python3', u.REPO/'misc/install_telemetry_workers.py'])
+        return {'collectors': 'installed_and_active'}
     if name == 'google' and (not Path('/etc/tarasec/agent-enrollment.json').is_file() or not u.existing_google_setup()):
         from enroll_google_manager import enroll
         from local_manager_policy import manager_hashes
@@ -382,13 +451,15 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 # Stop dependents after a missing core dependency; never run against a guessed schema.
                 if name in ('database', 'runtime', 'google'): break
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                result['failed'].append({'component':name, 'reason':type(error).__name__})
+                result['failed'].append({'component':name,
+                    'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]})
                 break
         result.update(status='failed' if result['failed'] else 'pending' if result['pending'] else 'verified', checked_at=time.time())
         if result['status'] == 'verified':
             # Recheck the whole eligible set after all installers have finished.
             for name in selected:
-                if not healthy(name,u,policy): result['failed'].append({'component':name,'reason':'Final health check failed'})
+                if not healthy(name,u,policy): result['failed'].append(dict({'component':name,'reason':'Final health check failed'},
+                                                                         **({'detail':HEALTH_DETAIL[name][:200]} if name in HEALTH_DETAIL else {})))
             if result['failed']: result['status']='failed'
         if result['status'] == 'verified':
             result['health']={'ok':True,'checked_at':time.time()}
@@ -402,9 +473,33 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
             health_source=INSTALL/'health-source'/'misc'
             health_source.mkdir(parents=True,exist_ok=True)
             for source in (repo/'misc').glob('*.py'): shutil.copyfile(source,health_source/source.name)
+            for relative in ('worker_read_dmesg.pl', 'worker_conntrack.pl',
+                             'systemd/worker_read_dmesg.service', 'systemd/worker_conntrack.service'):
+                source=repo/'misc'/relative
+                destination=health_source/relative
+                destination.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(source,destination)
             shutil.copyfile(repo/'misc/install.sql',health_source/'install.sql')
             atomic(INSTALL/'health-target.json',dict(revision=revision,generation=generation,features=selected))
+            try: install_launcher(repo, Path(policy.get('source_repo') or repo))
+            except OSError as error: print('The tarasec command was not refreshed: '+type(error).__name__)
     return result
+
+
+def install_launcher(repo, source, link=Path('/usr/local/sbin/tarasec')):
+    """Keep the `tarasec` command current: install the verified release's launcher next to the
+    controller and point the command at it, but only where it pointed into the source checkout
+    (or nowhere); a launcher the owner placed elsewhere is left alone."""
+    launcher = INSTALL/'tarasec'
+    shutil.copyfile(repo/'tarasec', launcher); launcher.chmod(0o755)
+    try: current = link.resolve(strict=False) if link.is_symlink() else None
+    except OSError: current = None
+    if link.exists() and not link.is_symlink(): return
+    if current is not None and current not in (launcher, (source/'tarasec').resolve(strict=False)): return
+    if current == launcher: return
+    temporary = link.with_name('.tarasec.new')
+    if temporary.is_symlink() or temporary.exists(): temporary.unlink()
+    temporary.symlink_to(launcher); temporary.replace(link)
 
 
 def check_health(policy):
@@ -426,11 +521,23 @@ def check_health(policy):
                 raise ValueError('Health target mismatch')
             u.REPO=INSTALL/'health-source'
             failed=[name for name in target['features'] if not healthy(name,u,policy)]
-        except (OSError,ValueError,KeyError,subprocess.SubprocessError): failed=['health_evidence']
+        except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+            failed=['health_evidence']; HEALTH_DETAIL['health_evidence']=type(error).__name__+': '+str(error)[:120]
+        entries=[dict({'component':name,'reason':HEALTH_FAILED},
+                      **({'detail':HEALTH_DETAIL[name][:200]} if name in HEALTH_DETAIL else {})) for name in failed]
+        # One failed check of a verified release is only a suspicion: it must repeat on the
+        # next check (about a minute later) to count. A single blip used to latch the unit as
+        # failed and restart the fleet's whole observation period on the central server.
+        if failed and result.get('status')=='verified' and not result.get('health_suspect'):
+            result['health_suspect']={'at':time.time(),'failed':entries[:5]}
+            result['health']={'ok':True,'checked_at':time.time(),'suspect':True}
+            record(result)
+            return 0
+        result.pop('health_suspect',None)
         result['health']={'ok':not failed,'checked_at':time.time()}
         if failed:
             result['status']='failed'
-            result['failed']=[{'component':name,'reason':HEALTH_FAILED} for name in failed]
+            result['failed']=entries
             if not rechecking: note_failure(result)
         elif rechecking:
             result.update(status='verified',failed=[],verified_at=time.time())
@@ -445,6 +552,12 @@ class DailyBlocked(ValueError):
     def __init__(self, stage, error):
         code = getattr(error, 'returncode', None)
         suffix = '; exit ' + str(code) if type(code) is int else ''
+        # Say why for our own checks (fixed messages), missing keys and file/network errors.
+        # Subprocess errors stay class-only: their text carries argv.
+        if not isinstance(error, subprocess.SubprocessError):
+            text = str(error.args[0] if isinstance(error, KeyError) and error.args else error)
+            text = re.sub(r'[^\x20-\x7e]', ' ', text).strip()[:120]
+            if text: suffix += ': ' + text
         super().__init__(stage + ' failed (' + type(error).__name__ + suffix + ')')
 
 
@@ -484,6 +597,26 @@ def daily_step(stage, action, *args, **kwargs):
         raise DailyBlocked(stage, error) from None
 
 
+def installed_is_newer(policy, target, installed):
+    """True when the installed revision already contains the target (the target is older)."""
+    try:
+        git(policy, 'merge-base', '--is-ancestor', target, installed, capture_output=True)
+        return True
+    except (subprocess.CalledProcessError, OSError):
+        return False  # Unrelated or unknown revisions: let the normal checks decide.
+
+
+def manual_promotion_wait(decision, offered):
+    """Return true only when the gate is clear except for automatic promotion."""
+    reason = decision.get('reason')
+    if decision.get('allowed') is not True:
+        return reason == 'Waiting for healthy test machines and observation period'
+    # Fleet nodes are normally allowed to keep running the last stable revision
+    # while the newest main revision waits for canary health and soak. A manual
+    # owner request explicitly chooses that offered revision instead.
+    return reason == 'Eligible pinned release' and decision.get('target_revision') != offered
+
+
 def daily(policy, *, manual=False):
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
         daily_step('Central local identity refresh',refresh_rollout_local_addresses)
@@ -496,6 +629,18 @@ def daily(policy, *, manual=False):
     if not SHA.fullmatch(offered): raise ValueError('Invalid source revision')
     manifest = json.loads(daily_step('Release manifest lookup',git,policy, 'show', offered+':release.json', capture_output=True).stdout)
     decision = daily_step('Central rollout evidence',gate,policy, offered, manifest['version'])
+    manual_override = manual and manual_promotion_wait(decision, offered)
+    if manual_override:
+        # An explicit owner-run upgrade selects current main instead of the
+        # automatic fleet's older stable pin. Pause, failed-candidate hold,
+        # test enrollment and local task prerequisites remain authoritative.
+        decision = dict(decision, allowed=True, target_revision=offered, cohort='manual',
+                        reason='Owner-requested manual upgrade')
+        print('Manual upgrade requested: overriding the automatic test-cohort promotion delay.')
+    elif manual and decision.get('allowed') is True:
+        # Manual task overrides apply only after the central gate has allowed the
+        # offered/pinned revision. Central pause and failed-candidate holds still win.
+        decision = dict(decision, cohort='manual')
     target = decision.get('target_revision')
     generation = decision.get('generation', 0)
     if decision.get('allowed') is not True or not isinstance(target, str) or not SHA.fullmatch(target):
@@ -510,10 +655,22 @@ def daily(policy, *, manual=False):
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         return 0
-    if not manual and not daily_step('Local activity evidence',quiet,policy):
+    # A fleet unit never goes backwards: after a manual upgrade, or after leaving the test units,
+    # it can already run something newer than the fleet release. It waits for a newer release.
+    installed = str(before.get('revision', ''))
+    if (decision.get('cohort') == 'fleet' and before.get('status') == 'verified' and SHA.fullmatch(installed)
+            and installed != target and installed_is_newer(policy, target, installed)):
+        print('Daily upgrade skipped: this unit already runs '+installed[:9]+', newer than the fleet release '+target[:9]+'.')
+        return 0
+    # Test units run in the nightly window no matter what: no activity, session or freeze blockers.
+    # Fleet units keep them; they only get releases that test units have already run.
+    test_unit = decision.get('cohort') == 'canary'
+    manual_run = decision.get('cohort') == 'manual'
+    unblocked = manual or test_unit
+    if not unblocked and not daily_step('Local activity evidence',quiet,policy):
         busy_notice('Waiting for quiet activity and inactive sessions')
         return 0
-    if collab_frozen(policy):
+    if not test_unit and collab_frozen(policy):
         scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
         print('Daily upgrade waiting: AI collaboration freeze open or freeze status unavailable.')
         return 0
@@ -522,11 +679,16 @@ def daily(policy, *, manual=False):
         daily_step('Release archive',export_release,policy, target, repo)
         # Recheck pause/generation and activity after download/export, immediately before dispatch.
         latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
-        if (latest.get('allowed') is not True or latest.get('target_revision')!=target or latest.get('generation')!=generation or latest.get('cohort')!=decision.get('cohort')
-                or collab_frozen(policy)):
+        manual_recheck = (manual_run and latest.get('generation') == generation and
+                          ((latest.get('allowed') is True and latest.get('target_revision') == target) or
+                           manual_promotion_wait(latest, offered)))
+        if ((not manual_recheck and (latest.get('allowed') is not True or
+                latest.get('target_revision')!=target or latest.get('generation')!=generation or
+                latest.get('cohort')!=decision.get('cohort'))) or
+                (not test_unit and collab_frozen(policy))):
             scheduler_notice('waiting','Rollout or freeze changed before dispatch')
             return 0
-        if not manual and not daily_step('Local activity recheck',quiet,policy):
+        if not unblocked and not daily_step('Local activity recheck',quiet,policy):
             busy_notice('Activity started before dispatch')
             return 0
         # Execute only a controller from a revision which has passed this unit's central gate.
@@ -547,19 +709,37 @@ def daily(policy, *, manual=False):
                 record(failure)
             raise DailyBlocked('Pinned release execution',error) from None
         print(result.stdout)
+        exit_code = result.returncode if type(getattr(result, 'returncode', 0)) is int else 0
+        if exit_code:
+            def diagnostic(value):
+                if isinstance(value,bytes):value=value.decode('utf-8','replace')
+                return str(value or '')[-32768:]
+            atomic(STATE.parent/'last-daily-error.json',dict(error='component rollout failed',
+                exit_code=exit_code, stdout=diagnostic(result.stdout),
+                stderr=diagnostic(result.stderr)))
+            print('Upgrade details saved locally in /var/lib/tarasec/upgrade/last-daily-error.json.')
+            return exit_code
         if result.stderr: print('See component service journals for additional diagnostics.')
     return 0
 
 
 
 def rollout_local_addresses():
-    """Observe this host's assigned IPv4 addresses; no DB address or VPN assumption."""
+    """Observe this host's assigned IPv4 addresses; no DB address or VPN assumption.
+
+    An address on lo inside a network another interface is attached to belongs
+    to some other host on that network (a leftover test fixture, for example);
+    it is not this host's identity."""
     rows=json.loads(run(['ip','-j','-4','address','show'],capture_output=True).stdout)
+    networks=[ipaddress.IPv4Network(f"{entry.get('local')}/{entry.get('prefixlen',32)}",strict=False)
+              for row in rows if row.get('ifname')!='lo'
+              for entry in row.get('addr_info',[]) if entry.get('family')=='inet']
     addresses=set()
     for row in rows:
         for entry in row.get('addr_info',[]):
             if entry.get('family')!='inet': continue
             address=ipaddress.IPv4Address(entry.get('local',''))
+            if row.get('ifname')=='lo' and any(n.prefixlen<32 and address in n for n in networks): continue
             if not address.is_loopback and not address.is_unspecified and not address.is_multicast:
                 addresses.add(str(address))
     if not addresses: raise ValueError('No assigned local IPv4 address for central rollout identity')
@@ -655,7 +835,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('daily','manual','apply','check'))
     parser.add_argument('--revision'); parser.add_argument('--generation', type=int, default=0)
-    parser.add_argument('--cohort',choices=('canary','fleet'),default='fleet')
+    parser.add_argument('--cohort',choices=('canary','fleet','manual'),default='fleet')
     args=parser.parse_args(argv)
     if os.geteuid()!=0: raise ValueError('Run as root')
     policy=private_json(POLICY)

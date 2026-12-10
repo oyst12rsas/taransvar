@@ -55,7 +55,9 @@ function upgradeRolloutUnitFailure(array $m): ?array {
     foreach (array_slice(is_array($items)?$items:[],0,5) as $item) {
         if (!is_array($item)) continue;
         $text=static fn($v)=>is_scalar($v) ? substr((string)$v,0,120) : '';
-        $parts[]=['component'=>$text($item['component']??''),'reason'=>$text($item['reason']??'')];
+        $part=['component'=>$text($item['component']??''),'reason'=>$text($item['reason']??'')];
+        if (($detail=$text($item['detail']??''))!=='') $part['detail']=$detail; // which check failed, when the unit says
+        $parts[]=$part;
     }
     // The unit's own failure time only identifies the event; it is never compared with central time.
     $at=$last['at']??($m['checked_at']??0);
@@ -88,7 +90,13 @@ function upgradeRolloutTrackFailure(array &$state, string $ip, array $m, bool $r
  */
 function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, string $ip, string $offered, int $version, int $now): array {
     $generation=(int)($policy['generation']??0);
-    if (($state['generation']??-1)!==$generation) $state=['generation'=>$generation,'failure_log'=>$state['failure_log']??[]];
+    // A new round (explicit reset) restarts the candidate, never the release the fleet already has.
+    // A released candidate that test units are failing is not kept.
+    if (($state['generation']??-1)!==$generation) {
+        $keep=['release_log'];
+        if (empty($state['failing'])||($state['stable_revision']??'')!==($state['candidate_revision']??'')) array_push($keep,'stable_revision','stable_version');
+        $state=['generation'=>$generation,'failure_log'=>$state['failure_log']??[]]+array_intersect_key($state,array_flip($keep));
+    }
     unset($state['failed']); // Derived below; older versions latched it until reset.
     $tests=$policy['canaries']??[];
     $base=['allowed'=>false,'generation'=>$generation,'reason'=>'Rollout paused'];
@@ -130,9 +138,15 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     }
     $state['units_checked_at']=$now;
     $isTest=in_array($ip,$tests,true);
+    // A candidate that has not been promoted within one soak period is replaced by newer source.
+    // Otherwise stuck test units pin themselves to an old candidate that can never be promoted,
+    // and fixes to the upgrader itself (which ship inside the candidate) can never reach them.
+    // A candidate in a healthy observation run is never replaced, so it can still promote.
+    $stale=$candidate!==''&&!isset($state['healthy_since'])
+        &&$now-(int)($state['candidate_at']??$now)>=upgradeRolloutSoakSeconds($policy);
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
         && ($candidate===''||($state['stable_revision']??'')===$candidate
-            || (!empty($state['failing'])&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
+            || ((!empty($state['failing'])||$stale)&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
         // A promoted release that has since failed must not go back out to the fleet.
         if (!empty($state['failing'])&&($state['stable_revision']??'')===$candidate) unset($state['stable_revision'],$state['stable_version']);
         $state['candidate_revision']=$offered;$state['candidate_version']=$version;$state['candidate_at']=$now;
@@ -148,6 +162,76 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     return array_replace($base,['allowed'=>$target!=='','target_revision'=>$target,
         'cohort'=>$isTest?'canary':'fleet','reason'=>$target!==''?'Eligible pinned release':'Waiting for healthy test machines and observation period',
         'detail'=>$detail]);
+}
+/**
+ * What keeps fleet upgrades from reaching one unit, naming the test units responsible.
+ * $units maps IPv4 => ['name'=>string, 'failed'=>list of "component: reason (detail)"].
+ * $own are the viewed unit's addresses. Returns ['severity','message'] or null when nothing blocks.
+ * Central (admin) view only: units themselves still receive counts, never other units' names.
+ */
+function upgradeRolloutBlockers(array $policy, array $state, array $units, array $own, bool $enrolled=true): ?array {
+    $name=static fn(string $ip)=>(string)($units[$ip]['name']??$ip);
+    $tests=is_array($policy['canaries']??null) ? $policy['canaries'] : [];
+    // A unit outside managed daily upgrades is not waiting for the rollout; its own notice says so.
+    if (!$enrolled&&!array_intersect($own,$tests)) return null;
+    if (($policy['paused']??true)!==false) return ['severity'=>'yellow','message'=>'Upgrade rollout is paused on the central server (Upgrade rollout page).'];
+    if (!$tests) return ['severity'=>'yellow','message'=>'No test units assigned on the central server, so no release can be promoted.'];
+    $candidate=(string)($state['candidate_revision']??'');
+    if ($candidate===''||($state['stable_revision']??'')===$candidate) return null;
+    $required=upgradeRolloutRequiredUnits($policy,count($tests));
+    $problems=is_array($state['units']??null) ? $state['units'] : [];
+    $failing=is_array($state['failing']??null) ? $state['failing'] : [];
+    $ready=[];$blocking=[];
+    foreach ($tests as $ip) {
+        $list=$problems[$ip]??['not evaluated yet'];
+        if (!$list&&!isset($failing[$ip])) {$ready[]=$name($ip);continue;}
+        $why=array_slice(array_map(static fn($x)=>substr((string)$x,0,120),$list),0,3);
+        foreach (array_slice($units[$ip]['failed']??[],0,3) as $f) $why[]=substr((string)$f,0,200);
+        if (isset($failing[$ip])) array_unshift($why,'failing the candidate');
+        $blocking[$ip]=$name($ip).' ('.implode('; ',array_unique($why)).')';
+    }
+    $self=array_values(array_intersect($own,$tests));
+    $round='candidate '.substr($candidate,0,9).': '.count($ready).' of '.count($tests).' test units ready, promotion needs '.$required
+        .($ready ? ' (ready: '.implode(', ',$ready).')' : '');
+    if ($self&&isset($blocking[$self[0]])) {
+        $others=array_diff_key($blocking,[$self[0]=>1]);
+        return ['severity'=>'red','message'=>'This test unit holds fleet upgrades for '.$round.'. Its problems: '
+            .substr($blocking[$self[0]],strlen($name($self[0]))+2,-1).'.'.($others ? ' Also blocking: '.implode('; ',$others).'.' : '')];
+    }
+    if (!$blocking) {
+        if ($failing) return null;
+        $since=$state['healthy_since']??null;
+        if (!is_int($since)) return null;
+        $left=max(0,upgradeRolloutSoakSeconds($policy)-(($state['last_observed_at']??$since)-$since));
+        return ['severity'=>'yellow','message'=>'Fleet upgrades wait for the observation period of '.$round.'; promotion in '.upgradeRolloutAge($left).'.'];
+    }
+    $what=$self ? 'This test unit is ready; fleet promotion waits for other test units' : 'Fleet upgrades blocked';
+    return ['severity'=>count(array_filter($failing))?'red':'yellow','message'=>$what.' for '.$round.'. Blocked by: '.implode('; ',$blocking).'.'];
+}
+/**
+ * Owner decision: release the candidate to the fleet without waiting out the observation
+ * period. Allowed only when the automatic gate would pass apart from time: a candidate that
+ * is not yet released, no failing test unit, and enough healthy test units in the latest
+ * evaluation. Returns null on success, otherwise why not.
+ */
+function upgradeRolloutReleaseNow(array $policy, array &$state, int $now): ?string {
+    $candidate=(string)($state['candidate_revision']??'');
+    if (($policy['paused']??true)!==false) return 'The rollout is paused; resume it first.';
+    if ($candidate==='') return 'There is no candidate to release.';
+    if (($state['stable_revision']??'')===$candidate) return 'This candidate is already the fleet release.';
+    if (!empty($state['failing'])) return 'A test unit is failing this candidate.';
+    $tests=is_array($policy['canaries']??null) ? $policy['canaries'] : [];
+    $units=is_array($state['units']??null) ? $state['units'] : [];
+    $ready=count(array_filter($tests,static fn($ip)=>isset($units[$ip])&&$units[$ip]===[]));
+    $required=upgradeRolloutRequiredUnits($policy,max(1,count($tests)));
+    if ($ready<$required) return $ready.' of '.count($tests).' test units are healthy; releasing needs '.$required.'.';
+    if ($now-(int)($state['units_checked_at']??0)>600) return 'The test units have not been evaluated in the last 10 minutes.';
+    $state['stable_revision']=$candidate;
+    $state['stable_version']=$state['candidate_version']??null;
+    $state['release_log'][]=['at'=>$now,'revision'=>$candidate,'by'=>'owner','ready'=>$ready,
+        'observed_seconds'=>isset($state['healthy_since'])?max(0,$now-(int)$state['healthy_since']):0];
+    $state['release_log']=array_slice($state['release_log'],-20);
+    return null;
 }
 function upgradeRolloutLocalAddresses(): array {
     $path='/etc/tarasec-operations-feed/rollout-local-addresses.json';

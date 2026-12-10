@@ -1,15 +1,44 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
+installed=${TARASEC_INSTALL_DIR:-/usr/local/lib/tarasec-upgrade}
+managed_policy=${TARASEC_MANAGED_POLICY:-/etc/tarasec/managed-upgrade.json}
+
+# A managed unit never refreshes its source checkout (releases are installed from git
+# objects), so the checkout's code can be months old. The owner's upgrade therefore runs
+# the installed controller, which every verified release refreshes.
+if [[ -f $managed_policy && ${1:-} == upgrade && $# -eq 1 ]]; then
+    [[ $EUID -eq 0 ]] || { echo 'Run with sudo on the server being upgraded.' >&2; exit 1; }
+    [[ -f $installed/managed_upgrade.py ]] || { echo "Managed controller missing in $installed; run the daily upgrade first." >&2; exit 1; }
+    exec python3 "$installed/managed_upgrade.py" manual
+fi
+# The managed upgrade installs this launcher next to the controller; other commands
+# still run from the unit's source checkout.
+if [[ $root == "$installed" && -f $managed_policy ]]; then
+    root=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_repo"])' "$managed_policy")
+fi
+
+if [[ ${1:-} == reboot ]]; then
+    [[ $# == 2 && ${2:-} == --operator-request ]] || {
+        echo 'Usage: sudo tarasec reboot --operator-request' >&2
+        exit 2
+    }
+    [[ $EUID -eq 0 ]] || { echo 'Run with sudo on the server.' >&2; exit 1; }
+    exec python3 "$root/misc/operations_agent.py" --operator-reboot
+fi
 
 # Read-only requests never access the network or modify the checkout.
 pull=true
+standalone=false
 [[ ${1:-} == upgrade ]] || pull=false
 for arg in "$@"; do
-    case "$arg" in --no-pull|--plan|--status|--help|-h) pull=false ;; esac
+    case "$arg" in
+        --no-pull|--plan|--status|--help|-h) pull=false ;;
+        --standalone) standalone=true ;;
+    esac
 done
 # Enrolled maintenance fetches candidate source without executing new main before its rollout gate.
-if [[ -f /etc/tarasec/managed-upgrade.json ]]; then
+if [[ -f /etc/tarasec/managed-upgrade.json ]] && ! $standalone; then
     pull=false
 fi
 if $pull; then
@@ -53,5 +82,8 @@ if $pull; then
         # Execute the newly fetched launcher exactly once, before installing features.
         exec bash "$root/tarasec" "$@" --no-pull
     fi
+fi
+if $standalone; then
+    exec python3 "$root/misc/standard_upgrade.py" "$@" </dev/null
 fi
 exec python3 "$root/misc/standard_upgrade.py" "$@"

@@ -22,7 +22,7 @@ Default policy:
 
 | Data | Keep | Conditions |
 | --- | --- | --- |
-| traffic | 7 days (`TRAFFIC_DAYS`) | Both created and lastSeen must be old |
+| traffic | 1 day (`TRAFFIC_DAYS`) | Both created and lastSeen must be old |
 | syslogThreat | 90 days | Handled; no SSH demo or evidence references |
 | syslog | 30 days | No remaining threat or local observation evidence reference |
 | dhcpEvent | Not deleted | An ISP may have to keep address assignments |
@@ -38,7 +38,7 @@ owner-added cascade relationships, also protect parent rows. Missing optional
 tables are skipped; a malformed known evidence table stops cleanup.
 
 The task scans primary-key windows of at most 1,000 rows, round-robin across the
-eligible tables, with at most 20 windows per table and a 45-second run budget.
+eligible tables, with at most 60 windows per table and a 45-second run budget.
 Persistent cursors eventually revisit retained rows. Preview always starts from
 the beginning, changes no rows or progress, and reports only the scanned windows,
 not the full backlog. No additional indexes, schema upgrades or table rebuilds
@@ -78,3 +78,12 @@ This task deletes historical telemetry rather than archiving it. If history must
 be retained remotely (for example on barracuda), configure and verify an export
 and upload workflow before enabling deletion. No remote archive is implied by
 installing this task. Existing backups are the recovery path for deleted rows.
+
+## Optional: archive traffic before deleting it
+
+`misc/tarasec-traffic-archive` copies old `traffic` rows to another server over SFTP,
+restores and checks the copy, and only then deletes the rows here. Copy
+`misc/traffic-archive.conf.example` to `/etc/tarasec-traffic-archive.conf`, set
+`ARCHIVE_TARGET`, then run `sudo bash misc/install_traffic_archive.sh`. The automatic
+cleanup above skips machines that archive. An unfinished batch stops all later runs
+until someone has looked at it. Install and upgrade do not change this job.

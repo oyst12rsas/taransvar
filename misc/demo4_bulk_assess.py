@@ -41,7 +41,7 @@ def traffic_rows(database, hours):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--input",help="tab-separated test fixture; default is local traffic table")
-    p.add_argument("--database",default="taransvar"); p.add_argument("--hours",type=int,default=168)
+    p.add_argument("--database",default="taransvar"); p.add_argument("--hours",type=int,default=24,help="traffic rows are kept 1 day by default")
     p.add_argument("--server-id",default=socket.gethostname()); p.add_argument("--server-name",default=socket.gethostname())
     p.add_argument("--approve",action="store_true",help="mark reviewed; still makes no network change")
     p.add_argument("--limit",type=int,default=20)

@@ -1,12 +1,20 @@
 """Durable issue lifecycle from deterministic observations, never model claims."""
 import hashlib
+import ipaddress
 import json
+import re
 import time
 import uuid
 from pathlib import Path
 
 
 HISTORY_LIMIT = 200
+AI_ACTION = 'send_inhouse_ai'
+
+
+def ai_eligible(item):
+    """Issues the issue catalog leaves to the AI; issues from before the catalog count too."""
+    return item.get('action', AI_ACTION) == AI_ACTION
 
 
 def event(issue, kind, now, detail):
@@ -47,6 +55,71 @@ def observe(state, category, findings, now=None, complete=True):
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
 
 
+def shadowed_loopback_findings(run):
+    """Addresses on lo that lie inside a network another interface is attached to.
+
+    Such an address belongs to some other host on that network (for example a
+    VPN peer, left behind by a test fixture). The kernel then treats that
+    host's packets as spoofed and routes replies to itself, so the host loses
+    SSH and every other connection to this node. Intentional loopback service
+    addresses outside attached networks are not reported. None = no evidence.
+    """
+    try:
+        result = run(['ip', '-j', 'address', 'show'], 10)
+        rows = json.loads(result['output']) if result.get('exit_code') == 0 else None
+    except (OSError, ValueError, KeyError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    networks, loopback = [], []
+    for row in rows:
+        for entry in row.get('addr_info', []) if isinstance(row, dict) else []:
+            try:
+                interface = ipaddress.ip_interface(f"{entry['local']}/{entry['prefixlen']}")
+            except (KeyError, TypeError, ValueError):
+                continue
+            if row.get('ifname') == 'lo':
+                loopback.append(interface.ip)
+            elif interface.network.num_addresses > 1 and not interface.ip.is_link_local:
+                networks.append((row.get('ifname'), interface.network))
+    findings = {}
+    for address in loopback:
+        for name, network in networks:
+            if address.version == network.version and address in network:
+                findings[str(address)] = (f'Address {address} on lo is inside {network} on {name}: '
+                                          'that host cannot connect to this node')
+                break
+    return findings
+
+
+SECURITY_SNAPSHOT = Path('/var/lib/tarasec/agent-status.json')
+
+
+def security_check_findings(now, path=SECURITY_SNAPSHOT, max_age=1800, require_root=True):
+    """Server manager findings as issue findings, or None without a fresh, root-owned assessment.
+
+    None means "no evidence", so callers must not treat it as recovery.
+    """
+    try:
+        info = path.stat()
+        if (require_root and info.st_uid != 0) or info.st_mode & 0o022:
+            return None
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    checked = data.get('checked_at') if isinstance(data, dict) else None
+    protection = data.get('ssh_protection') if isinstance(data, dict) else None
+    if (not isinstance(checked, (int, float)) or not 0 <= now - checked <= max_age
+            or not isinstance(protection, dict) or not isinstance(protection.get('findings'), list)):
+        return None
+    findings = {}
+    for text in protection['findings'][:20]:
+        if isinstance(text, str) and text.strip():
+            key = re.sub(r'[^a-z0-9]+', '_', text.lower()).strip('_')[:64]
+            findings[key] = 'Server manager: ' + text.strip()[:200]
+    return findings
+
+
 def progress(state, now=None):
     now = time.time() if now is None else now
     status = state.get('status')
@@ -57,9 +130,12 @@ def progress(state, now=None):
     detail = {'assessment_at': state.get('last_model_attempt_at'), 'worker_status': status, 'blocker': state.get('error_detail') or state.get('decision_feedback'),
               'action': decision.get('action'), 'exit_code': result.get('exit_code'),
               'next_check': 'Continue repair or verify with fresh ' + ', '.join(sorted({i.get('verification', '') for i in state.get('issues', {}).values() if i['status'] != 'solved'}))}
-    digest = hashlib.sha256(json.dumps(detail, sort_keys=True).encode()).hexdigest()
+    # The selected issue is part of the fingerprint: two issues can end with the
+    # same outcome text (an escalation makes no model call and keeps the time).
+    digest = hashlib.sha256(json.dumps(dict(detail, issue=state.get('active_issue_key')),
+                                       sort_keys=True).encode()).hexdigest()
     for item in state.get('issues', {}).values():
-        if item['status'] == 'solved' or item.get('progress_fingerprint') == digest:
+        if item['status'] == 'solved' or item.get('progress_fingerprint') == digest or not ai_eligible(item):
             continue
         selected = state.get('active_issue_key') in (None, item['key'])
         item['progress_fingerprint'] = digest
@@ -108,7 +184,10 @@ def report(state, acknowledgements=None):
             'service': 'Recheck ' + item['key'].split(':', 1)[1] + ' and confirm it is no longer failed.',
             'reboot': 'Complete an authorized reboot and pass the post-boot checks.',
             'deployment': 'Repeat deployment inventory and confirm this component is present and correctly configured.',
-            'resource': 'Measure resources again and confirm the configured pressure threshold is clear.'}.get(item.get('verification'), 'Repeat the original check.')
+            'resource': 'Measure resources again and confirm the configured pressure threshold is clear.',
+            'security_check': 'Wait for the next server manager assessment and confirm it no longer reports the finding.',
+            'upgrade_task': 'Wait for the next daily upgrade run and confirm it no longer withholds the task.',
+            'issue_catalog': 'Fix the local issue catalog and confirm the next agent run loads it.'}.get(item.get('verification'), 'Repeat the original check.')
         if item.get('verification') == 'manual':
             public['verification_needed'] = 'A server administrator must repeat the reported check and record the observed result in Gatekeeper → Report an issue.'
         if item.get('verification') == 'reboot':

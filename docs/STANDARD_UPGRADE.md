@@ -14,17 +14,41 @@ without role, mode or per-component prompts. Merely having tarasecfw.conf does
 not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
-A manual invocation skips the quiet-activity and idle-session checks. Scheduled
-runs and invocations with `--automatic` require quiet activity and inactive
-sessions. Both paths respect paused rollouts, test cohorts, the 24-hour
-promotion gate, failed candidates and missing local credentials. A held check
-reports its reason instead of asking for a terminal decision. Initial secrets,
-manager/key enrollment and experimental kernel testing remain explicit setup.
+A manual invocation skips the quiet-activity and idle-session checks. It also
+selects the newest offered `main` revision when the central gate otherwise
+permits only the older stable fleet revision, and runs tasks marked
+`being_tested` on the requested node. The central pause, failed-candidate hold,
+AI collaboration freeze, and local prerequisites still apply. Scheduled fleet
+runs and invocations with `--automatic` keep the quiet-activity, inactive-session,
+freeze and promotion checks. Test-cohort nightly runs continue to skip activity
+checks and the collaboration freeze. Local tasks marked for manual installation
+or local testing remain withheld. A held check reports its reason instead of
+asking for a terminal decision. Initial secrets and manager/key enrollment remain
+explicit setup.
 
 `--plan`, `--status` and `--help` remain read-only. `--enable-daily` configures
 the same scheduler without an immediate run; `--roles` can set the first scope.
 Saved roles require `--enable-daily --assign-roles --roles ...` to change.
 Existing Never exclusions are retained during initial automatic enrollment.
+
+## Standalone upgrades from the public repository
+
+Any owner with local sudo access can upgrade the installed core from a reviewed
+TaraSec checkout:
+
+```bash
+cd ~/taransvar
+sudo ./tarasec upgrade --standalone
+```
+
+This applies the local database, runtime, Taralink and Gatekeeper steps as
+applicable. The local sudo invocation authorizes the run. It runs without a
+terminal or confirmation prompts and takes required backups automatically.
+A failed backup stops the migration.
+Standalone upgrades use no central activity credential, Google approval or
+fleet rollout decision. They leave automatic fleet enrollment and optional
+integrations to their respective setup commands. Use `--no-pull` with a
+reviewed, pinned checkout.
 
 The older interactive setup workflow is available explicitly with
 `sudo ./tarasec upgrade --interactive` on an unenrolled installation. The
@@ -152,6 +176,23 @@ safe verified upgrade adapters. Production disables the legacy independent DB-mi
 schema migrator also requires confirmation in Production; unattended timer calls
 cannot bypass it. Other system package-maintenance policies are unchanged.
 
+The managed rollout has a separate low risk telemetry task before database
+migrations. It installs the kernel-log and conntrack collector scripts and
+their systemd services on non-central nodes, even when a later database task
+fails. The runtime installer also refreshes these files. Both paths check the
+local `setup.isGlobalDbServer` value before enabling the workers, and repeated
+healthy installs do not restart them. The central database server skips these
+packet collectors. Verify a node with:
+
+```sh
+sudo systemctl status worker_read_dmesg.service worker_conntrack.service --no-pager
+sudo journalctl -u worker_read_dmesg.service -u worker_conntrack.service -n 80 --no-pager
+```
+
+An upgrade does not rewrite the gateway firewall or remove broad VPN INPUT
+rules. Those changes can interrupt management access and require a reviewed
+firewall plan plus verified recovery access.
+
 ## Modes
 
 `/etc/tarasec-deployment-mode` is a root-owned, world-readable policy file with
@@ -184,6 +225,11 @@ logical database dump must succeed before the additive schema migration runs.
 Restore configuration files from the printed backup path after inspecting them;
 restore the SQL dump with a DBA's supervision. Restore is deliberately not
 performed automatically after partially applied DDL.
+
+Managed database failures identify the failing stage and exit code in the
+central status. Bounded subprocess output is retained locally, root-readable
+only, at `/var/lib/tarasec/upgrade/last-daily-error.json` for diagnosis; it is
+not sent to the central server.
 
 Local DB credentials in web `dbfunc.php` are preserved. Non-credential runtime
 and web files are overwritten from the reviewed checkout; local customizations
@@ -462,6 +508,11 @@ Release task states live in `release.json.managed_tasks`:
 
 An absent or unsupported task is never converted into a command. New task IDs
 need a reviewed typed adapter; unknown IDs are flagged for manual installation.
+An owner-requested manual upgrade may run the reviewed `tarakernel` DKMS adapter
+even while its nightly state is `requires_local_testing`. It builds/verifies the
+running and newest installed kernels without replacing the loaded module or
+rebooting; the task remains withheld from nightly fleet upgrades until its
+release state is separately promoted.
 An unchanged, verified working component is not reinstalled. The controller uses
 component content fingerprints, recorded source revisions and effective checks;
 a downloaded source revision alone does not count as an installed release.
@@ -486,6 +537,10 @@ report every failure (unit, version, part and reason, listed on the Upgrade roll
 page), and may nominate a newer revision that fixes it. The fleet continues only
 after each failing unit reports fresh healthy evidence and a new full observation
 period passes. A failure that recovers between two reports also restarts that period.
+A candidate that is not promoted within one observation period (23 hours by default)
+no longer pins the test units: the next test unit that offers newer source nominates it,
+without a manual reset. Upgrader fixes ship inside the candidate, so otherwise test units
+held back by an old upgrader could never receive the fix, and promotion would wait forever.
 Health failures are rechecked every minute; a failed installation clears only through
 another upgrade run. **Discard failed candidate and test latest** still resets the
 generation and starts testing again. **Pause all upgrades** prevents

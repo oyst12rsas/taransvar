@@ -16,14 +16,14 @@ $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+3603);verify($a[
 $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$now+3603);verify(!$a['allowed'],'Fleet stays held without fresh healthy evidence');
 $p['generation']=2;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+3604);verify($a['allowed'],'Explicit reset allows testing again');
 // Evidence for another generation cannot promote a candidate.
-for($t=$now+3604;$t<=$now+7604;$t+=60){$r['100.68.176.110']['received_at']=$t;$r['100.68.176.110']['software']['managed_upgrade']['health']=['ok'=>true,'checked_at'=>$t];$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$t);}verify(!$a['allowed'],'Wrong-generation receipts are not proof');
+for($t=$now+3604;$t<=$now+7604;$t+=60){$r['100.68.176.110']['received_at']=$t;$r['100.68.176.110']['software']['managed_upgrade']['health']=['ok'=>true,'checked_at'=>$t];$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$t);}verify(($a['target_revision']??'')===$sha,'Wrong-generation receipts are not proof; the fleet keeps its release');
 // Fresh minute reports are insufficient without fresh post-deployment health checks.
 $p['generation']=3;$s=[];$r['100.68.176.110']['software']['managed_upgrade']=['revision'=>$new,'generation'=>3,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>1]];
 upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+8000);
 for($t=$now+8000;$t<=$now+12000;$t+=60){$r['100.68.176.110']['received_at']=$t;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$new,9,$t);}verify(!$a['allowed'],'Stale health cannot promote');
 $p['paused']=true;$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$new,9,$now+7700);verify(!$a['allowed'],'Pause blocks test dispatch too');
 $view=taraSecUpgradeView(['software'=>['version'=>999,'managed_upgrade'=>['status'=>'verified','withheld_tasks'=>[['component'=>'tarakernel','state'=>'requires_local_testing']]]]]);
-verify($view['color']==='red'&&str_contains($view['message'],'requires_local_testing'),'Skipped tasks have a red dot');
+verify($view['color']!=='red'&&!str_contains($view['message'],'requires_local_testing'),'Tasks the release policy skips are not a unit failure');
 
 // Authenticated central-local transport must match the selected server identity.
 $addresses=['10.10.10.20','100.68.126.0'];$tests=['100.68.126.0'];
@@ -113,10 +113,11 @@ verify($a['allowed']&&$a['target_revision']===$c,'Legacy 24 h policy promotes af
 $p8=['paused'=>false,'canaries'=>['100.68.4.1','100.68.4.2','100.68.4.3'],'generation'=>7,'soak_seconds'=>3600];$s8=[];$n8=400000;$fleet='100.68.9.9';
 upgradeRolloutEvaluate($p8,$s8,[],'100.68.4.1',$c,10,$n8);
 $ok=['100.68.4.1'=>$good,'100.68.4.2'=>$good,'100.68.4.3'=>$good];
-$broken=$ok;$broken['100.68.4.3']['software']['managed_upgrade']=array_replace($good['software']['managed_upgrade'],['status'=>'failed','failed'=>[['component'=>'google','reason'=>'Post-deployment health failed']],'last_failure'=>['at'=>77,'failed'=>[]]]);
+$broken=$ok;$broken['100.68.4.3']['software']['managed_upgrade']=array_replace($good['software']['managed_upgrade'],['status'=>'failed','failed'=>[['component'=>'google','reason'=>'Post-deployment health failed','detail'=>'tarasec-agent-approvals.timer inactive']],'last_failure'=>['at'=>77,'failed'=>[]]]);
 foreach([60,120,180] as $d) $a=upgradeRolloutEvaluate($p8,$s8,$at($broken,$n8+$d),$fleet,'',0,$n8+$d);
 verify(!$a['allowed']&&!str_contains($a['detail'],'100.68.4')&&count($s8['failure_log'])===1,'One failure holds the fleet and is logged once');
 verify($s8['failure_log'][0]['ip']==='100.68.4.3'&&$s8['failure_log'][0]['revision']===$c&&$s8['failure_log'][0]['parts'][0]['component']==='google','Failure log names unit, version and part');
+verify(($s8['failure_log'][0]['parts'][0]['detail']??'')==='tarasec-agent-approvals.timer inactive','Failure log keeps which health check failed');
 foreach(array_keys($ok) as $unit) {$a=upgradeRolloutEvaluate($p8,$s8,$at($broken,$n8+180),$unit,$c,10,$n8+180);verify($a['allowed']&&$a['target_revision']===$c&&$a['cohort']==='canary','Every test unit keeps running during the hold');}
 $retry=$broken;$retry['100.68.4.3']['software']['managed_upgrade']['status']='running';
 for($t=$n8+240;$t<=$n8+4200;$t+=120) $a=upgradeRolloutEvaluate($p8,$s8,$at($retry,$t),$fleet,'',0,$t);
@@ -145,4 +146,63 @@ $a=upgradeRolloutEvaluate($p8,$s10,$at($broken,$n8+64),$fleet,'',0,$n8+64);verif
 $s11=['generation'=>7,'candidate_revision'=>$c,'candidate_version'=>10,'failed'=>true];
 $a=upgradeRolloutEvaluate($p8,$s11,$at($ok,$n8),'100.68.4.1',$c,10,$n8);verify($a['allowed']&&empty($s11['failed']),'Old latched state unblocks test units');
 $p8['generation']=8;upgradeRolloutEvaluate($p8,$s9,[],$fleet,'',0,$n8+7000);verify(count($s9['failure_log'])===1,'Reset keeps the failure history');
+// Each unit's report names the test units that block it (central admin view).
+$bp=['paused'=>false,'canaries'=>['100.68.5.1','100.68.5.2','100.68.5.3'],'min_healthy_units'=>2];
+$bs=['candidate_revision'=>str_repeat('c',40),'units'=>['100.68.5.1'=>[],'100.68.5.2'=>['Not running the candidate (running aaaaaaaaa)'],'100.68.5.3'=>['Health check is failing']],'failing'=>[]];
+$bu=['100.68.5.1'=>['name'=>'Alpha','failed'=>[]],'100.68.5.2'=>['name'=>'Bravo','failed'=>[]],'100.68.5.3'=>['name'=>'Charlie','failed'=>['google: Post-deployment health failed (tarasec-agent-approvals.timer inactive)']]];
+$b=upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9']);
+verify($b!==null&&str_contains($b['message'],'Blocked by: Bravo (Not running the candidate')&&str_contains($b['message'],'Charlie (Health check is failing; google: Post-deployment health failed (tarasec-agent-approvals.timer inactive))')&&str_contains($b['message'],'ready: Alpha'),'Fleet unit names each blocking test unit and why');
+$b=upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.3']);
+verify($b['severity']==='red'&&str_starts_with($b['message'],'This test unit holds fleet upgrades')&&str_contains($b['message'],'Also blocking: Bravo')&&!str_contains($b['message'],'Also blocking: Charlie'),'A blocking test unit is told it holds the fleet, and who else does');
+verify(str_contains(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.1'])['message'],'This test unit is ready'),'A ready test unit is told it waits for the others');
+verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9'],false)===null,'A unit outside managed upgrades gets no rollout blocker');
+verify(upgradeRolloutBlockers($bp,array_replace($bs,['stable_revision'=>str_repeat('c',40)]),$bu,['100.68.9.9'])===null,'Nothing blocks once the candidate is promoted');
+verify(str_contains(upgradeRolloutBlockers(array_replace($bp,['paused'=>true]),$bs,$bu,['100.68.9.9'])['message'],'paused'),'A paused rollout is named as the blocker');
+// The owner can release a healthy candidate before the observation period ends, never a failing one.
+$rp=['paused'=>false,'canaries'=>['100.68.6.1','100.68.6.2','100.68.6.3'],'min_healthy_units'=>2,'generation'=>4];
+$rs=['generation'=>4,'candidate_revision'=>str_repeat('d',40),'candidate_version'=>11,'stable_revision'=>str_repeat('e',40),'units'=>['100.68.6.1'=>[],'100.68.6.2'=>[],'100.68.6.3'=>['Health check is failing']],'failing'=>[],'units_checked_at'=>5000,'healthy_since'=>4000];
+$x=$rs;verify(upgradeRolloutReleaseNow($rp,$x,5100)===null&&$x['stable_revision']===str_repeat('d',40)&&$x['stable_version']===11&&$x['release_log'][0]['by']==='owner'&&$x['release_log'][0]['observed_seconds']===1100,'Owner releases a candidate with enough healthy test units');
+$a=upgradeRolloutEvaluate($rp,$x,[],'100.68.9.9','',0,5100);verify($a['target_revision']===str_repeat('d',40)&&$a['cohort']==='fleet','Fleet units receive the released candidate');
+$x=$rs;$x['units']['100.68.6.2']=['Not running the candidate'];verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5100),'1 of 3')&&$x['stable_revision']===str_repeat('e',40),'Too few healthy test units cannot be released');
+$x=$rs;$x['failing']=['100.68.6.3'=>4900];verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5100),'failing'),'A failing candidate cannot be released');
+$x=$rs;verify(str_contains((string)upgradeRolloutReleaseNow(array_replace($rp,['paused'=>true]),$x,5100),'paused'),'A paused rollout cannot be released');
+$x=$rs;verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5000+601),'10 minutes'),'A stale evaluation cannot be released');
+$x=array_replace($rs,['stable_revision'=>str_repeat('d',40)]);verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5100),'already'),'An already released candidate is not released twice');
 echo "Staged rollout and task visibility checks passed\n";
+
+// A candidate that is never promoted does not pin test units forever: after one soak period
+// a test unit offering newer source nominates it, so upgrader fixes reach stuck test units.
+$p=['paused'=>false,'canaries'=>['100.68.176.110','100.68.149.164'],'generation'=>1,'soak_seconds'=>3600,'min_healthy_units'=>2];$s=[];
+$old=str_repeat('c',40);$newer=str_repeat('d',40);
+upgradeRolloutEvaluate($p,$s,[],'100.68.176.110',$old,9,50000);
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+3599);verify($a['target_revision']===$old,'Candidate kept within its soak period');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+3600);verify($a['target_revision']===$newer&&str_contains($a['detail'],'nominated'),'Unpromoted candidate replaced after one soak period');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.51.247',$newer,9,50000+3601);verify(!$a['allowed'],'Fleet still waits for promotion');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$old,8,50000+9000);verify($a['target_revision']===$newer,'Older source never replaces a newer candidate');
+// A candidate that is healthy and soaking is not replaced before it can promote.
+$p=['paused'=>false,'canaries'=>['100.68.176.110'],'generation'=>1,'soak_seconds'=>3600,'min_healthy_units'=>1];$s=[];
+upgradeRolloutEvaluate($p,$s,[],'100.68.176.110',$old,9,60000);
+$r=['100.68.176.110'=>['received_at'=>0,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$old,'generation'=>1,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>0]]]]];
+for($t=61800;$t<=61800+3600;$t+=60){$r['100.68.176.110']['received_at']=$t;$r['100.68.176.110']['software']['managed_upgrade']['health']['checked_at']=$t;
+  $a=upgradeRolloutEvaluate($p,$s,$r,'100.68.176.110',$newer,9,$t);if($t<61800+3600)verify($a['target_revision']===$old,'Soaking candidate kept past its age limit');}
+$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$newer,9,61800+3600);verify($a['allowed']&&$a['target_revision']===$old,'Soaking candidate still promotes');
+
+// Changing the test units keeps the candidate, its healthy time and the fleet release:
+// the round (generation) is unchanged and the units removed from the list stop counting.
+$cand=str_repeat('e',40);$rel=str_repeat('f',40);$n=70000;$units=['100.68.7.1','100.68.7.2','100.68.7.3'];
+$p=['paused'=>false,'canaries'=>$units,'generation'=>3,'soak_seconds'=>3600,'min_healthy_units'=>2];
+$s=['generation'=>3,'candidate_revision'=>$cand,'candidate_version'=>11,'candidate_at'=>$n-1000,'stable_revision'=>$rel,'stable_version'=>10,'healthy_since'=>$n-1000,'last_observed_at'=>$n-60];
+$good=static fn($t)=>['received_at'=>$t,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$cand,'generation'=>3,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>$t]]]];
+$r=['100.68.7.1'=>$good($n),'100.68.7.2'=>$good($n)];
+$p['canaries']=['100.68.7.1','100.68.7.2'];
+$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.9.9','',0,$n);
+verify(($s['candidate_revision']??'')===$cand&&($s['healthy_since']??0)===$n-1000,'Removing a test unit keeps the candidate and its healthy time');
+verify($a['allowed']&&$a['target_revision']===$rel,'Removing a test unit keeps the fleet release');
+// An explicit reset (new generation) restarts the candidate but keeps the fleet release.
+$p['generation']=4;$a=upgradeRolloutEvaluate($p,$s,[],'100.68.9.9','',0,$n+60);
+verify(!isset($s['candidate_revision'])&&$a['allowed']&&$a['target_revision']===$rel&&$s['stable_version']===10,'Reset keeps the fleet release');
+// A released candidate that test units are failing is dropped by a reset, never kept.
+$s=['generation'=>4,'candidate_revision'=>$cand,'stable_revision'=>$cand,'stable_version'=>11,'failing'=>['100.68.7.1'=>$n]];
+$p['generation']=5;$a=upgradeRolloutEvaluate($p,$s,[],'100.68.9.9','',0,$n+120);
+verify(!$a['allowed']&&!isset($s['stable_revision']),'Reset drops a released candidate that is failing');
+echo "Test-unit changes and resets keep the fleet release\n";
