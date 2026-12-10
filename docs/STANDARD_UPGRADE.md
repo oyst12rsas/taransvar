@@ -17,7 +17,10 @@ nodes. This maintenance scope does not reconfigure network or central-server rol
 A manual invocation skips the quiet-activity and idle-session checks. It also
 selects the newest offered `main` revision when the central gate otherwise
 permits only the older stable fleet revision, and runs tasks marked
-`being_tested` on the requested node. The central pause, failed-candidate hold,
+`being_tested` on the requested node. If the central rollout evidence cannot be
+obtained (central server unreachable, feed not enrolled, stale or invalid answer),
+a manual run is not blocked: it reports the reason and installs the fetched `main`
+revision, as `--standalone` would. An explicit central pause, failed-candidate hold,
 AI collaboration freeze, and local prerequisites still apply. Scheduled fleet
 runs and invocations with `--automatic` keep the quiet-activity, inactive-session,
 freeze and promotion checks. Test-cohort nightly runs continue to skip activity
