@@ -34,9 +34,10 @@ if (!$dbh)
 }
 
 
-my @cFlds = ("setup^maintenanceRequest^varchar(200)",
-            "setup^lastAccessUpdatePoll^timestamp after lastAccessUpdate",
-            "setup^dummyToBeDeleted^varchar(1)"
+my @cFlds = ("hotspotSetup^maintenanceRequest^varchar(200)",
+            "hotspotSetup^lastAccessUpdatePoll^timestamp after lastAccessUpdate",
+            "hotspotSetup^lastAccessUpdate^timestamp",
+            "hotspotSetup^dummyToBeDeleted^varchar(1)"
 );
 
 #alter table setup add lastAccessUpdatePoll timestamp after lastAccessUpdate;

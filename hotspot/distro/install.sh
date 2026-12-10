@@ -214,6 +214,11 @@ else
     echo "Existing TaraSec schema detected; leaving data intact."
 fi
 
+echo "Applying hotspot maintenance schema migration..."
+mysql taransvar < "$REPO_ROOT/db/migrate_hotspot_maintenance.sql"
+echo "Installing hotspot maintenance request worker..."
+bash "$REPO_ROOT/misc/install_hotspot_maintenance_worker.sh"
+
 (
     cd "$REPO_ROOT/misc"
     perl createUsers.pl

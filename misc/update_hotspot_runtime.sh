@@ -30,13 +30,17 @@ find /var/www/html/hotspot -type f -exec chmod 0644 {} +
 
 for migration in \
     "$REPO_ROOT/db/migrate_hotspot_pricing.sql" \
-    "$REPO_ROOT/db/migrate_hotspot_earnings.sql"
+    "$REPO_ROOT/db/migrate_hotspot_earnings.sql" \
+    "$REPO_ROOT/db/migrate_hotspot_maintenance.sql"
 do
     if [ -s "$migration" ]; then
         echo "Applying $(basename "$migration")..."
         mysql taransvar < "$migration"
     fi
 done
+
+echo "Installing hotspot maintenance request worker..."
+bash "$REPO_ROOT/misc/install_hotspot_maintenance_worker.sh"
 
 if [ -f "$REPO_ROOT/hotspot/opennds/tarasec-global-bind" ]; then
     echo "Updating global bind helper..."
