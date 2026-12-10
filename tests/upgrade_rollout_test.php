@@ -208,3 +208,11 @@ $s=['generation'=>4,'candidate_revision'=>$cand,'stable_revision'=>$cand,'stable
 $p['generation']=5;$a=upgradeRolloutEvaluate($p,$s,[],'100.68.9.9','',0,$n+120);
 verify(!$a['allowed']&&!isset($s['stable_revision']),'Reset drops a released candidate that is failing');
 echo "Test-unit changes and resets keep the fleet release\n";
+// Unit names: every rollout view labels units through the shared directory, never a bare IP.
+$dir=['100.68.7.1'=>['name'=>'Roquefort'],'100.68.7.2'=>['name'=>''],'100.68.7.3'=>['name'=>'100.68.7.3']];
+verify(upgradeRolloutUnitLabel('100.68.7.1',$dir)==='Roquefort (100.68.7.1)','Named unit shows name and IP');
+verify(upgradeRolloutUnitLabel('100.68.7.2',$dir)==='100.68.7.2'&&upgradeRolloutUnitLabel('100.68.7.3',$dir)==='100.68.7.3'&&upgradeRolloutUnitLabel('100.68.7.9',$dir)==='100.68.7.9','Unnamed or unknown unit shows the IP once');
+$page=file_get_contents(__DIR__.'/../html/gatekeeper/func/upgradeRollout.php');
+verify(substr_count($page,'upgradeRolloutUnitLabel(')>=2&&str_contains($page,'upgradeRolloutUnitDirectory('),'Rollout page names test units in both tables');
+verify(!preg_match('/<td>\'\.\$esc\(\$(ip|e\[\'ip\'\])\)/',$page),'Rollout page never prints a bare test-unit IP');
+verify(str_contains(file_get_contents(__DIR__.'/../html/gatekeeper/func/unitsMore.php'),'upgradeRolloutUnitDirectory('),'Blocked-by lines use the same unit directory');

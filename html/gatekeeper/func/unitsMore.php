@@ -45,23 +45,10 @@ function unitRolloutBlocker($unitIp, $enrolled = true)
         $state = @json_decode((string)@file_get_contents($dir.'/state.json'), true);
         if (is_array($policy) && is_array($state) && function_exists('getConnection')) {
             require_once __DIR__.'/../../script/upgradeRolloutLib.php';
-            $units = array();
             try {
-                $conn = getConnection();
-                $result = $conn->query("select p.name, inet_ntoa(r.ip) as ip, r.status from partnerRouter r join partner p on p.partnerId = r.partnerId");
-                while ($result && ($row = $result->fetch_assoc())) {
-                    $failed = array();
-                    $s = json_decode((string)$row['status'], true);
-                    foreach ((array)($s['software']['managed_upgrade']['failed'] ?? array()) as $f)
-                        if (is_array($f)) $failed[] = substr((string)($f['component'] ?? ''), 0, 32).': '.substr((string)($f['reason'] ?? ''), 0, 60)
-                            .(isset($f['detail']) ? ' ('.substr((string)$f['detail'], 0, 120).')' : '');
-                    $units[(string)$row['ip']] = array('name' => (string)$row['name'], 'failed' => $failed);
-                }
-                $local = array();
-                try { $local = upgradeRolloutLocalAddresses(); } catch (Throwable $e) {}
-                $self = $conn->query("select nickname from setup limit 1");
-                $selfName = ($self && ($r = $self->fetch_assoc()) && trim((string)$r['nickname']) !== '') ? trim((string)$r['nickname']) : 'this central server';
-                foreach ($local as $ip) $units[$ip] = array('name' => $selfName, 'failed' => $units[$ip]['failed'] ?? array());
+                $directory = upgradeRolloutUnitDirectory(getConnection());
+                $units = $directory['units'];
+                $local = $directory['local'];
             } catch (Throwable $e) { return null; }
             $context = array('policy' => $policy, 'state' => $state, 'units' => $units, 'local' => $local);
         }
