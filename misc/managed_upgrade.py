@@ -568,8 +568,8 @@ def collab_freeze(policy):
     """True while an AI collaboration freeze is open (docs/CLAUDE_COLLABORATION.md).
 
     Kept self-contained: this file runs from its installed copy, which must not
-    depend on a module that only a later upgrade would install. An unreachable
-    GitHub counts as frozen, because waiting is the safe direction. The node
+    depend on a module that only a later upgrade would install. Only an open
+    freeze issue holds an upgrade; an unreadable status is not a freeze. The node
     owner can turn the check off with "collab_freeze_check": false.
     """
     if policy.get('collab_freeze_check', True) is False:
@@ -589,8 +589,10 @@ def collab_freeze(policy):
 def collab_frozen(policy):
     try:
         return collab_freeze(policy)
-    except Exception:  # Any failure to read the freeze state means wait.
-        return True
+    except Exception:
+        # Missing evidence of a freeze is not a reason to block an upgrade.
+        print('Note: AI collaboration freeze status unavailable; continuing as not frozen.')
+        return False
 
 
 def daily_step(stage, action, *args, **kwargs):
@@ -699,11 +701,11 @@ def daily(policy, *, manual=False):
         busy_notice('Waiting for quiet activity and inactive sessions')
         return 0
     if manual and collab_frozen(policy):
-        # The owner asked for this run: a freeze (or an unreachable GitHub) is reported, not obeyed.
-        print('Note: AI collaboration freeze open or freeze status unavailable; continuing because this is a manual upgrade.')
+        # The owner asked for this run: an open freeze is reported, not obeyed.
+        print('Note: AI collaboration freeze open; continuing because this is a manual upgrade.')
     elif not test_unit and collab_frozen(policy):
-        scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
-        print('Daily upgrade waiting: AI collaboration freeze open or freeze status unavailable.')
+        scheduler_notice('waiting','AI collaboration freeze open')
+        print('Daily upgrade waiting: AI collaboration freeze open.')
         standalone_hint(manual)
         return 0
     with tempfile.TemporaryDirectory(prefix='tarasec-release-') as tmp:

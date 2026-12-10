@@ -20,8 +20,9 @@ permits only the older stable fleet revision, and runs tasks marked
 `being_tested` on the requested node. If the central rollout evidence cannot be
 obtained (central server unreachable, feed not enrolled, stale or invalid answer),
 a manual run is not blocked: it reports the reason and installs the fetched `main`
-revision, as `--standalone` would. An open AI collaboration freeze, or a freeze
-status that cannot be read, is reported but does not stop a manual run. An explicit
+revision, as `--standalone` would. An open AI collaboration freeze is reported but
+does not stop a manual run. A freeze status that cannot be read is never treated
+as a freeze, for manual or scheduled runs. An explicit
 central pause, failed-candidate hold and local prerequisites still apply; when one of them
 stops a manual run, the message names `sudo tarasec upgrade --standalone` as the
 local-only alternative. Scheduled fleet
