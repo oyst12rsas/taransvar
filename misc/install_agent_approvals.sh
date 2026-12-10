@@ -39,7 +39,7 @@ fi
 if ! $enroll && ! $skip_enrollment && [[ ! -f /etc/tarasec/agent-enrollment.json ]]; then
     enroll=true; enroll_args+=(--install-secret)
 fi
-if ! $enroll && ! $skip_enrollment && [[ -t 0 ]]; then
+if ! $enroll && ! $skip_enrollment && [[ -t 0 ]] && ! grep -Eq '^\s*MANAGER_EMAIL(S|_SHA256)\s*=\s*\S' /etc/tarasec/access.conf 2>/dev/null; then
     read -r -p 'Google manager email (Enter to keep current enrollment): ' manager_email
     if [[ -n $manager_email ]]; then enroll=true; enroll_args+=(--email "$manager_email"); fi
 fi

@@ -313,7 +313,13 @@ def main():
         print('   If it expires, generate a new secret and rerun the installer.')
         secret = getpass.getpass('Installation secret (input hidden): ').strip()
     elif not args.email and not args.sync:
-        args.email = [input('Google email authorized to manage this server: ').strip()]
+        access = Path('/etc/tarasec/access.conf')
+        if access.exists() and local_manager_policy.manager_hashes(str(access)):
+            # Managers already handle SSH on this node: reuse them, ask for nothing.
+            print('Using the Google managers already registered for this server.')
+            args.sync = True
+        else:
+            args.email = [input('Google email authorized to manage this server: ').strip()]
     try:
         if args.browser_email is not None:
             policy = Path('/etc/tarasec-server-manager.conf')
