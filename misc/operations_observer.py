@@ -3,12 +3,22 @@ import json
 from pathlib import Path
 from operations_policy import maintenance_enabled
 from operations_reboot import activity_blockers
+from operations_gateway_wifi import is_gateway, sample as gateway_wifi_sample
 
 DEFAULT_PROBE = '/usr/local/lib/tarasec-operations/activity-probe'
 UNIT = 'tarasec-operations-activity.service'
 
 
 def maintain(state, policy, now, run, trusted, persist, root=Path('/')):
+    if is_gateway(trusted):
+        sample = gateway_wifi_sample(run, trusted, now)
+        state['activity'] = sample
+        ready = sample.get('complete') is True and sample.get('activity_policy') == 'gateway_authenticated_wifi_only'
+        status = {'checked_at': now, 'status': 'ready' if ready else 'unavailable',
+                  'blockers': [] if ready else ['gateway_wifi_activity_unavailable']}
+        state['activity_observer'] = status
+        return status
+
     probe = policy.get('quiet_probe', DEFAULT_PROBE)
     sample = {}
     try:
