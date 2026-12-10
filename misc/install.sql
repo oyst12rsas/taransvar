@@ -764,7 +764,7 @@ UPDATE setup SET dbVersion = 105;
 
 #version 106 (261210)
 # Shadow-mode tagging assessment (tarasec_AI TAGGING_ASSESSMENT_POLICY.md).
-# Evidence and the severity the policy WOULD give; no tag is changed from these.
+# Evidence and the severity the policy WOULD give. No tag is changed from these.
 CREATE TABLE IF NOT EXISTS taggingEvidence (
     evidenceId BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     evidenceKey CHAR(64) NOT NULL,
