@@ -4,9 +4,15 @@ set -euo pipefail
 IFACE="${TARASEC_HOTSPOT_IF:-}"
 CHECK_SECONDS="${TARASEC_WIFI_WATCH_INTERVAL:-1}"
 ACCOUNT_SECONDS="${TARASEC_ACCOUNTING_INTERVAL:-5}"
-# A TaraSec hotspot login is connection-scoped: once an authenticated Wi-Fi
-# station disappears from the AP, invalidate it immediately. Two missed polls
-# left a race where a quick reconnect could reuse the previous authorization.
+SESSION_CONFIG="${TARASEC_SESSION_CONFIG:-/etc/tarasec/hotspot-session.conf}"
+if [ -r "$SESSION_CONFIG" ]; then
+    # shellcheck disable=SC1090
+    source "$SESSION_CONFIG"
+fi
+LOGOUT_ON_DISCONNECT="${TARASEC_LOGOUT_ON_DISCONNECT:-0}"
+# Disconnect logout is configurable and defaults off so returning devices can
+# reuse their TaraSec login. Explicit logout and access-policy failures still
+# close the subscriber session.
 MISS_LIMIT="${TARASEC_WIFI_WATCH_MISSES:-1}"
 
 if [ -z "$IFACE" ] && [ -r /etc/config/opennds ]; then
@@ -67,9 +73,15 @@ while true; do
 
         misses["$mac"]=$(( ${misses[$mac]:-0} + 1 ))
         if [ "${misses[$mac]}" -ge "$MISS_LIMIT" ]; then
-            logger -t tarasec-wifi-watch "authenticated client $ip/$mac disappeared from $IFACE; closing hotspot session"
-            /usr/local/sbin/tarasec-subscriber-logout "$ip" >/dev/null 2>&1 || \
-                logger -t tarasec-wifi-watch "failed to close hotspot session for $ip/$mac"
+            if [ "$LOGOUT_ON_DISCONNECT" = "1" ]; then
+                logger -t tarasec-wifi-watch "client $ip/$mac disconnected; closing TaraSec session by configured policy"
+                /usr/local/sbin/tarasec-subscriber-logout "$ip" >/dev/null 2>&1 || \
+                    logger -t tarasec-wifi-watch "failed to close TaraSec session for $ip/$mac"
+            else
+                logger -t tarasec-wifi-watch "client $ip/$mac disconnected; retaining TaraSec login"
+                ndsctl deauth "$mac" >/dev/null 2>&1 || \
+                    logger -t tarasec-wifi-watch "failed to deauthenticate departed client $ip/$mac"
+            fi
             misses["$mac"]=0
         fi
     done < <(authenticated_clients)

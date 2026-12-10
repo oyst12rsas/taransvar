@@ -47,6 +47,8 @@ if [ -f "$REPO_ROOT/hotspot/opennds/tarasec-hotspot-accounting" ]; then
     echo "Updating hotspot accounting helper..."
     install -m 0755 "$REPO_ROOT/hotspot/opennds/tarasec-hotspot-accounting" /usr/local/sbin/tarasec-hotspot-accounting
 fi
+install -m 0755 "$REPO_ROOT/hotspot/opennds/custombinauth.sh" /usr/lib/opennds/custombinauth.sh
+install -m 0755 "$REPO_ROOT/hotspot/opennds/tarasec-access-refresh" /usr/local/sbin/tarasec-access-refresh
 
 update_identity_walled_garden() {
     if ! command -v ndsctl >/dev/null 2>&1; then
@@ -186,6 +188,14 @@ EOF
 }
 
 update_identity_walled_garden
+
+# Existing hotspot hosts may predate the Wi-Fi session accounting watcher.
+# The one-time interface setup installs it, but runtime updates must also
+# activate it so local sessions produce per-IP usage records.
+if command -v ndsctl >/dev/null 2>&1; then
+    echo "Ensuring hotspot session accounting is installed and active..."
+    bash "$REPO_ROOT/misc/install_wifi_session_watch.sh"
+fi
 
 if systemctl is-active --quiet apache2; then
     systemctl reload apache2

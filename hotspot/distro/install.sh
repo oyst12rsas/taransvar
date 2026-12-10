@@ -405,6 +405,18 @@ if [ -f /etc/tarasecfw.conf ]; then
     echo "TaraSec firewall permits hotspot DHCP, DNS and captive-portal traffic on $HOTSPOT_IF."
 fi
 
+# The firewall reload above restarts openNDS. Confirm the accounting watcher
+# survived the full install and will also start after a future reboot.
+if [ ! -x /usr/local/sbin/tarasec-hotspot-accounting ] || \
+   ! systemctl is-active --quiet tarasec-wifi-session-watch.service || \
+   ! systemctl is-enabled --quiet tarasec-wifi-session-watch.service; then
+    echo "ERROR: hotspot accounting worker is not installed, active, and enabled." >&2
+    systemctl status tarasec-wifi-session-watch.service --no-pager >&2 || true
+    journalctl -u tarasec-wifi-session-watch.service -n 50 --no-pager >&2 || true
+    exit 1
+fi
+echo "Hotspot traffic accounting is installed, active, and enabled at boot."
+
 if [ "$CREATE_TEST_ACCOUNT" -eq 1 ]; then
     TEST_USERNAME="hotspot-test"
     N=1

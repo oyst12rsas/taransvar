@@ -6,6 +6,24 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+SESSION_CONFIG=/etc/tarasec/hotspot-session.conf
+install -d -o root -g root -m 0755 /etc/tarasec
+if [ ! -e "$SESSION_CONFIG" ]; then
+    cat > "$SESSION_CONFIG" <<'EOF'
+# Keep a hotspot subscriber login across Wi-Fi disconnects by default.
+# Set to 1 only when local policy requires a fresh login after every disconnect.
+TARASEC_LOGOUT_ON_DISCONNECT=0
+# Remember the authorization for 24 hours after the device disconnects (1..720).
+TARASEC_RECONNECT_GRACE_HOURS=24
+EOF
+fi
+if [ -L "$SESSION_CONFIG" ] || [ "$(stat -c '%u' "$SESSION_CONFIG" 2>/dev/null || echo -1)" != 0 ]; then
+    echo "ERROR: $SESSION_CONFIG must be a regular root-owned configuration file." >&2
+    exit 1
+fi
+chown root:root "$SESSION_CONFIG"
+chmod 0644 "$SESSION_CONFIG"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WATCH_SRC="$REPO_ROOT/hotspot/opennds/tarasec-wifi-session-watch"
@@ -29,6 +47,34 @@ if ! command -v iw >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get install -y iw
 fi
 
+# Accounting depends on both the usage checkpoint and roaming support tables.
+# Apply these idempotent migrations here so fresh and standalone hotspot setup
+# paths prepare the database before the worker starts.
+for migration in \
+    "$REPO_ROOT/db/migrate_hotspot_pricing.sql" \
+    "$REPO_ROOT/db/migrate_hotspot_earnings.sql"
+do
+    if [ -s "$migration" ]; then
+        echo "Applying $(basename "$migration")..."
+        mysql taransvar < "$migration"
+    fi
+done
+
+# Fail during installation rather than leaving an active watcher whose
+# accounting helper cannot load its runtime modules or read the usage table.
+if ! perl -MDBI -MJSON::PP -e '1' >/dev/null 2>&1; then
+    echo "ERROR: Perl DBI and JSON::PP are required by hotspot accounting." >&2
+    exit 1
+fi
+if ! mysql taransvar --batch --skip-column-names -e "SELECT 1 FROM userusage LIMIT 0" >/dev/null; then
+    echo "ERROR: the TaraSec userusage table is not available to local root." >&2
+    exit 1
+fi
+if ! mysql taransvar --batch --skip-column-names -e "SELECT COUNT(*)=3 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('hotspotRoamingBinding','hotspotEarningConfig','hotspotEarning')" | grep -qx 1; then
+    echo "ERROR: the hotspot roaming/accounting migrations did not create all required tables." >&2
+    exit 1
+fi
+
 # Determine the active hotspot interface now and pass it explicitly to systemd.
 HOTSPOT_IF="${TARASEC_HOTSPOT_IF:-}"
 if [ -z "$HOTSPOT_IF" ] && [ -r /etc/config/opennds ]; then
@@ -40,6 +86,10 @@ fi
 if [ -z "$HOTSPOT_IF" ] || ! ip link show "$HOTSPOT_IF" >/dev/null 2>&1; then
     echo "ERROR: could not determine active TaraSec hotspot interface." >&2
     echo "Set it explicitly, for example: sudo TARASEC_HOTSPOT_IF=wlp5s0 bash $0" >&2
+    exit 1
+fi
+if ! ndsctl json 2>/dev/null | perl -MJSON::PP -e 'local $/; my $d=decode_json(<>); die unless ref($d->{clients}) eq "HASH"' >/dev/null 2>&1; then
+    echo "ERROR: openNDS is not returning valid client accounting data." >&2
     exit 1
 fi
 
@@ -69,13 +119,17 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable tarasec-wifi-session-watch.service >/dev/null 2>&1 || true
+systemctl enable tarasec-wifi-session-watch.service >/dev/null
 systemctl restart tarasec-wifi-session-watch.service
 sleep 1
 if ! systemctl is-active --quiet tarasec-wifi-session-watch.service; then
     echo "ERROR: TaraSec Wi-Fi session watcher did not stay active." >&2
     systemctl status tarasec-wifi-session-watch.service --no-pager >&2 || true
     journalctl -u tarasec-wifi-session-watch.service -n 50 --no-pager >&2 || true
+    exit 1
+fi
+if ! systemctl is-enabled --quiet tarasec-wifi-session-watch.service; then
+    echo "ERROR: TaraSec Wi-Fi session watcher is active but not enabled for boot." >&2
     exit 1
 fi
 
