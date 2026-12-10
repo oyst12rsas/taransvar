@@ -451,8 +451,10 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 # Stop dependents after a missing core dependency; never run against a guessed schema.
                 if name in ('database', 'runtime', 'google'): break
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                result['failed'].append({'component':name,
-                    'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]})
+                entry={'component':name,'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]}
+                failed_step=failed_command(error)
+                if failed_step: entry['detail']=failed_step
+                result['failed'].append(entry)
                 break
         result.update(status='failed' if result['failed'] else 'pending' if result['pending'] else 'verified', checked_at=time.time())
         if result['status'] == 'verified':
@@ -500,6 +502,23 @@ def install_launcher(repo, source, link=Path('/usr/local/sbin/tarasec')):
     temporary = link.with_name('.tarasec.new')
     if temporary.is_symlink() or temporary.exists(): temporary.unlink()
     temporary.symlink_to(launcher); temporary.replace(link)
+
+
+def failed_command(error):
+    """Which installer step failed, e.g. 'install_telemetry_workers.py exit 1'.
+
+    Only a script's or program's file name and the exit code: never arguments or output,
+    which can carry credentials. The full output stays in the upgrade service journal."""
+    command = getattr(error, 'cmd', None)
+    if not isinstance(error, subprocess.CalledProcessError) or not command:
+        return None
+    parts = [str(part) for part in command] if isinstance(command, (list, tuple)) else str(command).split()
+    if not parts: return None
+    scripts = [part for part in parts if re.search(r'\.(py|sh|pl|php)$', part)]
+    name = os.path.basename(scripts[0] if scripts else parts[0])
+    name = re.sub(r'[^A-Za-z0-9._+-]', '', name)[:80]
+    if not name: return None
+    return name + (' exit ' + str(error.returncode) if type(error.returncode) is int else '')
 
 
 def check_health(policy):
