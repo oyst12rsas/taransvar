@@ -21,7 +21,9 @@ permits only the older stable fleet revision, and runs tasks marked
 obtained (central server unreachable, feed not enrolled, stale or invalid answer),
 a manual run is not blocked: it reports the reason and installs the fetched `main`
 revision, as `--standalone` would. An explicit central pause, failed-candidate hold,
-AI collaboration freeze, and local prerequisites still apply. Scheduled fleet
+AI collaboration freeze, and local prerequisites still apply; when one of them
+stops a manual run, the message names `sudo tarasec upgrade --standalone` as the
+local-only alternative. Scheduled fleet
 runs and invocations with `--automatic` keep the quiet-activity, inactive-session,
 freeze and promotion checks. Test-cohort nightly runs continue to skip activity
 checks and the collaboration freeze. Local tasks marked for manual installation

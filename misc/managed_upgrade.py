@@ -606,6 +606,15 @@ def installed_is_newer(policy, target, installed):
         return False  # Unrelated or unknown revisions: let the normal checks decide.
 
 
+STANDALONE_HINT = ('To upgrade this node now without central rollout evidence or holds, run: '
+                   'sudo tarasec upgrade --standalone')
+
+
+def standalone_hint(manual):
+    """Tell the owner of a stopped manual run about the local-only upgrade path."""
+    if manual: print(STANDALONE_HINT)
+
+
 def manual_promotion_wait(decision, offered):
     """Return true only when the gate is clear except for automatic promotion."""
     reason = decision.get('reason')
@@ -663,11 +672,13 @@ def daily(policy, *, manual=False):
             reason=(reason+': '+decision['detail'])[:300]  # central explains why (counts only, no other units)
         scheduler_notice('waiting',reason)
         print('Daily upgrade waiting: '+reason)
+        standalone_hint(manual)
         return 0
     # Test units retry a failed candidate every night; fleet units wait for a new decision.
     if (decision.get('cohort') != 'canary' and before.get('revision') == target
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
+        standalone_hint(manual)
         return 0
     # A fleet unit never goes backwards: after a manual upgrade, or after leaving the test units,
     # it can already run something newer than the fleet release. It waits for a newer release.
@@ -687,6 +698,7 @@ def daily(policy, *, manual=False):
     if not test_unit and collab_frozen(policy):
         scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
         print('Daily upgrade waiting: AI collaboration freeze open or freeze status unavailable.')
+        standalone_hint(manual)
         return 0
     with tempfile.TemporaryDirectory(prefix='tarasec-release-') as tmp:
         repo = Path(tmp)
@@ -707,6 +719,8 @@ def daily(policy, *, manual=False):
                 latest.get('cohort')!=decision.get('cohort'))) or
                 (not test_unit and collab_frozen(policy))):
             scheduler_notice('waiting','Rollout or freeze changed before dispatch')
+            if manual: print('Daily upgrade waiting: rollout or freeze changed before dispatch.')
+            standalone_hint(manual)
             return 0
         if not unblocked and not daily_step('Local activity recheck',quiet,policy):
             busy_notice('Activity started before dispatch')
@@ -881,6 +895,7 @@ def main(argv=None):
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'
             scheduler_notice('blocked',reason)
             print('Daily maintenance blocked: '+reason)
+            standalone_hint(args.command == 'manual')
             return 1
 
 if __name__=='__main__': raise SystemExit(main())

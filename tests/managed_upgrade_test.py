@@ -291,6 +291,30 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(m.daily(self.policy,manual=True),0)
             execute.assert_not_called()
 
+    def test_stopped_manual_run_points_to_standalone_upgrade(self):
+        import contextlib,io
+        for manual in (True,False):
+            with self.subTest(manual=manual),contextlib.ExitStack() as stack:
+                for context in self.daily_ready(): stack.enter_context(context)
+                m.gate.return_value=dict(allowed=False,reason='Rollout paused centrally')
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+                stack.enter_context(patch.object(m,'scheduler_notice'))
+                out=stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                self.assertEqual(m.daily(self.policy,manual=manual),0)
+                self.assertEqual('sudo tarasec upgrade --standalone' in out.getvalue(),manual)
+
+    def test_blocked_manual_command_points_to_standalone_upgrade(self):
+        import contextlib,io
+        for command,expected in (('manual',True),('daily',False)):
+            with self.subTest(command),patch.object(m.os,'geteuid',return_value=0),\
+                    patch.object(m,'private_json',return_value={'enabled':True}),\
+                    patch.object(m,'STATE',self.root/'state'/'state.json'),\
+                    patch.object(m,'daily',side_effect=m.DailyBlocked('Source fetch',OSError('offline'))),\
+                    patch.object(m,'scheduler_notice'),contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(m.main([command]),1)
+                self.assertIn('Daily maintenance blocked',out.getvalue())
+                self.assertEqual('--standalone' in out.getvalue(),expected)
+
     def test_test_unit_runs_nightly_despite_activity_sessions_and_freeze(self):
         import contextlib
         for cohort,expected in (('canary',1),('fleet',0)):
