@@ -198,11 +198,13 @@ function getServerStatus($seconds_since, $status, $nId)
 	{
 		$cRes = explode(" ", $json["ld"]);
 		unset($cRes[2]);	//Remove 15 minutes load.. present is more interesting than history
-		$cMax["max"] = max($cRes);
+		$cpuCount = isset($json["cpuCount"]) && is_numeric($json["cpuCount"])
+			? max(1, (int)$json["cpuCount"]) : 1;
+		$cMax["max"] = max($cRes) / $cpuCount;
 		$szServerStatus .= getDotByInterval($cMax, "max", 0.7, 2, 
-					"Server load is ".$cMax["max"].". This is normal",
-					"Server load is ".$cMax["max"].". This is a bit high but may be temporary",
-					"Server load is ".$cMax["max"].". This is high and should be checked");
+					"Server load is ".$cMax["max"]." per CPU. This is normal",
+					"Server load is ".$cMax["max"]." per CPU. This is a bit high but may be temporary",
+					"Server load is ".$cMax["max"]." per CPU. This is high and should be checked");
 	}
 	else
 		$bOldScript = 1;

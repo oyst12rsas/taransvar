@@ -449,6 +449,11 @@ sub reportStatus {
 
 	$json{"ld"} = `cut -d' ' -f1-3 /proc/loadavg`;
 	chomp($json{"ld"});
+	# Load average is a queue length, so interpret it relative to CPU capacity
+	# at the dashboard rather than labeling ordinary multi-core load as failure.
+	my $nCpuCount = `getconf _NPROCESSORS_ONLN 2>/dev/null`;
+	chomp($nCpuCount);
+	$json{"cpuCount"} = int($nCpuCount) if defined($nCpuCount) && $nCpuCount =~ /^\d+$/ && $nCpuCount > 0;
 
 	$json{"mem"} = `free -h | awk '/Mem:/ {print \$3 "/" \$2}'`;
 	chomp($json{"mem"});
