@@ -528,6 +528,39 @@ def approval_worker_current(root=Path('/')):
         return False
 
 
+def enroll_gatekeeper_from_ssh_managers(directory, root=Path('/')):
+    """Give Gatekeeper the same Google managers that already handle SSH.
+
+    The node identity and the manager hashes in access.conf are reused, so no
+    email is asked for. Failure leaves SSH untouched and is reported as pending.
+    """
+    web = root / 'var/www/html/gatekeeper'
+    config = root / 'etc/tarasec/gatekeeper-google.php'
+    if config.exists() or not (web / 'index.php').is_file():
+        return None
+    if not (root / 'etc/tarasec/agent-enrollment.json').is_file():
+        return None
+    try:
+        import local_manager_policy
+        if not local_manager_policy.manager_hashes(str(root / 'etc/tarasec/access.conf')):
+            return None
+        names = ('google_start.php', 'google_callback.php', 'google_local_managers.php')
+        for name in names:
+            run(['php', '-l', REPO / 'html/gatekeeper' / name])
+        for name in names:
+            backup(web / name, directory)
+            shutil.copy2(REPO / 'html/gatekeeper' / name, web / name)
+        if not shutil.which('setfacl'):
+            raise ValueError('setfacl missing (install the acl package)')
+        import enroll_gatekeeper_google
+        url = enroll_gatekeeper_google.enable(web_root=web.parent, root=root)
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        print('Gatekeeper Google login pending (' + type(error).__name__ + '); SSH unchanged. Rerun sudo tarasec upgrade.')
+        return 'pending'
+    print('Gatekeeper Google login enabled for the managers that handle SSH' + (': ' + url if url else '.'))
+    return 'enrolled'
+
+
 def refresh_google(directory, root=Path('/')):
     web = root / 'var/www/html/gatekeeper'
     refreshed = False
@@ -560,6 +593,8 @@ def refresh_google(directory, root=Path('/')):
                 raise ValueError('Approval worker update did not install the assigned release; rerun the upgrade')
             refreshed = True
             details['approval_worker'] = 'updated'
+            gatekeeper = enroll_gatekeeper_from_ssh_managers(directory, root)
+            if gatekeeper: details['gatekeeper_google'] = gatekeeper
     if not refreshed and not details.get('pending_configuration'):
         raise ValueError('Existing enrollment receipt has no deployed Google configuration or worker identity; repair is required')
     print('Existing Google setup retained. No manager enrollment or SSH policy change requested.')

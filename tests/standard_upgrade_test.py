@@ -817,6 +817,36 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(token.read_text(),'existing identity')
         self.assertEqual((token.parent/'access.conf').read_text(),'existing manager policy')
 
+    def gatekeeper_node(self, managers=True):
+        tarasec=self.root/'etc/tarasec';tarasec.mkdir(parents=True,exist_ok=True)
+        (tarasec/'agent-enrollment.json').write_text('{}')
+        web=self.root/'var/www/html/gatekeeper';web.mkdir(parents=True,exist_ok=True)
+        (web/'index.php').write_text('<?php')
+        return patch('local_manager_policy.manager_hashes',return_value={'h'} if managers else set())
+
+    def test_gatekeeper_google_reuses_ssh_managers_without_asking(self):
+        import enroll_gatekeeper_google
+        with self.gatekeeper_node(),patch.object(u,'run'),patch.object(u.shutil,'which',return_value='/usr/bin/setfacl'),\
+                patch.object(enroll_gatekeeper_google,'enable',return_value='http://100.64.0.9/gatekeeper/index.php?f=login') as enable,\
+                patch('builtins.input',side_effect=AssertionError('No email prompt')),patch('sys.stdout',new=io.StringIO()):
+            self.assertEqual(u.enroll_gatekeeper_from_ssh_managers(self.root/'backup',self.root),'enrolled')
+        enable.assert_called_once_with(web_root=self.root/'var/www/html',root=self.root)
+        self.assertTrue((self.root/'var/www/html/gatekeeper/google_callback.php').exists())
+
+    def test_gatekeeper_google_skipped_or_pending_without_breaking_upgrade(self):
+        import enroll_gatekeeper_google
+        with self.gatekeeper_node(managers=False),patch.object(enroll_gatekeeper_google,'enable') as enable:
+            self.assertIsNone(u.enroll_gatekeeper_from_ssh_managers(self.root/'backup',self.root))
+            enable.assert_not_called()
+        (self.root/'etc/tarasec/gatekeeper-google.php').write_text('existing')
+        with self.gatekeeper_node(),patch.object(enroll_gatekeeper_google,'enable') as enable:
+            self.assertIsNone(u.enroll_gatekeeper_from_ssh_managers(self.root/'backup',self.root))
+            enable.assert_not_called()
+        (self.root/'etc/tarasec/gatekeeper-google.php').unlink()
+        with self.gatekeeper_node(),patch.object(u,'run'),patch.object(u.shutil,'which',return_value='/usr/bin/setfacl'),\
+                patch.object(enroll_gatekeeper_google,'enable',side_effect=ValueError('central old')),patch('sys.stdout',new=io.StringIO()):
+            self.assertEqual(u.enroll_gatekeeper_from_ssh_managers(self.root/'backup',self.root),'pending')
+
     def test_existing_node_identity_refresh_uses_update_only(self):
         token = self.root / 'etc/tarasec/agent-node.token'
         token.parent.mkdir(parents=True); token.write_text('existing private identity')
