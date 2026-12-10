@@ -6,6 +6,10 @@
     "severity_bands": [10, 20, 35, 50, 65, 85],
     "min_contribution": 1,
     "half_life_hours": {
+      "login_failure": 24,
+      "multi_username_attempt": 72,
+      "login_success_after_failures": 168,
+      "login_regular_retry": 24,
       "ssh_bruteforce_flows": 24,
       "ssh_possible_breach": 168,
       "ssh_regular_retry": 24,
@@ -14,10 +18,29 @@
   },
   "weights": {
     "_comment": "Initial guesses, to be tuned from shadow data (policy section 16).",
+    "login_failure_log_only": 5,
+    "login_failure_soft": 30,
+    "login_failure_hard": 70,
+    "multi_username_attempt": 70,
+    "login_success_after_failures": 40,
+    "login_regular_retry": 10,
     "ssh_bruteforce_flows": 40,
     "ssh_possible_breach": 55,
     "ssh_regular_retry": 10,
     "scan_activity": 30
+  },
+  "login": {
+    "_comment": "This node's own sshd, read from the journal (policy sections 6.2, 6.3, 6.5).",
+    "sshd_journal": true,
+    "window_minutes": 15,
+    "log_only_max_failures": 4,
+    "soft_tag_failures": 5,
+    "hard_tag_failures": 10,
+    "hard_tag_distinct_usernames": 3,
+    "typo_autoclear_max_failures": 3,
+    "retry_window_minutes": 60,
+    "retry_min_failures": 4,
+    "retry_max_interval_variation": 0.2
   },
   "ssh_traffic": {
     "ssh_ports": [22],

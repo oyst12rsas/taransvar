@@ -47,6 +47,16 @@ $root->do(q{INSERT INTO hackReport (ip, severity) VALUES (INET_ATON('198.51.100.
 local $ENV{TARASEC_TAGGING_DSN} = "$dsn;database=tarasec_tagging_test";
 local $ENV{TARASEC_TAGGING_USER} = $user;
 local $ENV{TARASEC_TAGGING_PASS} = $pass;
+# This node's own sshd: 12 failed logins with 2 usernames, then one success.
+# A file stands in for the journal, so the test never reads the host's.
+my $sshd_log = "/tmp/tagging_shadow_sshd_$$.log";
+open my $log, '>', $sshd_log or die $!;
+my $t = time;
+printf $log "%d.000001 gw sshd[%d]: Failed password for %s from 198.51.100.66 port %d ssh2\n", $t - 600 + $_ * 30, $_, ($_ % 2 ? 'root' : 'invalid user admin'), 50000 + $_ for 1 .. 12;
+printf $log "%d.000001 gw sshd[99]: Accepted password for root from 198.51.100.66 port 51000 ssh2\n", $t - 60;
+print $log "$t.000001 gw sshd[98]: pam_unix(sshd:session): session opened for user root\n";
+close $log;
+local $ENV{TARASEC_TAGGING_SSHD_LOG} = $sshd_log;
 my $script = "$FindBin::Bin/../misc/tagging_shadow.pl";
 
 my $dry = `perl $script --dry-run 2>&1`;
@@ -62,6 +72,9 @@ is($sev{'203.0.113.9'}, 4, 'burst then long session: severity 4 (traffic-pattern
 is($sev{'198.51.100.4'}, 3, 'burst only: severity 3 (notify the owner)');
 ok(!exists $sev{'192.168.1.77'}, 'a long session without a burst is not scored');
 ok(!exists $sev{'203.0.113.50'}, 'non-SSH traffic is ignored');
+is($sev{'198.51.100.66'}, 6, 'sshd: 12 failures then success: severity 6 (login evidence is not capped)');
+is_deeply($root->selectcol_arrayref("SELECT evidenceType FROM taggingEvidence WHERE subject = '198.51.100.66' ORDER BY evidenceType"),
+    ['login_failure', 'login_success_after_failures'], 'sshd: evidence types');
 is($root->selectrow_array("SELECT currentTag FROM taggingShadowScore WHERE subject = '198.51.100.4'"), 3, 'current tag from hackReport is recorded');
 is_deeply($root->selectcol_arrayref("SELECT evidenceType FROM taggingEvidence WHERE subject = '203.0.113.9' ORDER BY evidenceType"),
     ['ssh_bruteforce_flows', 'ssh_possible_breach'], 'evidence types for the breach source');
@@ -77,9 +90,11 @@ like($report, qr/possible successful login/, 'report includes the explanation');
 # Evidence that has aged out leaves the source clean.
 $root->do('UPDATE taggingEvidence SET observedAt = NOW() - INTERVAL 80 DAY');
 $root->do('TRUNCATE traffic');
+local $ENV{TARASEC_TAGGING_SSHD_LOG} = '/dev/null';
 `perl $script 2>&1`;
 is($root->selectrow_array("SELECT severity FROM taggingShadowScore WHERE subject = '198.51.100.4'"), 0, 'decayed evidence: source back to 0');
 
 is($root->selectrow_array('SELECT COUNT(*) FROM internalInfections'), 0, 'internalInfections untouched');
+unlink $sshd_log;
 $root->do('DROP DATABASE tarasec_tagging_test');
 done_testing();

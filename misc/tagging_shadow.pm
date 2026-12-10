@@ -11,7 +11,8 @@ use warnings;
 use Exporter 'import';
 use JSON::PP qw(decode_json);
 
-our @EXPORT_OK = qw(load_policy decayed_weight score_subject severity_for ssh_flow_evidence classify_flow);
+our @EXPORT_OK = qw(load_policy decayed_weight score_subject severity_for ssh_flow_evidence classify_flow
+                    parse_sshd_line ssh_login_evidence is_private_ipv4);
 
 # Evidence types inferred from traffic patterns alone (section 6.6). A subject
 # whose active evidence is only of these types is capped at
@@ -158,16 +159,132 @@ sub ssh_flow_evidence {
         for my $dst (sort keys %retry_by_dst) {
             my @starts = map { $_->{first} } @{ $retry_by_dst{$dst} };
             next if @starts < $cfg->{retry_min_connections};
-            my @gaps = map { $starts[$_] - $starts[$_ - 1] } 1 .. $#starts;
-            my $mean = 0; $mean += $_ for @gaps; $mean /= @gaps;
-            next if $mean <= 0;
-            my $var = 0; $var += ($_ - $mean) ** 2 for @gaps; $var /= @gaps;
-            next if sqrt($var) / $mean > $cfg->{retry_max_interval_variation};
-            my $every = int($mean + 0.5);
+            my $every = regular_interval(\@starts, $cfg->{retry_max_interval_variation}) or next;
             $item->($src, 'ssh_regular_retry', $dst, $lan, $starts[-1],
                 "LAN source $src connects to $dst over SSH every ~${every}s with short connections: likely a background job or a client with an old saved key or password.",
                 { connections => scalar @starts, interval_seconds => $every });
         }
+    }
+    return \@evidence;
+}
+
+# Mean gap (rounded seconds) if the sorted times come at regular intervals,
+# else undef.
+sub regular_interval {
+    my ($times, $max_variation) = @_;
+    return undef if @$times < 2;
+    my @gaps = map { $times->[$_] - $times->[$_ - 1] } 1 .. $#$times;
+    my $mean = 0; $mean += $_ for @gaps; $mean /= @gaps;
+    return undef if $mean <= 0;
+    my $var = 0; $var += ($_ - $mean) ** 2 for @gaps; $var /= @gaps;
+    return undef if sqrt($var) / $mean > $max_variation;
+    return int($mean + 0.5) || 1;
+}
+
+sub is_private_ipv4 {
+    my ($ip) = @_;
+    return 0 unless $ip =~ /^(\d+)\.(\d+)\.\d+\.\d+$/;
+    return $1 == 10 || ($1 == 172 && $2 >= 16 && $2 <= 31) || ($1 == 192 && $2 == 168);
+}
+
+# One line of `journalctl -o short-unix` for sshd: "EPOCH[.frac] host sshd[pid]: message".
+# Returns {time, outcome => fail|invalid|success, user, src, port, method} or undef.
+# Public-key failures are ignored: clients routinely offer several keys.
+sub parse_sshd_line {
+    my ($line) = @_;
+    my ($time, $msg) = $line =~ /^(\d+)(?:\.\d+)?\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+(.*?)\s*$/ or return undef;
+    my $ip = qr/[0-9A-Fa-f:.]+/;
+    if ($msg =~ /^Failed (password|keyboard-interactive\/pam) for (?:invalid user )?(.*?) from ($ip) port (\d+)/) {
+        return { time => $time, outcome => 'fail', method => $1, user => $2, src => $3, port => $4 };
+    }
+    if ($msg =~ /^Invalid user (.*?) from ($ip) port (\d+)/) {
+        return { time => $time, outcome => 'invalid', user => $1, src => $2, port => $3 };
+    }
+    if ($msg =~ /^Accepted (\S+) for (.*?) from ($ip) port (\d+)/) {
+        return { time => $time, outcome => 'success', method => $1, user => $2, src => $3, port => $4 };
+    }
+    return undef;
+}
+
+# Login evidence from this node's own sshd (policy sections 6.2, 6.3 and 6.5).
+# $events from parse_sshd_line; $is_lan an optional code ref (default:
+# private IPv4). Returns evidence items like ssh_flow_evidence. Each failed
+# attempt counts once: an "Invalid user" line counts only when the same
+# connection logged no "Failed ..." line.
+sub ssh_login_evidence {
+    my ($events, $policy, $now, $is_lan) = @_;
+    $is_lan ||= \&is_private_ipv4;
+    my $cfg = $policy->{login};
+    my $weights = $policy->{weights};
+    my $half = $policy->{scoring}{half_life_hours};
+    my $window = $cfg->{window_minutes} * 60;
+    my (%failed_conn, %by_src, @evidence);
+    $failed_conn{"$_->{src}|$_->{port}"} = 1 for grep { $_->{outcome} eq 'fail' } @$events;
+    for my $e (sort { $a->{time} <=> $b->{time} } @$events) {
+        next if $e->{outcome} eq 'invalid' && $failed_conn{"$e->{src}|$e->{port}"};
+        push @{ $by_src{$e->{src}} }, $e;
+    }
+    my $item = sub {
+        my ($src, $type, $weight, $observed, $explanation, $details) = @_;
+        push @evidence, {
+            subject => $src, type => $type, target => 'sshd', weight => $weight,
+            half_life_hours => $half->{$type}, observed_at => $observed,
+            explanation => $explanation, details => $details,
+        };
+    };
+    my $list = sub { my %u = map { $_ => 1 } @_; my @u = sort keys %u; join(', ', map { "'$_'" } @u[0 .. ($#u < 4 ? $#u : 4)]) . (@u > 5 ? ', ...' : '') };
+
+    for my $src (sort keys %by_src) {
+        my @all = @{ $by_src{$src} };
+        my $lan = $is_lan->($src) ? 1 : 0;
+        my $who = $lan ? 'LAN source' : 'Source';
+        my @fails = grep { $_->{outcome} ne 'success' && $_->{time} >= $now - $window } @all;
+        my @succ = grep { $_->{outcome} eq 'success' && $_->{time} >= $now - $window } @all;
+        my %users = map { $_->{user} => 1 } @fails;
+        my $n = @fails;
+        my $nu = keys %users;
+
+        if (@succ) {
+            my $s = $succ[-1];
+            my @before = grep { $_->{time} <= $s->{time} } @fails;
+            if (@before >= $cfg->{soft_tag_failures}) {
+                # 6.3: many failures, then success: possible breach, never a clear.
+                $item->($src, 'login_success_after_failures', $weights->{login_success_after_failures}, $s->{time},
+                    "$who $src logged in to this node's sshd as '$s->{user}' ($s->{method}) after " . scalar(@before)
+                    . " failed attempts within $cfg->{window_minutes} min: possible successful password guessing. Notify the owner; require MFA or step-up.",
+                    { failures_before => scalar @before, user => $s->{user}, method => $s->{method} });
+            } elsif (@before && @before == $n && @before <= $cfg->{typo_autoclear_max_failures}
+                     && !grep { $_->{user} ne $s->{user} } @before) {
+                # 6.3: a few failures, then success, same username: a typo. No evidence.
+                next;
+            }
+        }
+
+        if ($nu > $cfg->{hard_tag_distinct_usernames}) {
+            $item->($src, 'multi_username_attempt', $weights->{multi_username_attempt}, $fails[-1]{time},
+                "$who $src failed SSH logins on this node with $nu different usernames ($list->(keys %users)) within $cfg->{window_minutes} min: credential stuffing. Hard tag; automatic clearing refused.",
+                { failures => $n, distinct_usernames => $nu });
+        } elsif ($n) {
+            my ($band, $what) = $n >= $cfg->{hard_tag_failures} ? ('hard', 'hard tag; app clearance required')
+                              : $n >= $cfg->{soft_tag_failures} ? ('soft', 'soft tag that decays')
+                              : ('log_only', 'logged only');
+            $item->($src, 'login_failure', $weights->{"login_failure_$band"}, $fails[-1]{time},
+                "$who $src had $n failed SSH login(s) on this node as $list->(keys %users) within $cfg->{window_minutes} min: $what.",
+                { failures => $n, distinct_usernames => $nu, band => $band });
+        }
+
+        # 6.5: the common innocent cause, a LAN device retrying an old saved
+        # password at regular intervals with one username.
+        next unless $lan;
+        my @retry = grep { $_->{outcome} ne 'success' && $_->{time} >= $now - $cfg->{retry_window_minutes} * 60 } @all;
+        next if @retry < $cfg->{retry_min_failures};
+        my %ru = map { $_->{user} => 1 } @retry;
+        next if keys %ru != 1;
+        my $every = regular_interval([map { $_->{time} } @retry], $cfg->{retry_max_interval_variation}) or next;
+        my ($user) = keys %ru;
+        $item->($src, 'login_regular_retry', $weights->{login_regular_retry}, $retry[-1]{time},
+            "LAN source $src fails SSH login on this node as '$user' every ~${every}s: likely a device or app with an old saved password. Tell the user which device to fix.",
+            { failures => scalar @retry, interval_seconds => $every, user => $user });
     }
     return \@evidence;
 }

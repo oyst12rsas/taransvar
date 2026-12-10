@@ -1,8 +1,9 @@
 #!/usr/bin/perl
 # Shadow-mode tagging assessment for this gateway.
 #
-# Reads SSH connections from the local traffic table, records evidence and the
-# severity the tagging policy WOULD give each source, next to its current tag.
+# Reads SSH connections from the local traffic table and this node's own sshd
+# log lines from the journal, records evidence and the severity the tagging
+# policy WOULD give each source, next to its current tag.
 # It never changes a tag, the kernel or any other table: it only writes
 # taggingEvidence and taggingShadowScore. See tagging_shadow.pm and
 # tarasec_AI docs/TAGGING_ASSESSMENT_POLICY.md.
@@ -17,7 +18,7 @@ use lib $FindBin::Bin;
 use DBI;
 use Digest::SHA qw(sha256_hex);
 use JSON::PP qw(encode_json);
-use tagging_shadow qw(load_policy score_subject ssh_flow_evidence);
+use tagging_shadow qw(load_policy score_subject ssh_flow_evidence parse_sshd_line ssh_login_evidence);
 
 my $mode = shift(@ARGV) // '';
 die "Usage: tagging_shadow.pl [--report|--dry-run]\n" unless $mode =~ /^(|--report|--dry-run)$/;
@@ -51,6 +52,7 @@ if ($mode eq '--report') { report(); exit 0; }
 
 my ($now) = $dbh->selectrow_array('SELECT UNIX_TIMESTAMP()');
 my $evidence = ssh_flow_evidence(read_ssh_flows(), $policy, $now);
+push @$evidence, @{ ssh_login_evidence(read_sshd_events($now), $policy, $now) };
 
 if ($mode eq '--dry-run') {
     print "$_->{type} $_->{subject} weight=$_->{weight}: $_->{explanation}\n" for @$evidence;
@@ -106,6 +108,28 @@ FROM (
 GROUP BY ipFrom, portFrom, ipTo, portTo
 SQL
     return $rows;
+}
+
+# This node's own sshd attempts from the journal. TARASEC_TAGGING_SSHD_LOG
+# names a file with the same lines instead (tests). A node without journald
+# or sshd simply gets no login evidence.
+sub read_sshd_events {
+    my ($now) = @_;
+    my $cfg = $policy->{login};
+    return [] unless $cfg->{sshd_journal} // 1;
+    my $minutes = $cfg->{window_minutes} > $cfg->{retry_window_minutes} ? $cfg->{window_minutes} : $cfg->{retry_window_minutes};
+    my $since = $now - $minutes * 60;
+    my $fh;
+    if (defined $ENV{TARASEC_TAGGING_SSHD_LOG}) {
+        open $fh, '<', $ENV{TARASEC_TAGGING_SSHD_LOG} or die "Cannot read $ENV{TARASEC_TAGGING_SSHD_LOG}: $!\n";
+    } elsif (!open $fh, '-|', 'journalctl', '-q', '--no-pager', '-o', 'short-unix', "--since=\@$since",
+                    '_COMM=sshd', '_COMM=sshd-session') {
+        warn "tagging shadow: cannot run journalctl ($!); no login evidence this run\n";
+        return [];
+    }
+    my @events = grep { $_ && $_->{time} >= $since } map { parse_sshd_line($_) } <$fh>;
+    close $fh or warn "tagging shadow: journalctl failed; login evidence may be incomplete\n";
+    return \@events;
 }
 
 # One evidence row per (source, type, target, policy window). Running every few
