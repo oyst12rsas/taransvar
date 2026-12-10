@@ -236,6 +236,34 @@ function upgradeRolloutReleaseNow(array $policy, array &$state, int $now): ?stri
     $state['release_log']=array_slice($state['release_log'],-20);
     return null;
 }
+/**
+ * Central server: every known unit by NetBird IP, with its partner name and the
+ * upgrade failures it reported. This computer is listed under its setup nickname.
+ * Every rollout view names units through this, so names never fall back to bare IPs.
+ */
+function upgradeRolloutUnitDirectory(mysqli $conn): array {
+    $units=[];
+    $result=$conn->query("select p.name, inet_ntoa(r.ip) as ip, r.status from partnerRouter r join partner p on p.partnerId = r.partnerId");
+    while ($result && ($row=$result->fetch_assoc())) {
+        $failed=[];
+        $s=json_decode((string)$row['status'],true);
+        foreach ((array)($s['software']['managed_upgrade']['failed']??[]) as $f)
+            if (is_array($f)) $failed[]=substr((string)($f['component']??''),0,32).': '.substr((string)($f['reason']??''),0,60)
+                .(isset($f['detail']) ? ' ('.substr((string)$f['detail'],0,120).')' : '');
+        $units[(string)$row['ip']]=['name'=>(string)$row['name'],'failed'=>$failed];
+    }
+    $local=[];
+    try { $local=upgradeRolloutLocalAddresses(); } catch (Throwable $e) {}
+    $self=$conn->query("select nickname from setup limit 1");
+    $selfName=($self && ($r=$self->fetch_assoc()) && trim((string)$r['nickname'])!=='') ? trim((string)$r['nickname']) : 'this central server';
+    foreach ($local as $ip) $units[$ip]=['name'=>$selfName,'failed'=>$units[$ip]['failed']??[]];
+    return ['units'=>$units,'local'=>$local];
+}
+/** "Name (IP)" for a unit in the directory, or the IP alone when it has no name. */
+function upgradeRolloutUnitLabel(string $ip, array $units): string {
+    $name=trim((string)($units[$ip]['name']??''));
+    return $name!==''&&$name!==$ip ? $name.' ('.$ip.')' : $ip;
+}
 function upgradeRolloutLocalAddresses(): array {
     $path='/etc/tarasec-operations-feed/rollout-local-addresses.json';
     if (is_link($path) || !is_file($path) || fileowner($path)!==0 || (fileperms($path)&0022)!==0)

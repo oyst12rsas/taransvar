@@ -47,7 +47,9 @@ function upgradeRolloutPage(string $dir, callable $esc): void {
     print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. Automatic fleet upgrades wait until enough test units (two by default) have sent fresh, healthy reports for 23 hours (so a release healthy after one night&rsquo;s window reaches the fleet in the next); a failure on any test unit holds automatic fleet promotion until that unit recovers. An owner-requested manual upgrade can select the newest main revision and run tasks marked being_tested on that node. Central pause, failed-candidate holds, and tasks requiring manual installation or local testing still apply.</p>';
     print '<p>Status: '.(!empty($p['paused'])?'Paused':(!empty($s['failed'])?'Fleet held after test failure; test units keep running':'Running')).'</p>';
     print '<p>Candidate: '.$esc($s['candidate_revision']??'none').'<br>Fleet release: '.$esc($s['stable_revision']??'not yet promoted').'</p>';
-    upgradeRolloutPrintDiagnosis($p,is_array($s)?$s:[],$esc);
+    $units=[];
+    try { $units=upgradeRolloutUnitDirectory(getConnection())['units']; } catch (Throwable $e) {}
+    upgradeRolloutPrintDiagnosis($p,is_array($s)?$s:[],$esc,$units);
     $probe=is_array($s)?$s:[];
     if (upgradeRolloutReleaseNow($p,$probe,time())===null)
         print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><p>Enough test units are healthy on this candidate. <button name="action" value="release" onclick="return confirm(\'Release this candidate to the whole fleet now, without waiting for the observation period?\')">Release to fleet now</button> Fleet units install it in their next daily window.</p></form>';
@@ -56,7 +58,7 @@ function upgradeRolloutPage(string $dir, callable $esc): void {
 }
 
 /** Why the rollout is or isn't moving: per test unit, from the last evaluation. */
-function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc): void {
+function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc,array $units=[]): void {
     $now=time();
     print '<h2>Why it is or isn&rsquo;t moving</h2>';
     if (!empty($p['paused'])) { print '<p>Rollout is paused: no unit receives upgrades until you resume.</p>'; return; }
@@ -79,19 +81,19 @@ function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc): void {
     foreach ($p['canaries'] as $ip) {
         $problems=$s['units'][$ip]??null;
         $text=$problems===null ? 'Not evaluated yet' : ($problems ? implode('<br>',array_map($esc,$problems)) : 'Ready');
-        print '<tr><td>'.$esc($ip).'</td><td>'.$text.'</td></tr>';
+        print '<tr><td>'.$esc(upgradeRolloutUnitLabel($ip,$units)).'</td><td>'.$text.'</td></tr>';
     }
     print '</table>';
-    upgradeRolloutPrintFailures($s,$esc);
+    upgradeRolloutPrintFailures($s,$esc,$units);
 }
 
 /** Failures reported by test units, newest first; kept after recovery and reset. */
-function upgradeRolloutPrintFailures(array $s,callable $esc): void {
+function upgradeRolloutPrintFailures(array $s,callable $esc,array $units=[]): void {
     if (empty($s['failure_log'])) return;
     print '<h2>Failures reported by test units</h2><table><tr><th>Reported (UTC)</th><th>Test unit</th><th>Version</th><th>Part and reason</th><th>Recovered (UTC)</th></tr>';
     foreach (array_reverse($s['failure_log']) as $e) {
         $parts=array_map(static fn($x)=>$esc($x['component'].': '.$x['reason'].(isset($x['detail'])?' ('.$x['detail'].')':'')),$e['parts']??[]);
-        print '<tr><td>'.$esc(gmdate('Y-m-d H:i',(int)$e['at'])).'</td><td>'.$esc($e['ip']).'</td><td>'.$esc(substr($e['revision'],0,9)).'</td><td>'
+        print '<tr><td>'.$esc(gmdate('Y-m-d H:i',(int)$e['at'])).'</td><td>'.$esc(upgradeRolloutUnitLabel((string)$e['ip'],$units)).'</td><td>'.$esc(substr($e['revision'],0,9)).'</td><td>'
             .($parts?implode('<br>',$parts):'No details reported').'</td><td>'.(isset($e['recovered_at'])?$esc(gmdate('Y-m-d H:i',(int)$e['recovered_at'])):'Not yet').'</td></tr>';
     }
     print '</table>';
