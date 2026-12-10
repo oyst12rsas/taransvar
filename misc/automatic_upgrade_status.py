@@ -33,6 +33,16 @@ def collect(root=Path('/'), probe=None, now=None):
             result['last_run_age_seconds'] = max(0, int(time.monotonic() - ended))
     except (ValueError, TypeError):
         pass
+    if 'last_run_age_seconds' not in result:
+        # systemd forgets the service exit time on reboot. The persistent
+        # timer's stamp file keeps the last trigger, so a run before the
+        # reboot still counts instead of reporting "no completed run".
+        try:
+            triggered = (root/'var/lib/systemd/timers'/('stamp-'+timer)).stat().st_mtime
+            if 0 < triggered <= now + 60:
+                result['last_run_age_seconds'] = max(0, int(now - triggered))
+        except OSError:
+            pass
     try:
         state = json.loads((root/'var/lib/tarasec/upgrade/state.json').read_text())
         managed = state.get('managed_upgrade', {})
