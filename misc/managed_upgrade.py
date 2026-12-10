@@ -149,6 +149,9 @@ def gate(policy, offered, version):
     from operations_agent import run as collector_run, trusted
     from operations_collectors import validate_feed_url
     cfg = json.loads(trusted('/etc/tarasec/operations-activity.json').read_text())
+    if not cfg.get('demo_url'):
+        # Same wording as the activity collector: this node is not enrolled in the feed.
+        raise ValueError('Demo feed URL not configured; run: sudo tarasec upgrade --configure-activity')
     validate_feed_url(cfg, collector_run)
     token = trusted(cfg['demo_key_file']).read_text().strip()
     url = cfg['demo_url'] + '?' + urllib.parse.urlencode(dict(rollout=1, revision=offered, version=version))
@@ -606,6 +609,15 @@ def installed_is_newer(policy, target, installed):
         return False  # Unrelated or unknown revisions: let the normal checks decide.
 
 
+STANDALONE_HINT = ('To upgrade this node now without central rollout evidence or holds, run: '
+                   'sudo tarasec upgrade --standalone')
+
+
+def standalone_hint(manual):
+    """Tell the owner of a stopped manual run about the local-only upgrade path."""
+    if manual: print(STANDALONE_HINT)
+
+
 def manual_promotion_wait(decision, offered):
     """Return true only when the gate is clear except for automatic promotion."""
     reason = decision.get('reason')
@@ -619,7 +631,10 @@ def manual_promotion_wait(decision, offered):
 
 def daily(policy, *, manual=False):
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
-        daily_step('Central local identity refresh',refresh_rollout_local_addresses)
+        try: daily_step('Central local identity refresh',refresh_rollout_local_addresses)
+        except DailyBlocked as error:
+            if not manual: raise
+            print('Manual upgrade: continuing without the central identity refresh ('+str(error)+').')
     before = json.loads(STATE.read_text()).get('managed_upgrade', {}) if STATE.exists() else {}
     origin=daily_step('Source repository lookup',git,policy,'remote','get-url','origin',capture_output=True).stdout.strip()
     if origin not in ('https://github.com/oyst12rsas/taransvar.git','https://github.com/oyst12rsas/taransvar','git@github.com:oyst12rsas/taransvar.git'):
@@ -628,8 +643,19 @@ def daily(policy, *, manual=False):
     offered = daily_step('Release revision lookup',git,policy, 'rev-parse', 'refs/remotes/origin/main', capture_output=True).stdout.strip()
     if not SHA.fullmatch(offered): raise ValueError('Invalid source revision')
     manifest = json.loads(daily_step('Release manifest lookup',git,policy, 'show', offered+':release.json', capture_output=True).stdout)
-    decision = daily_step('Central rollout evidence',gate,policy, offered, manifest['version'])
-    manual_override = manual and manual_promotion_wait(decision, offered)
+    central_unavailable = False
+    try: decision = daily_step('Central rollout evidence',gate,policy, offered, manifest['version'])
+    except DailyBlocked as error:
+        if not manual: raise
+        # The owner ran this by hand. Missing or unreachable central evidence is
+        # not a hold: install the fetched main revision, as --standalone would.
+        # An explicit central pause or failed-candidate hold still answers normally.
+        central_unavailable = True
+        decision = dict(allowed=True, target_revision=offered, cohort='manual',
+                        generation=before.get('generation', 0) if isinstance(before.get('generation', 0), int) else 0,
+                        reason='Owner-requested manual upgrade without central rollout evidence')
+        print('Manual upgrade: central rollout evidence unavailable ('+str(error)+'); continuing with current main.')
+    manual_override = manual and not central_unavailable and manual_promotion_wait(decision, offered)
     if manual_override:
         # An explicit owner-run upgrade selects current main instead of the
         # automatic fleet's older stable pin. Pause, failed-candidate hold,
@@ -649,11 +675,13 @@ def daily(policy, *, manual=False):
             reason=(reason+': '+decision['detail'])[:300]  # central explains why (counts only, no other units)
         scheduler_notice('waiting',reason)
         print('Daily upgrade waiting: '+reason)
+        standalone_hint(manual)
         return 0
     # Test units retry a failed candidate every night; fleet units wait for a new decision.
     if (decision.get('cohort') != 'canary' and before.get('revision') == target
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
+        standalone_hint(manual)
         return 0
     # A fleet unit never goes backwards: after a manual upgrade, or after leaving the test units,
     # it can already run something newer than the fleet release. It waits for a newer release.
@@ -673,12 +701,19 @@ def daily(policy, *, manual=False):
     if not test_unit and collab_frozen(policy):
         scheduler_notice('waiting','AI collaboration freeze open or freeze status unavailable')
         print('Daily upgrade waiting: AI collaboration freeze open or freeze status unavailable.')
+        standalone_hint(manual)
         return 0
     with tempfile.TemporaryDirectory(prefix='tarasec-release-') as tmp:
         repo = Path(tmp)
         daily_step('Release archive',export_release,policy, target, repo)
         # Recheck pause/generation and activity after download/export, immediately before dispatch.
-        latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
+        if central_unavailable:
+            latest = decision
+        else:
+            try: latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
+            except DailyBlocked:
+                if not manual_run: raise
+                latest = decision  # Central went away mid-run: a manual run keeps its decision.
         manual_recheck = (manual_run and latest.get('generation') == generation and
                           ((latest.get('allowed') is True and latest.get('target_revision') == target) or
                            manual_promotion_wait(latest, offered)))
@@ -687,6 +722,8 @@ def daily(policy, *, manual=False):
                 latest.get('cohort')!=decision.get('cohort'))) or
                 (not test_unit and collab_frozen(policy))):
             scheduler_notice('waiting','Rollout or freeze changed before dispatch')
+            if manual: print('Daily upgrade waiting: rollout or freeze changed before dispatch.')
+            standalone_hint(manual)
             return 0
         if not unblocked and not daily_step('Local activity recheck',quiet,policy):
             busy_notice('Activity started before dispatch')
@@ -861,6 +898,7 @@ def main(argv=None):
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'
             scheduler_notice('blocked',reason)
             print('Daily maintenance blocked: '+reason)
+            standalone_hint(args.command == 'manual')
             return 1
 
 if __name__=='__main__': raise SystemExit(main())

@@ -262,6 +262,59 @@ class ManagedTests(unittest.TestCase):
             execute.assert_called_once()
             self.assertEqual(m.gate.call_count, 2)
 
+    def test_manual_upgrade_continues_when_central_evidence_fails(self):
+        import contextlib
+        for manual,dispatched in ((True,1),(False,0)):
+            with self.subTest(manual=manual),contextlib.ExitStack() as stack:
+                for context in self.daily_ready(): stack.enter_context(context)
+                m.gate.side_effect=ValueError('Rollout evidence missing or stale')
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses',side_effect=OSError('offline')))
+                stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
+                stack.enter_context(patch.object(m,'export_release'))
+                execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='',returncode=0)))
+                if manual:
+                    self.assertEqual(m.daily(self.policy,manual=True),0)
+                    argv=execute.call_args[0][0]
+                    self.assertIn('a'*40,argv);self.assertEqual(argv[argv.index('--cohort')+1],'manual')
+                else:
+                    with self.assertRaises(m.DailyBlocked): m.daily(self.policy)
+                self.assertEqual(execute.call_count,dispatched)
+
+    def test_manual_upgrade_still_honours_an_explicit_central_hold(self):
+        import contextlib
+        with contextlib.ExitStack() as stack:
+            for context in self.daily_ready(): stack.enter_context(context)
+            m.gate.return_value=dict(allowed=False,reason='Rollout paused centrally')
+            stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+            stack.enter_context(patch.object(m,'scheduler_notice'))
+            execute=stack.enter_context(patch.object(m,'run'))
+            self.assertEqual(m.daily(self.policy,manual=True),0)
+            execute.assert_not_called()
+
+    def test_stopped_manual_run_points_to_standalone_upgrade(self):
+        import contextlib,io
+        for manual in (True,False):
+            with self.subTest(manual=manual),contextlib.ExitStack() as stack:
+                for context in self.daily_ready(): stack.enter_context(context)
+                m.gate.return_value=dict(allowed=False,reason='Rollout paused centrally')
+                stack.enter_context(patch.object(m,'refresh_rollout_local_addresses'))
+                stack.enter_context(patch.object(m,'scheduler_notice'))
+                out=stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                self.assertEqual(m.daily(self.policy,manual=manual),0)
+                self.assertEqual('sudo tarasec upgrade --standalone' in out.getvalue(),manual)
+
+    def test_blocked_manual_command_points_to_standalone_upgrade(self):
+        import contextlib,io
+        for command,expected in (('manual',True),('daily',False)):
+            with self.subTest(command),patch.object(m.os,'geteuid',return_value=0),\
+                    patch.object(m,'private_json',return_value={'enabled':True}),\
+                    patch.object(m,'STATE',self.root/'state'/'state.json'),\
+                    patch.object(m,'daily',side_effect=m.DailyBlocked('Source fetch',OSError('offline'))),\
+                    patch.object(m,'scheduler_notice'),contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(m.main([command]),1)
+                self.assertIn('Daily maintenance blocked',out.getvalue())
+                self.assertEqual('--standalone' in out.getvalue(),expected)
+
     def test_test_unit_runs_nightly_despite_activity_sessions_and_freeze(self):
         import contextlib
         for cohort,expected in (('canary',1),('fleet',0)):
