@@ -32,9 +32,9 @@ my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
 # The reviewed range includes separating the NetBird management address from
-# the default-route address (setup.publicIP).
+# the default-route address (setup.publicIP), and the shadow tagging tables (106).
 # Future versions must be reviewed before enabling unattended execution.
-my $reviewed_through = 105;
+my $reviewed_through = 106;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }

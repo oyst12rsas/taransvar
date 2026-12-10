@@ -1138,6 +1138,11 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
         if cleanup.returncode:
             print('Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic')
+        # Shadow tagging only scores and logs (it changes no tags); keep it current
+        # on every node. A problem must be visible but must not stop the upgrade.
+        tagging = subprocess.run(['bash', str(REPO / 'misc/install_tagging_shadow.sh')])
+        if tagging.returncode:
+            print('Shadow tagging assessment is NOT on. Retry: sudo bash misc/install_tagging_shadow.sh')
         # The manager SSH timer runs a separate installed copy; refresh it when present.
         if Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php').exists():
             run(['bash', REPO / 'misc/setup_manager_ssh.sh', '--refresh-only'])
