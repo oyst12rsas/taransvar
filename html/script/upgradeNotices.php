@@ -62,8 +62,10 @@ function taraSecUpgradeView(array $status): array
     // A task skipped by the release policy (requires_local_testing, requires_manual_installation)
     // is skipped for a reason and is not an error. A task the release made ready but that could
     // not be installed is skipped by error: the controller lists it under pending, with why.
+    // It waits for a setup step (a model connection, a web approval): a warning, not an
+    // emergency. Failed installations above stay red.
     foreach ($managed['pending'] ?? [] as $entry) if (is_array($entry)) {
-        $raise('red');
+        $raise('yellow');
         $problems[] = 'Not installed: '.substr((string)($entry['component'] ?? ''), 0, 32).' ('.substr((string)($entry['reason'] ?? ''), 0, 180).').';
     }
     if (($managed['scheduler']['status'] ?? '') === 'blocked') {

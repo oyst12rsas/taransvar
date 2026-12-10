@@ -64,5 +64,5 @@ ensure($v['color']==='red'&&str_starts_with($v['message'],'Upgrade failed: googl
 $v=taraSecUpgradeView(['software'=>['version'=>0,'automatic_upgrade'=>['enrolled'=>false,'checked_at'=>time()]]]);
 ensure($v['color']==='red'&&str_starts_with($v['message'],'Not receiving automatic upgrades')&&substr_count($v['message'],'enroll')===1,'An unenrolled old unit says so once');
 $v=taraSecUpgradeView(['software'=>['version'=>10,'automatic_upgrade'=>$healthyAuto,'managed_upgrade'=>['status'=>'pending','pending'=>[['component'=>'google','reason'=>'Component configuration or web activation pending']],'withheld_tasks'=>[['component'=>'google','state'=>'requires_manual_installation'],['component'=>'tarakernel','state'=>'requires_local_testing']]]]]);
-ensure($v['color']==='red'&&str_contains($v['message'],'Not installed: google (Component configuration')&&!str_contains($v['message'],'tarakernel'),'A ready task skipped by error is red; a policy skip is not listed');
+ensure($v['color']==='yellow'&&str_contains($v['message'],'Not installed: google (Component configuration')&&!str_contains($v['message'],'tarakernel'),'A ready task waiting for setup is yellow; a policy skip is not listed');
 ensure($combined['color']==='red' && str_contains($combined['message'],'not enrolled'),'Current release must not hide disabled automatic maintenance');
