@@ -42,6 +42,22 @@ checkOperationsView(strpos($staleView['reason'], 'approval timer is inactive (en
 $staleView = agentStatusView(array('status' => 'stale', 'age_seconds' => 900, 'worker' => array('timer_activestate' => 'active', 'service_result' => 'exit-code', 'service_execmainstatus' => '1<b>', 'service_last_run_age' => 40)));
 checkOperationsView(strpos($staleView['reason'], 'last worker run failed (exit-code, exit 1b)') !== false, 'Stale assessment must name a failing worker run, sanitised');
 checkOperationsView(agentStatusView(array('status' => 'stale', 'age_seconds' => 900))['reason'] === 'Agent assessment is 900 seconds old.', 'Older nodes without worker state keep the old text');
+$approval = ['status' => 'ok', 'worker' => ['google_ssh_reopen' => 1,
+    'timer_activestate' => 'active', 'timer_scheduled' => 0]];
+checkOperationsView(agentStatusView($approval)['reason'] === 'Google SSH approval timer is not scheduled.',
+    'A fresh assessment must report an unscheduled timer');
+$approval['worker']['service_activestate'] = 'activating';
+checkOperationsView(!agentStatusView($approval)['issue'], 'A currently running worker must not trigger a scheduling warning');
+$approval['worker']['timer_activestate'] = 'inactive';
+$approval['worker']['coordinator_activestate'] = 'active';
+checkOperationsView(!agentStatusView($approval)['issue'], 'Coordinator scheduling must not require a standalone timer');
+$approval['approval_heartbeat'] = ['status' => 'failed', 'accepted_at' => 1791712335];
+checkOperationsView(strpos(agentStatusView($approval)['reason'], 'heartbeat failed') !== false,
+    'A failed heartbeat must be reported independently of timer state');
+checkOperationsView(strpos(agentStatusDetails($approval), '2026-10-11 09:52:15 UTC') !== false,
+    'Details must show the last accepted heartbeat');
+$approval['approval_heartbeat'] = ['status' => 'accepted', 'age_seconds' => 30];
+checkOperationsView(!agentStatusView($approval)['issue'], 'A successful heartbeat must clear the failure warning');
 echo "Operations status view checks passed.\n";
 
 require __DIR__.'/../html/gatekeeper/func/unitsMore.php';

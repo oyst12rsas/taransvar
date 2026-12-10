@@ -536,7 +536,19 @@ def main():
     needs_attention = bool(concerns or attack["ongoing"] or actions)
     pending = []
     remote = "checking"
-    write_status_snapshot(status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote))
+    heartbeat = {"status": "checking"}
+    try:
+        with open(STATUS_PATH, encoding="utf-8") as source:
+            previous = json.loads(source.read(16384))
+        accepted_at = previous.get("approval_heartbeat", {}).get("accepted_at")
+        if type(accepted_at) is int and accepted_at > 0:
+            heartbeat["accepted_at"] = accepted_at
+    except (OSError, ValueError, AttributeError):
+        pass
+    write_status_snapshot(dict(
+        status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote),
+        approval_heartbeat=heartbeat,
+    ))
     try:
         api("heartbeat", {"nickname": nickname,
                           "level": "attention" if needs_attention else "ok",
@@ -546,6 +558,7 @@ def main():
                           "ssh_access": google_ssh_state(),
                           "ssh_client_peers": ssh_client_peers(),
                           "ssh_source_policy": ssh_source_policy_version()}, token)
+        heartbeat = {"status": "accepted", "accepted_at": int(time.time())}
         remote = "connected"
         print("Agent status: " + ("needs review (" + str(len(concerns)) + " checks)" if concerns else "operating"))
         if obsolete_unit_candidate(evidence):
@@ -566,11 +579,16 @@ def main():
             pending.append("Approved operation failed; operator review needed")
         print("Approved operation " + ("completed" if success else "failed"))
     except (OSError, ValueError, RuntimeError, urllib.error.URLError):
+        if heartbeat["status"] == "checking":
+            heartbeat["status"] = "failed"
         remote = "unavailable"
         pending.append("Approval service unavailable; check agent journal")
         raise
     finally:
-        write_status_snapshot(status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote))
+        write_status_snapshot(dict(
+            status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote),
+            approval_heartbeat=heartbeat,
+        ))
 
 
 if __name__ == "__main__":

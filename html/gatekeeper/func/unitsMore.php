@@ -87,7 +87,7 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
 
     if (array_key_exists('aiAgent', $status)) {
         $agentView = agentStatusView($status['aiAgent']);
-        if ($agentView['issue'] && !(operationsSecurityFindings($status['operationsAgent'] ?? null) && is_array($status['aiAgent']) && ($status['aiAgent']['status'] ?? '') === 'unavailable'))
+        if ($agentView['issue'] && !(operationsSecurityFindings($status['operationsAgent'] ?? null) && is_array($status['aiAgent']) && ($status['aiAgent']['status'] ?? '') === 'unavailable' && agentApprovalReportProblem($status['aiAgent']) === ''))
             addUnitIssue($issues, $agentView['color'], 'Server manager', $agentView['reason']);
     }
 

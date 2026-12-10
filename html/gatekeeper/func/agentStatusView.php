@@ -15,11 +15,33 @@ function agentStatusView($agent)
         return array('color' => 'red', 'label' => 'Attack observed', 'reason' => 'Agent reports an ongoing SSH attack.', 'issue' => true);
     if (!empty($ssh['password_alone_possible']))
         return array('color' => 'yellow', 'label' => 'Needs review', 'reason' => 'SSH password alone may authenticate; a public key is not required.', 'issue' => true);
+    $approvalProblem = agentApprovalReportProblem($agent);
+    if ($approvalProblem !== '')
+        return array('color' => 'yellow', 'label' => 'Approval reporting needs review', 'reason' => $approvalProblem, 'issue' => true);
     if ($age !== null && $age > 180)
         return array('color' => 'yellow', 'label' => 'Stale assessment', 'reason' => 'Agent assessment is '.$age.' seconds old.'.agentWorkerCause($agent['worker'] ?? null), 'issue' => true);
     if ($state !== 'ok' || count($messages))
         return array('color' => 'yellow', 'label' => 'Needs review', 'reason' => count($messages) ? implode('; ', $messages) : 'Agent status: '.$state.'.', 'issue' => true);
     return array('color' => 'green', 'label' => 'Healthy', 'reason' => 'Agent checks report no pending findings.', 'issue' => false);
+}
+
+function agentApprovalReportProblem($agent)
+{
+    $worker = $agent['worker'] ?? array();
+    $heartbeat = $agent['approval_heartbeat'] ?? array();
+    if (!empty($worker['google_ssh_reopen']) && ($worker['coordinator_activestate'] ?? '') !== 'active') {
+        $timerState = $worker['timer_activestate'] ?? '';
+        $workerRunning = in_array($worker['service_activestate'] ?? '', array('active', 'activating'), true);
+        if ($timerState === '')
+            return 'Google SSH approval timer state could not be verified.';
+        if ($timerState !== 'active' || (isset($worker['timer_scheduled']) && !$worker['timer_scheduled'] && !$workerRunning))
+            return 'Google SSH approval timer is not scheduled.';
+    }
+    if (($heartbeat['status'] ?? '') === 'failed')
+        return 'Google SSH approval heartbeat failed. Check the approval worker journal.';
+    if (isset($heartbeat['age_seconds']) && $heartbeat['age_seconds'] > 180)
+        return 'The last accepted Google SSH approval heartbeat is '.$heartbeat['age_seconds'].' seconds old.';
+    return '';
 }
 
 /** The approval worker's own state, when the node reports it with a stale assessment. */
@@ -30,7 +52,7 @@ function agentWorkerCause($worker)
     $timer = $v('timer_activestate'); $enabled = $v('timer_unitfilestate');
     $result = $v('service_result'); $exit = $v('service_execmainstatus');
     $parts = array();
-    if ($timer !== '' && $timer !== 'active') $parts[] = 'approval timer is '.$timer.($enabled !== '' ? ' ('.$enabled.')' : '');
+    if ($timer !== '' && $timer !== 'active' && $v('coordinator_activestate') !== 'active') $parts[] = 'approval timer is '.$timer.($enabled !== '' ? ' ('.$enabled.')' : '');
     if ($v('service_activestate') === 'failed' || ($result !== '' && $result !== 'success'))
         $parts[] = 'last worker run failed ('.($result !== '' ? $result : 'failed').($exit !== '' && $exit !== '0' ? ', exit '.$exit : '').')';
     if (isset($worker['service_last_run_age']) && is_numeric($worker['service_last_run_age'])) {
@@ -75,6 +97,10 @@ function agentStatusDetails($agent)
     $rows[] = array('Firewall checks', 'IPv4: '.(empty($ssh['ipv4_firewall_checked']) ? 'not checked' : 'checked').
         '; IPv6: '.(empty($ssh['ipv6_firewall_checked']) ? 'not checked' : 'checked'));
     $rows[] = array('Approval service', agentStatusEscape($agent['approval_service'] ?? 'unknown'));
+    $heartbeat = $agent['approval_heartbeat'] ?? array();
+    if (isset($heartbeat['accepted_at']) && is_numeric($heartbeat['accepted_at']))
+        $rows[] = array('Last accepted approval heartbeat',
+            agentStatusEscape(gmdate('Y-m-d H:i:s', (int)$heartbeat['accepted_at']).' UTC'));
     $rows[] = array('Assessment age', isset($agent['age_seconds']) ? (int)$agent['age_seconds'].' seconds' : 'unknown');
     $rows[] = array('Ongoing SSH attack', !empty($agent['ssh_attack_ongoing']) ? 'Reported' : 'Not reported');
     $rows[] = array('Recovery console available (owner declared)', !empty($agent['recovery_console_verified']) ? 'Yes' : 'No');

@@ -53,6 +53,20 @@ class AgentMinuteStatusTests(unittest.TestCase):
             # A stale snapshot carries the approval worker's state so the cause is visible centrally.
             self.assertIsInstance(stale["worker"], dict)
 
+            with open(config, "w", encoding="utf-8") as target:
+                target.write('SSH_GOOGLE_REOPEN_ENABLED="yes" # local opt-in\n')
+            with open(snapshot, "w", encoding="utf-8") as target:
+                json.dump({"checked_at": now, "status": "ok",
+                           "approval_heartbeat": {"status": "failed", "accepted_at": now - 30}}, target)
+            fresh = read(now + 60)
+            self.assertEqual(fresh["worker"]["google_ssh_reopen"], 1)
+            self.assertEqual(fresh["approval_heartbeat"]["age_seconds"], 90)
+            self.assertEqual(read(now + 181)["approval_heartbeat"]["accepted_at"], now - 30)
+            os.unlink(snapshot)
+            missing = read(now + 60)
+            self.assertEqual(missing["status"], "unavailable")
+            self.assertEqual(missing["worker"]["google_ssh_reopen"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

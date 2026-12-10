@@ -193,13 +193,20 @@ sub checkDisableSshChange {
 }
 
 sub agentStatusForReport {
+	no autodie qw(open close);
 	my ($szConfig, $szSnapshot, $now) = @_;
 	$szConfig //= "/etc/tarasec-server-manager.conf";
 	$szSnapshot //= "/var/lib/tarasec/agent-status.json";
 	$now //= time();
 	return undef unless -e $szConfig || -e $szSnapshot;
+	my $reopen;
 	if (open(my $fhConfig, "<", $szConfig)) {
 		while (my $line = <$fhConfig>) {
+			if (!defined($reopen) && $line =~ /^\s*SSH_GOOGLE_REOPEN_ENABLED\s*=\s*([^#]*?)[ 	]*(?:#.*)?$/i) {
+				my $setting = $1;
+				$setting =~ s/^['"]+|['"]+$//g;
+				$reopen = $setting =~ /^(yes|true|on|1)$/i;
+			}
 			if ($line =~ /^\s*AI_STATUS_REPORT_ENABLED\s*=\s*['"]?(no|false|off|0)['"]?\s*(?:#.*)?$/i) {
 				close($fhConfig);
 				return "report disabled";
@@ -207,20 +214,32 @@ sub agentStatusForReport {
 		}
 		close($fhConfig);
 	}
-	return { status => "unavailable", reason => "no_recent_assessment" }
+	my %health = $reopen ? (worker => { %{approvalWorkerState($now)}, google_ssh_reopen => 1 }) : ();
+	return { status => "unavailable", reason => "no_recent_assessment", %health }
 		unless -f $szSnapshot && -r $szSnapshot && (-s $szSnapshot // 0) <= 16384;
 	open(my $fhSnapshot, "<", $szSnapshot) or
-		return { status => "unavailable", reason => "no_recent_assessment" };
-	local $/;
-	my $szRaw = <$fhSnapshot>;
+		return { status => "unavailable", reason => "no_recent_assessment", %health };
+	my $szRaw = do { local $/; <$fhSnapshot> };
 	close($fhSnapshot);
 	my $value = eval { JSON::decode_json($szRaw // "") };
-	return { status => "unavailable", reason => "invalid_assessment" }
+	return { status => "unavailable", reason => "invalid_assessment", %health }
 		unless ref($value) eq "HASH" && defined($value->{checked_at}) &&
 		$value->{checked_at} =~ /^\d+$/;
+	delete $value->{approval_heartbeat} unless $reopen;
+	my $heartbeat = $value->{approval_heartbeat};
+	if (ref($heartbeat) eq "HASH" && ($heartbeat->{accepted_at} // "") =~ /^\d+$/) {
+		my $elapsed = $now - $heartbeat->{accepted_at};
+		$heartbeat->{age_seconds} = $elapsed if $elapsed >= 0;
+	}
 	my $age = $now - $value->{checked_at};
-	return { status => "stale", age_seconds => $age, worker => approvalWorkerState($now) }
-		if $age > 180 || $age < -60;
+	if ($age > 180 || $age < -60) {
+		my $stale = { status => "stale", age_seconds => $age,
+			worker => $health{worker} // approvalWorkerState($now) };
+		$stale->{approval_heartbeat} = $value->{approval_heartbeat}
+			if $reopen && ref($value->{approval_heartbeat}) eq "HASH";
+		return $stale;
+	}
+	$value->{worker} = $health{worker} if $reopen;
 	$value->{age_seconds} = $age < 0 ? 0 : $age;
 	return $value;
 }
@@ -228,9 +247,12 @@ sub agentStatusForReport {
 # Why the snapshot stopped refreshing: the approval worker's timer and last run.
 # Read-only systemd properties; no journal text, which can contain secrets.
 sub approvalWorkerState {
+	no autodie qw(open close);
 	my ($now) = @_;
 	my %state;
-	for my $unit (["timer", "tarasec-agent-approvals.timer", "ActiveState,UnitFileState"],
+	for my $unit (["timer", "tarasec-agent-approvals.timer",
+	              "ActiveState,UnitFileState,NextElapseUSecMonotonic,NextElapseUSecRealtime"],
+	              ["coordinator", "tarasec-node-coordinator.service", "ActiveState"],
 	              ["service", "tarasec-agent-approvals.service", "ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp"]) {
 		my ($key, $name, $props) = @$unit;
 		open(my $fh, "-|", "systemctl", "show", $name, "--no-pager", "--property=$props") or next;
@@ -240,8 +262,15 @@ sub approvalWorkerState {
 			next unless defined $val && length $val;
 			$val = substr($val, 0, 40);
 			if ($prop eq "ExecMainExitTimestamp") {
-				my $epoch = `date -d "$val" +%s 2>/dev/null`;
-				$state{service_last_run_age} = $now - $epoch if defined $epoch && $epoch =~ /^\d+$/;
+				if ($val =~ /^[a-zA-Z0-9 :+.-]+$/ &&
+					open(my $date, "-|", "date", "-d", $val, "+%s")) {
+					my $epoch = <$date>;
+					close($date);
+					$state{service_last_run_age} = $now - $epoch if defined $epoch && $epoch =~ /^\d+$/;
+				}
+			} elsif ($prop =~ /^NextElapseUSec/) {
+				$state{timer_scheduled} ||= 0;
+				$state{timer_scheduled} = 1 unless $val =~ /^(?:0(?:us)?|n\/a|infinity|never)$/i;
 			} else {
 				$state{$key . "_" . lc($prop)} = $val;
 			}
