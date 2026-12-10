@@ -203,10 +203,13 @@ function upgradeRolloutBlockers(array $policy, array $state, array $units, array
         $since=$state['healthy_since']??null;
         if (!is_int($since)) return null;
         $left=max(0,upgradeRolloutSoakSeconds($policy)-(($state['last_observed_at']??$since)-$since));
-        return ['severity'=>'yellow','message'=>'Fleet upgrades wait for the observation period of '.$round.'; promotion in '.upgradeRolloutAge($left).'.'];
+        // Normal progress, nothing to do on this unit: information, not a warning.
+        return ['severity'=>'green','message'=>'Fleet upgrades wait for the observation period of '.$round.'; promotion in '.upgradeRolloutAge($left).'.'];
     }
     $what=$self ? 'This test unit is ready; fleet promotion waits for other test units' : 'Fleet upgrades blocked';
-    return ['severity'=>count(array_filter($failing))?'red':'yellow','message'=>$what.' for '.$round.'. Blocked by: '.implode('; ',$blocking).'.'];
+    // Red is for the unit that must act (the blocking test unit, above). Here the
+    // problem is on other units: shown for information, without a warning dot.
+    return ['severity'=>'green','message'=>$what.' for '.$round.'. Blocked by: '.implode('; ',$blocking).'.'];
 }
 /**
  * Owner decision: release the candidate to the fleet without waiting out the observation
