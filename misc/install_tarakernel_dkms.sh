@@ -42,15 +42,53 @@ for target in "$kernel" "$next_kernel"; do
     }
 done
 
-if test -e "$source_dir"; then
-    if ! diff -qr "$repo_root/tarakernel" "$source_dir" >/dev/null; then
-        echo "$source_dir contains a different registered source version; refusing to replace it." >&2
-        exit 1
+# Build output left in the source tree (by an in-place make) is not a different source.
+source_differs() {
+    diff -qr \
+        -x '*.o' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '*.cmd' -x '*.o.d' -x '*.order' \
+        -x 'Module.symvers' -x '.tmp_versions' -x '.cache.mk' -x '.*.cmd' -x '*.dwo' \
+        "$repo_root/tarakernel" "$source_dir" >/dev/null && return 1
+    return 0
+}
+
+old_source_backup=""
+restore_old_source() {
+    # Called only on failure after replacing a stale source: put the previous
+    # registered source and its modules back, so a reboot still finds a module.
+    local status=$?
+    if (( status != 0 )) && [[ -n "$old_source_backup" ]]; then
+        echo "Restoring the previous tarakernel DKMS source from $old_source_backup." >&2
+        dkms remove -m tarakernel -v "$version" --all >/dev/null 2>&1 || true
+        rm -rf "$source_dir"
+        cp -a "$old_source_backup" "$source_dir"
+        dkms add -m tarakernel -v "$version" >/dev/null 2>&1 || true
+        dkms install -m tarakernel -v "$version" -k "$kernel" >/dev/null 2>&1 || \
+            echo "Previous module could not be reinstalled; the loaded module keeps running until reboot." >&2
     fi
-else
+    exit "$status"
+}
+
+install_source() {
     install -d "$source_dir"
     cp -a "$repo_root/tarakernel/." "$source_dir/"
     make -C "$source_dir" KVER="$kernel" clean
+}
+
+if test -e "$source_dir"; then
+    if source_differs; then
+        # Same DKMS version, different source (an older checkout registered it).
+        # Keep a copy, re-register the release source, and roll back on failure.
+        old_source_backup="/var/lib/tarasec/upgrade/backups/dkms-source-$(date -u +%Y%m%dT%H%M%SZ)/tarakernel-${version}"
+        install -d -m 0700 "$(dirname "$old_source_backup")"
+        cp -a "$source_dir" "$old_source_backup"
+        echo "Replacing stale $source_dir (previous source kept in $old_source_backup)."
+        trap restore_old_source EXIT
+        dkms remove -m tarakernel -v "$version" --all >/dev/null 2>&1 || true
+        rm -rf "$source_dir"
+        install_source
+    fi
+else
+    install_source
 fi
 
 registered="$(dkms status -m tarakernel -v "$version" 2>/dev/null || true)"
@@ -108,6 +146,9 @@ for target in "$kernel" "$next_kernel"; do
         exit 1
     }
 done
+
+# The module is verified: later steps must not roll the DKMS source back.
+trap - EXIT
 
 if (( ! managed_upgrade )); then
     # The check is diagnostic: a remote DB outage or schema mismatch cannot
