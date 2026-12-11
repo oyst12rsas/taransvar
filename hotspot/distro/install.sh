@@ -225,8 +225,18 @@ if ! mysql -uscriptUsrAces3f3 -prErte8Oi98e-2_# -N -s taransvar -e "SELECT 1;" >
 fi
 echo "TaraSec database/application account: OK"
 
-# The owner selected the hotspot installer; ordinary node setup defaults to off.
-mysql taransvar -e "UPDATE setup SET hotspot = b'1' WHERE isGlobalDbServer = b'0';"
+# Record explicit hotspot selection before enabling it, including on a database
+# that has not yet run the one-time cleanup migration.
+mysql taransvar <<'SQL'
+CREATE TABLE IF NOT EXISTS hotspotInstallRole (
+  id TINYINT UNSIGNED NOT NULL PRIMARY KEY
+) ENGINE=InnoDB;
+START TRANSACTION;
+INSERT IGNORE INTO hotspotInstallRole (id)
+SELECT 1 FROM setup WHERE isGlobalDbServer = b'0' LIMIT 1;
+UPDATE setup SET hotspot = b'1' WHERE isGlobalDbServer = b'0';
+COMMIT;
+SQL
 
 ( cd perl && perl install.pl )
 service cron reload
