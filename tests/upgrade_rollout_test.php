@@ -162,6 +162,16 @@ verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.1'])['severity']==='green',
 verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9'],false)===null,'A unit outside managed upgrades gets no rollout blocker');
 verify(upgradeRolloutBlockers($bp,array_replace($bs,['stable_revision'=>str_repeat('c',40)]),$bu,['100.68.9.9'])===null,'Nothing blocks once the candidate is promoted');
 verify(str_contains(upgradeRolloutBlockers(array_replace($bp,['paused'=>true]),$bs,$bu,['100.68.9.9'])['message'],'paused'),'A paused rollout is named as the blocker');
+$soaking=$bs;
+$soaking['units']['100.68.5.2']=[];
+$soaking['units']['100.68.5.3']=['Not running the candidate'];
+$soaking['healthy_since']=4000;
+$soaking['last_observed_at']=4100;
+$b=upgradeRolloutBlockers($bp,$soaking,$bu,['100.68.5.3']);
+verify($b['severity']==='green'&&str_contains($b['message'],'observation period')&&!str_contains($b['message'],'Blocked by:'),'A unit off the candidate does not block a healthy quorum');
+$soaking['failing']=['100.68.5.3'=>4050];
+$b=upgradeRolloutBlockers($bp,$soaking,$bu,['100.68.5.3']);
+verify($b['severity']==='red'&&str_contains($b['message'],'failing the candidate'),'An actual candidate failure still blocks a healthy quorum');
 // The owner can release a healthy candidate before the observation period ends, never a failing one.
 $rp=['paused'=>false,'canaries'=>['100.68.6.1','100.68.6.2','100.68.6.3'],'min_healthy_units'=>2,'generation'=>4];
 $rs=['generation'=>4,'candidate_revision'=>str_repeat('d',40),'candidate_version'=>11,'stable_revision'=>str_repeat('e',40),'units'=>['100.68.6.1'=>[],'100.68.6.2'=>[],'100.68.6.3'=>['Health check is failing']],'failing'=>[],'units_checked_at'=>5000,'healthy_since'=>4000];

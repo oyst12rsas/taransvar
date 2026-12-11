@@ -233,20 +233,24 @@ function upgradeRolloutBlockers(array $policy, array $state, array $units, array
     $self=array_values(array_intersect($own,$tests));
     $round='candidate '.substr($candidate,0,9).': '.count($ready).' of '.count($tests).' test units ready, promotion needs '.$required
         .($ready ? ' (ready: '.implode(', ',$ready).')' : '');
+    if (count($ready) >= $required) {
+        if (!$failing) {
+            $since=$state['healthy_since']??null;
+            if (!is_int($since))
+                return ['severity'=>'green','message'=>'Enough test units are ready for '.$round.'; waiting for the next rollout evaluation.'];
+            $left=max(0,upgradeRolloutSoakSeconds($policy)-(($state['last_observed_at']??$since)-$since));
+            return ['severity'=>'green','message'=>'Fleet upgrades wait for the observation period of '.$round.'; promotion in '.upgradeRolloutAge($left).'.'];
+        }
+        $blocking=array_intersect_key($blocking,$failing);
+    }
     if ($self&&isset($blocking[$self[0]])) {
         $others=array_diff_key($blocking,[$self[0]=>1]);
         return ['severity'=>'red','message'=>'This test unit holds fleet upgrades for '.$round.'. Its problems: '
             .substr($blocking[$self[0]],strlen($name($self[0]))+2,-1).'.'.($others ? ' Also blocking: '.implode('; ',$others).'.' : '')];
     }
-    if (!$blocking) {
-        if ($failing) return null;
-        $since=$state['healthy_since']??null;
-        if (!is_int($since)) return null;
-        $left=max(0,upgradeRolloutSoakSeconds($policy)-(($state['last_observed_at']??$since)-$since));
-        // Normal progress, nothing to do on this unit: information, not a warning.
-        return ['severity'=>'green','message'=>'Fleet upgrades wait for the observation period of '.$round.'; promotion in '.upgradeRolloutAge($left).'.'];
-    }
-    $what=$self ? 'This test unit is ready; fleet promotion waits for other test units' : 'Fleet upgrades blocked';
+    if (!$blocking) return null;
+    $what=$self && ($problems[$self[0]]??null)===[]
+        ? 'This test unit is ready; fleet promotion waits for other test units' : 'Fleet upgrades blocked';
     // Red is for the unit that must act (the blocking test unit, above). Here the
     // problem is on other units: shown for information, without a warning dot.
     return ['severity'=>'green','message'=>$what.' for '.$round.'. Blocked by: '.implode('; ',$blocking).'.'];
