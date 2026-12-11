@@ -38,14 +38,16 @@ esac
 
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 add_port_rules() {
-    local family="$1" protocol="$2" list="$3" item
+    local family="$1" protocol="$2" list="$3" item start end
     IFS=',' read -ra entries <<< "$list"
     for item in "${entries[@]}"; do
         item="${item//[[:space:]]/}"
         [[ -z "$item" ]] && continue
         if [[ "$item" =~ ^([0-9]+)-([0-9]+)$ ]]; then
-            valid_port "${BASH_REMATCH[1]}" && valid_port "${BASH_REMATCH[2]}" &&
-                (( 10#${BASH_REMATCH[1]} <= 10#${BASH_REMATCH[2]} )) || {
+            start="${BASH_REMATCH[1]}"
+            end="${BASH_REMATCH[2]}"
+            valid_port "$start" && valid_port "$end" &&
+                (( 10#$start <= 10#$end )) || {
                     echo "Invalid $protocol port range: $item" >&2; exit 1;
                 }
         elif ! valid_port "$item"; then
