@@ -479,6 +479,32 @@ class ManagedTests(unittest.TestCase):
         with patch.object(m,'STATE',self.root/'none.json'),patch.object(m,'git',side_effect=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]),patch.object(m,'gate',return_value=dict(allowed=False,reason='Paused')),patch.object(m,'scheduler_notice') as notice,patch.object(m,'export_release') as export:
             self.assertEqual(m.daily(self.policy),0);notice.assert_called_once_with('waiting','Paused');export.assert_not_called()
 
+    def test_fleet_waiting_for_first_promotion_asks_again_in_30_minutes(self):
+        git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
+        wait=dict(allowed=False,reason='Waiting for healthy test machines and observation period',detail='1 of 3 test units ready')
+        with patch.object(m,'STATE',self.root/'none.json'),patch.object(m,'git',side_effect=git),patch.object(m,'gate',return_value=wait),patch.object(m,'scheduler_notice') as notice,patch.object(m,'export_release') as export,patch.object(m.time,'time',return_value=1000.0):
+            self.assertEqual(m.daily(self.policy),0)
+            export.assert_not_called()
+            self.assertEqual(notice.call_args.kwargs.get('retry_at'),1000.0+m.PROMOTION_RETRY_SECONDS)
+
+    def test_fleet_on_current_release_rechecks_while_a_candidate_is_pending(self):
+        state=self.root/'state.json'
+        state.write_text(json.dumps({'managed_upgrade':{'revision':'b'*40,'generation':1,'status':'verified'}}))
+        git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
+        pending=dict(allowed=True,target_revision='b'*40,generation=1,cohort='fleet',promotion_pending=True)
+        with patch.object(m,'STATE',state),patch.object(m,'git',side_effect=git),patch.object(m,'gate',return_value=pending),patch.object(m,'quiet') as quiet,patch.object(m,'scheduler_notice') as notice,patch.object(m,'export_release') as export,patch.object(m.time,'time',return_value=2000.0),patch('sys.stdout'):
+            self.assertEqual(m.daily(self.policy),0)
+            export.assert_not_called();quiet.assert_not_called()
+            self.assertEqual(notice.call_args.kwargs.get('retry_at'),2000.0+m.PROMOTION_RETRY_SECONDS)
+
+    def test_held_or_manual_waits_are_not_retried_every_30_minutes(self):
+        for decision,manual in ((dict(allowed=False,reason='Test-machine failure; fleet held until test machines recover'),False),
+                                (dict(allowed=False,reason='Paused'),False)):
+            git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
+            with patch.object(m,'STATE',self.root/'none.json'),patch.object(m,'git',side_effect=git),patch.object(m,'gate',return_value=decision),patch.object(m,'scheduler_notice') as notice,patch('sys.stdout'):
+                m.daily(self.policy,manual=manual)
+                self.assertNotIn('retry_at',notice.call_args.kwargs)
+
     def daily_ready(self,**patches):
         allowed=dict(allowed=True,target_revision='a'*40,generation=1,cohort='fleet')  # Fleet keeps activity and freeze checks.
         git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]

@@ -88,6 +88,9 @@ def scheduler_notice(status, reason, **extra):
 
 
 BUSY_RETRY_SECONDS = 3600
+# A fleet unit waiting for a candidate under test asks again this often, so a release the test
+# units verify in the nightly window reaches the fleet the same night instead of the next one.
+PROMOTION_RETRY_SECONDS = 1800
 LOCK_WAIT_SECONDS = 120
 
 
@@ -683,7 +686,10 @@ def daily(policy, *, manual=False):
         reason=str(decision.get('reason','rollout not ready'))
         if isinstance(decision.get('detail'),str) and decision['detail']:
             reason=(reason+': '+decision['detail'])[:300]  # central explains why (counts only, no other units)
-        scheduler_notice('waiting',reason)
+        if not manual and decision.get('reason') == 'Waiting for healthy test machines and observation period':
+            scheduler_notice('waiting',reason,retry_at=time.time()+PROMOTION_RETRY_SECONDS)
+        else:
+            scheduler_notice('waiting',reason)
         print('Daily upgrade waiting: '+reason)
         standalone_hint(manual)
         return 0
@@ -692,6 +698,14 @@ def daily(policy, *, manual=False):
             and before.get('generation') == generation and before.get('status') == 'failed'):
         print('Daily upgrade held after failure; use central rollout reset before retrying.')
         standalone_hint(manual)
+        return 0
+    # Already on the fleet release while test units verify a newer candidate: nothing to install
+    # now, so ask again soon rather than at the next nightly window.
+    if (not manual and decision.get('cohort') == 'fleet' and decision.get('promotion_pending') is True
+            and before.get('revision') == target and before.get('status') == 'verified'):
+        scheduler_notice('waiting','Fleet release installed; waiting for test units to verify the next candidate',
+                         retry_at=time.time()+PROMOTION_RETRY_SECONDS)
+        print('Daily upgrade: fleet release current; checking again in '+str(PROMOTION_RETRY_SECONDS//60)+' min for the next promotion.')
         return 0
     # A fleet unit never goes backwards: after a manual upgrade, or after leaving the test units,
     # it can already run something newer than the fleet release. It waits for a newer release.

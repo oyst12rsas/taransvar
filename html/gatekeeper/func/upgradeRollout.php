@@ -20,7 +20,7 @@ function upgradeRollout() {
                 $why=upgradeRolloutReleaseNow($p,$st,time());
                 if ($why!==null) throw new RuntimeException('Not released: '.$why);
                 $tmp=tempnam($dir,'state-');file_put_contents($tmp,json_encode($st,JSON_THROW_ON_ERROR));chmod($tmp,0660);rename($tmp,$dir.'/state.json');
-                print '<p>Released '.$esc(substr((string)$st['stable_revision'],0,9)).' to the fleet. Fleet units install it in their next daily window.</p>';
+                print '<p>Released '.$esc(substr((string)$st['stable_revision'],0,9)).' to the fleet. Fleet units install it within about 30 minutes, once they are quiet.</p>';
                 return upgradeRolloutPage($dir,$esc);
             }
             if ($action==='pause') $p['paused']=true;
@@ -31,7 +31,7 @@ function upgradeRollout() {
                 // Only an explicit reset starts a new round. Changing the test units keeps the candidate,
                 // its observation progress and the fleet release; units removed from the list stop counting.
                 if ($action==='reset') $p['generation']=(int)($p['generation']??0)+1;
-                $need=filter_var($_POST['min_healthy_units']??2,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>16]]);
+                $need=filter_var($_POST['min_healthy_units']??3,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>16]]);
                 if ($need===false) throw new RuntimeException('Required healthy test units must be a number from 1 to 16.');
                 $p['canaries']=$tests;$p['min_healthy_units']=$need;$p['paused']=false;
             } else throw new RuntimeException('Unknown action');
@@ -44,7 +44,7 @@ function upgradeRollout() {
 function upgradeRolloutPage(string $dir, callable $esc): void {
     $p=json_decode(file_get_contents($dir.'/policy.json'),true)??[];
     $s=is_file($dir.'/state.json')?json_decode(file_get_contents($dir.'/state.json'),true):[];
-    print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. Automatic fleet upgrades wait until enough test units (two by default) have sent fresh, healthy reports for 23 hours (so a release healthy after one night&rsquo;s window reaches the fleet in the next); a failure on any test unit holds automatic fleet promotion until that unit recovers. An owner-requested manual upgrade can select the newest main revision and run tasks marked being_tested on that node. Central pause, failed-candidate holds, and tasks requiring manual installation or local testing still apply.</p>';
+    print '<h1>Daily upgrade rollout</h1><p>Daily upgrade window: 03:00–03:10 Europe/Oslo. Test units receive the candidate first. The candidate is promoted to the fleet as soon as enough test units (three by default, fewer if test units are switched off, but never one alone) report it installed, verified and healthy, with no waiting period. Fleet units waiting for a candidate ask again every 30 minutes and install a promoted release as soon as they are quiet, so a release the test units verify at 03:00 normally reaches the fleet the same night. A failure on any test unit, or a test unit that started the upgrade but has no verified result after 40 minutes, holds the fleet until that unit recovers. An owner-requested manual upgrade can select the newest main revision and run tasks marked being_tested on that node. Central pause, failed-candidate holds, and tasks requiring manual installation or local testing still apply.</p>';
     print '<p>Status: '.(!empty($p['paused'])?'Paused':(!empty($s['failed'])?'Fleet held after test failure; test units keep running':'Running')).'</p>';
     print '<p>Candidate: '.$esc($s['candidate_revision']??'none').'<br>Fleet release: '.$esc($s['stable_revision']??'not yet promoted').'</p>';
     $units=[];
@@ -52,8 +52,8 @@ function upgradeRolloutPage(string $dir, callable $esc): void {
     upgradeRolloutPrintDiagnosis($p,is_array($s)?$s:[],$esc,$units);
     $probe=is_array($s)?$s:[];
     if (upgradeRolloutReleaseNow($p,$probe,time())===null)
-        print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><p>Enough test units are healthy on this candidate. <button name="action" value="release" onclick="return confirm(\'Release this candidate to the whole fleet now, without waiting for the observation period?\')">Release to fleet now</button> Fleet units install it in their next daily window.</p></form>';
-    print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><br><label>Test units that must be healthy before promotion <input type="number" name="min_healthy_units" min="1" max="16" value="'.$esc((int)($p['min_healthy_units']??2)).'"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p><p>Changing the test units keeps the candidate, its observation progress and the fleet release. Discarding keeps the fleet release; the next test-unit run nominates a new candidate and its observation period starts from zero.</p></form>';
+        print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><p>Enough test units are healthy on this candidate. <button name="action" value="release" onclick="return confirm(\'Release this candidate to the whole fleet now, without waiting for the observation period?\')">Release to fleet now</button> Fleet units install it within about 30 minutes, once they are quiet.</p></form>';
+    print '<form method="post"><input type="hidden" name="csrf" value="'.$esc($_SESSION['rollout_csrf']).'"><label>Test-unit IPv4 addresses, separated by commas <input name="canaries" value="'.$esc(implode(',',$p['canaries']??[])).'" size="60"></label><br><label>Test units that must be healthy before promotion <input type="number" name="min_healthy_units" min="1" max="16" value="'.$esc((int)($p['min_healthy_units']??3)).'"></label><p><button name="action" value="resume">Save and resume</button> <button name="action" value="pause">Pause all upgrades</button> <button name="action" value="reset">Discard failed candidate and test latest</button></p><p>Changing the test units keeps the candidate, its observation progress and the fleet release. Discarding keeps the fleet release; the next test-unit run nominates a new candidate and its observation period starts from zero.</p></form>';
     print '<p>Roles are retained on each unit. Pause prevents subsequent dispatch; it does not undo an upgrade already running. Missing reports, pending setup or failed checks cannot promote a release.</p>';
 }
 
@@ -63,7 +63,7 @@ function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc,array $uni
     print '<h2>Why it is or isn&rsquo;t moving</h2>';
     if (!empty($p['paused'])) { print '<p>Rollout is paused: no unit receives upgrades until you resume.</p>'; return; }
     if (empty($p['canaries'])) { print '<p>No test units are selected, so no release can ever be promoted.</p>'; return; }
-    if (!empty($s['failed'])) print '<p><strong>Fleet held:</strong> a test unit is failing the candidate. Test units retry at the next daily run and take a newer revision if one is available. The fleet continues after the failing unit recovers and a new full observation period passes.</p>';
+    if (!empty($s['failed'])) print '<p><strong>Fleet held:</strong> a test unit is failing the candidate. Test units retry at the next daily run and take a newer revision if one is available. The fleet continues once the failing unit reports the candidate verified and healthy again.</p>';
     if (empty($s['candidate_revision'])) {
         print '<p>No candidate yet. A test unit nominates the newest revision at its next daily run (03:00&ndash;03:10 Europe/Oslo). A unit that is busy (demo, traffic, active SSH session) defers its run.</p>';
         return;
@@ -72,9 +72,10 @@ function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc,array $uni
     print '<p>Candidate nominated '.(isset($s['candidate_at']) ? $esc(upgradeRolloutAge(max(0,$now-(int)$s['candidate_at']))).' ago' : 'at an unknown time')
         .'. Last evaluated '.($checked ? $esc(upgradeRolloutAge(max(0,$now-$checked))).' ago' : 'never').' (evaluation runs whenever a unit asks for its rollout decision).</p>';
     $soak=upgradeRolloutSoakSeconds($p);
-    $required=upgradeRolloutRequiredUnits($p,count($p['canaries']));
+    $required=is_int($s['required']??null) ? $s['required'] : upgradeRolloutRequiredUnits($p,count($p['canaries']));
     $ready=count(array_filter($p['canaries'],static fn($ip)=>($s['units'][$ip]??null)===[]));
     if (($s['stable_revision']??'')===($s['candidate_revision']??'')) print '<p>The candidate has been promoted to the fleet.</p>';
+    elseif ($soak===0) print '<p>Promotion needs '.$esc($required).' of '.$esc(count($p['canaries'])).' test units online and healthy on the candidate (test units switched off for over 30 minutes are not counted); '.$esc($ready).' are ready now. It happens at the first evaluation after that, with no waiting period.</p>';
     elseif (isset($s['healthy_since'])) print '<p>'.$esc($ready).' of '.$esc(count($p['canaries'])).' test units healthy (needs '.$esc($required).') for '.$esc(upgradeRolloutAge(max(0,$now-(int)$s['healthy_since']))).' of the required '.$esc(upgradeRolloutAge($soak)).'.</p>';
     else print '<p>Promotion needs '.$esc($required).' of '.$esc(count($p['canaries'])).' test units healthy on the candidate for '.$esc(upgradeRolloutAge($soak)).' without a gap; '.$esc($ready).' are ready now. The clock is not running.</p>';
     print '<table><tr><th>Test unit</th><th>Status</th></tr>';
