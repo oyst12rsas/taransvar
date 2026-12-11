@@ -14,8 +14,11 @@ def maintain(state, policy, now, run, trusted, persist, root=Path('/')):
         sample = gateway_wifi_sample(run, trusted, now)
         state['activity'] = sample
         ready = sample.get('complete') is True and sample.get('activity_policy') == 'gateway_authenticated_wifi_only'
+        blocker = sample.get('blocker')
+        if blocker not in ('gateway_wifi_control_busy', 'gateway_wifi_activity_unavailable'):
+            blocker = 'gateway_wifi_activity_unavailable'
         status = {'checked_at': now, 'status': 'ready' if ready else 'unavailable',
-                  'blockers': [] if ready else ['gateway_wifi_activity_unavailable']}
+                  'blockers': [] if ready else [blocker]}
         state['activity_observer'] = status
         return status
 
