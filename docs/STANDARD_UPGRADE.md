@@ -113,7 +113,13 @@ enables its recurring timer. Production upgrades still require confirmation.
 Other local policy settings and action-specific readiness checks remain in force.
 Missing model configuration or a failed probe is recorded as partial, pending
 activation, with instructions to configure the endpoint/key and rerun. No model
-credentials are printed. A standalone installer still only installs files.
+credentials are printed. The low-level agent installer only installs files.
+The interactive `install.sh` offers guided operations setup after core installation.
+To set up operations on an existing node, run
+`sudo ./tarasec upgrade --no-pull --install-operations` from the updated checkout.
+On a fresh node this asks before selecting Demo mode. An existing deployment
+mode is retained. Pending model approval or a failed connection check leaves an
+installation receipt so setup can resume with `--configure-operations`.
 
 Run on the server being updated, from a reviewed TaraSec checkout:
 

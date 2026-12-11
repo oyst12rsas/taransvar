@@ -177,6 +177,16 @@ echo "Ask your AI assistant to check the next missing control, test it and fix i
 bash "$SCRIPT_DIR/misc/setup_upgrade_source.sh" "$SCRIPT_DIR" || exit 1
 echo 'Future updates: sudo tarasec upgrade'
 
+if [[ -t 0 ]] &&
+    read -r -p 'Set up the TaraSec AI operations agent now? [y/N]: ' operations_answer &&
+    [[ $operations_answer == [yY] || $operations_answer == [yY][eE][sS] ]]; then
+    if ! "$SCRIPT_DIR/tarasec" upgrade --no-pull --install-operations; then
+        printf '\nAI operations setup is pending. Follow the activation or retry instructions above.\n' >&2
+    fi
+else
+    echo 'To set up the AI operations agent later, run sudo tarasec upgrade --install-operations.'
+fi
+
 
 printf '\nTaraSec installation complete.\n'
 if [[ -t 0 ]] &&
