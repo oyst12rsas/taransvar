@@ -1253,65 +1253,14 @@ sub checkDbVersion {
 			exit;
 		}
 
-		#Open the sql file with database structure updates.
-		my $szSqlSetup = getPerlScriptDir()."install.sql";
-		print "Reading $szSqlSetup\n";
-		open my $info, $szSqlSetup or die "Could not open $szSqlSetup.\nThe programming/misc folder should be current folder when running this script!: $!";
-		
-		my $bCronFound = 0;
-		my $bImplement = 0;
-		my $bCommandsWritten = 0;
-		my $szCommand = "";	#Collect command to implement here... (and run it once semicolon is found - mysql commands ends with semicolon...)
-	
-		my $szLogTxt = "/root/setup/log/sqltemp.txt";
-		#$szLogTxt = "log.txt";
-		my $szSqlCmdFile = "/root/setup/log/sql.txt"; 
-		open(FH, '>', $szSqlCmdFile) or die $!;	
-		print FH "#SQL commands:\n\n";
-	
-		while(my $szLine = <$info>)  {
-			if ($szLine =~ /^#version\s(\d*)\s\((\d*)\)/ ) {
-				if ($1+0 > $dbVersion) {
-					print "New DB changes found: $1 - $2... implement the following lines..\n";
-					$bImplement = 1;
-				} else {
-					#print "New DB changes found: $1 - $2... but already implemented..\n";
-				}
-			} else {
-				if ($bImplement) {
-					#$szLine = trim($szLine);
-					$szLine =~ s/^\s+|\s+$//g ;     # remove both leading and trailing whitespace
-					#if ($szLine ne "") {
-					#	print "Should run: $szLine\n";
-					#}
-	
-        	                        if (index($szLine,"#") != 0) {
-        					$szCommand .= " $szLine";
-	
-        					if ($szLine =~ /^.*;/ ) {
-        						#Line ends with semicolon (mysql commands may be several lines ending with semicolon)
-        						print "Run command: $szCommand\n";
-        						#This mysql user doesn't have the rights to alter database.. So save commands in file and run as root   user. 
-        						#my $sth = $dbh->prepare($szCommand) or die "prepare statement failed: $dbh->errstr()";
-        						#$sth->execute() or die "execution failed: $sth->errstr()";
-        						print FH "$szCommand\n\n";
-        						$szCommand = "";	#Clear the command to hold next command.
-        						$bCommandsWritten = 1;
-        					}
-					}
-				}
-			}
-		}
-		close($info);
-		close(FH);
-	
-		if ($bCommandsWritten) {
-			addWarningRecord(0,"DB has been upgraded");
-			print "About to save changes to the database\n(cmd: $szSqlCmdFile, log: $szLogTxt)....\n";
-			system("sudo mysql -u root taransvar < $szSqlCmdFile > $szLogTxt");
-			addWarningRecord(0,"Database updated to new version");
+		# Run the shared migration runner. It is rerun-safe on MySQL and MariaDB,
+		# starts from the lowest of setup.dbVersion and the checkout version,
+		# and follows the deployment-mode confirmation policy.
+		my $szUpgrade = getPerlScriptDir()."upgrade_db.pl";
+		if (system("perl", $szUpgrade) == 0) {
+			addWarningRecord(0, "Database schema checked/updated by upgrade_db.pl");
 		} else {
-			my $szMsg = "Database was up to date..";
+			my $szMsg = "upgrade_db.pl did not complete (exit ".($? >> 8)."); database left as it was";
 			print "$szMsg\n";
 			addWarningRecord(0, $szMsg);
 		}

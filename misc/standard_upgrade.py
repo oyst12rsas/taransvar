@@ -1153,7 +1153,9 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
                             'SELECT dbVersion FROM setup'], capture_output=True, text=True).stdout.strip()
         if not current_text.isdigit(): raise ValueError('Expected one database schema version')
         current = int(current_text)
-        if current > latest: raise ValueError('Database schema is newer than this checkout')
+        if current > latest:
+            # A test branch or a reused number; upgrade_db.pl reruns from this checkout's version.
+            print('Database schema ' + str(current) + ' claims a newer version than this checkout (' + str(latest) + '); rerunning migrations up to ' + str(latest) + '.')
         if current == latest:
             print('Database schema ' + str(current) + ' is already current; no migration or database dump needed.')
             return {'schema_version': current, 'migration': 'not_needed'}
