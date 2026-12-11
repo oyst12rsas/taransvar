@@ -301,7 +301,7 @@ class ManagedTests(unittest.TestCase):
                 stack.enter_context(patch.object(m,'scheduler_notice'))
                 out=stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 self.assertEqual(m.daily(self.policy,manual=manual),0)
-                self.assertEqual('sudo tarasec upgrade --standalone' in out.getvalue(),manual)
+                self.assertEqual('sudo ./tarasec upgrade --standalone' in out.getvalue(),manual)
 
     def test_blocked_manual_command_points_to_standalone_upgrade(self):
         import contextlib,io

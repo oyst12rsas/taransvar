@@ -620,8 +620,8 @@ def installed_is_newer(policy, target, installed):
         return False  # Unrelated or unknown revisions: let the normal checks decide.
 
 
-STANDALONE_HINT = ('To upgrade this node now without central rollout evidence or holds, run: '
-                   'sudo tarasec upgrade --standalone')
+STANDALONE_HINT = ('To upgrade without central rollout evidence or holds, run this from your TaraSec checkout: '
+                   'sudo ./tarasec upgrade --standalone')
 
 
 def standalone_hint(manual):
