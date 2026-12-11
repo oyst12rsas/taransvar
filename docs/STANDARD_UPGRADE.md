@@ -553,10 +553,14 @@ A test failure holds the fleet only. Test units keep running: they retry the can
 at each daily run, report every failure (unit, version, part and reason, listed on the
 Upgrade rollout page), and may nominate a newer revision that fixes it. The fleet
 continues once each failing unit reports the candidate verified and healthy again.
-A candidate that is not promoted within 23 hours no longer pins the test units: the
-next test unit that offers newer source nominates it, without a manual reset. Upgrader
-fixes ship inside the candidate, so otherwise test units held back by an old upgrader
-could never receive the fix, and promotion would wait forever.
+The newest revision wins. A test unit offers the `main` head it has just fetched, and
+an offer newer than an unpromoted candidate nominates that revision at once, without a
+manual reset. Test units are therefore never sent back to an older revision than the
+one they fetched, and test units the owner upgrades by hand count for the candidate they
+install: upgrading two or three more test units to current `main` is enough for it to
+promote. Upgrader fixes ship inside the candidate, so they reach test units the same
+way. Only a candidate in a configured observation period (`soak_seconds` above zero)
+with enough healthy units is kept until that period ends.
 Health failures are rechecked every minute; a failed installation clears only through
 another upgrade run. **Discard failed candidate and test latest** still resets the
 generation and starts testing again. **Pause all upgrades** prevents

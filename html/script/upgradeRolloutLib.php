@@ -42,12 +42,6 @@ function upgradeRolloutSoakSeconds(array $policy): int {
     $s=is_numeric($policy['soak_seconds']??null) ? (int)$policy['soak_seconds'] : 0;
     return in_array($s,[82800,86400],true) ? 0 : max(0,$s);
 }
-/**
- * How long an unpromoted candidate pins the test units before newer source may replace it.
- * Independent of the (now optional) observation period, so a candidate is never replaced
- * while test units are still installing it.
- */
-function upgradeRolloutStaleSeconds(): int { return 82800; }
 /** A test unit that started the candidate but has no verified or failed result after this long is failing it. */
 function upgradeRolloutRunningTimeout(): int { return 2400; }
 /** A test unit that reported within this period counts as online for the required-unit count. */
@@ -175,15 +169,17 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     } else unset($state['required']);
     $state['units_checked_at']=$now;
     $isTest=in_array($ip,$tests,true);
-    // A candidate that has not been promoted within one soak period is replaced by newer source.
-    // Otherwise stuck test units pin themselves to an old candidate that can never be promoted,
-    // and fixes to the upgrader itself (which ship inside the candidate) can never reach them.
-    // A candidate in a healthy observation run is never replaced, so it can still promote.
-    $stale=$candidate!==''&&!isset($state['healthy_since'])
-        &&$now-(int)($state['candidate_at']??$now)>=upgradeRolloutStaleSeconds();
+    // The newest revision wins: a test unit offering newer main replaces an unpromoted candidate
+    // straight away, so test units are never sent back to an older revision than they fetched,
+    // and the units the owner upgrades by hand count for the candidate they install.
+    // A unit offers the main head it has just fetched, so a different offer is newer source.
+    // Only a candidate in a configured observation period (soak_seconds above zero) with enough
+    // healthy units is kept, so it can still finish; with the default of no period it has
+    // already promoted at that point.
+    $observing=isset($state['healthy_since'])&&upgradeRolloutSoakSeconds($policy)>0&&empty($state['failing']);
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
         && ($candidate===''||($state['stable_revision']??'')===$candidate
-            || ((!empty($state['failing'])||$stale)&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
+            || (!$observing&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
         // A promoted release that has since failed must not go back out to the fleet.
         if (!empty($state['failing'])&&($state['stable_revision']??'')===$candidate) unset($state['stable_revision'],$state['stable_version']);
         $state['candidate_revision']=$offered;$state['candidate_version']=$version;$state['candidate_at']=$now;

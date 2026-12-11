@@ -184,16 +184,21 @@ $x=$rs;verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5000+601),'10
 $x=array_replace($rs,['stable_revision'=>str_repeat('d',40)]);verify(str_contains((string)upgradeRolloutReleaseNow($rp,$x,5100),'already'),'An already released candidate is not released twice');
 echo "Staged rollout and task visibility checks passed\n";
 
-// A candidate that is never promoted does not pin test units forever: after one soak period
-// a test unit offering newer source nominates it, so upgrader fixes reach stuck test units.
-$p=['paused'=>false,'canaries'=>['100.68.176.110','100.68.149.164'],'generation'=>1,'soak_seconds'=>3600,'min_healthy_units'=>2];$s=[];
+// The newest revision wins: a test unit offering newer source replaces an unpromoted candidate
+// at once, so test units are never sent back to an older revision than the one they fetched.
+$p=['paused'=>false,'canaries'=>['100.68.176.110','100.68.149.164'],'generation'=>1,'min_healthy_units'=>2];$s=[];
 $old=str_repeat('c',40);$newer=str_repeat('d',40);
 upgradeRolloutEvaluate($p,$s,[],'100.68.176.110',$old,9,50000);
-$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+82799);verify($a['target_revision']===$old,'Candidate kept for 23 h');
-$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+82800);verify($a['target_revision']===$newer&&str_contains($a['detail'],'nominated'),'Unpromoted candidate replaced after 23 h');
-$a=upgradeRolloutEvaluate($p,$s,[],'100.68.51.247',$newer,9,50000+82801);verify(!$a['allowed'],'Fleet still waits for promotion');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$newer,9,50000+60);verify($a['target_revision']===$newer&&str_contains($a['detail'],'nominated'),'Newer source replaces an unpromoted candidate at once');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.176.110',$newer,9,50000+120);verify($a['target_revision']===$newer,'The first test unit moves forward to the newer candidate');
+$a=upgradeRolloutEvaluate($p,$s,[],'100.68.51.247',$newer,9,50000+180);verify(!$a['allowed'],'Fleet still waits for promotion');
+// Units the owner upgrades to the newest revision count for it, and it promotes with no waiting period.
+$good=static fn($rev,$t)=>['received_at'=>$t,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$rev,'generation'=>1,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>$t]]]];
+$r=['100.68.176.110'=>$good($newer,50300),'100.68.149.164'=>$good($newer,50300)];
+$a=upgradeRolloutEvaluate($p,$s,$r,'100.68.51.247',$newer,9,50300);verify($a['allowed']&&$a['target_revision']===$newer,'Newest candidate promotes as soon as enough test units run it');
+$s=['generation'=>1,'candidate_revision'=>$newer,'candidate_version'=>9,'candidate_at'=>50000];
 $a=upgradeRolloutEvaluate($p,$s,[],'100.68.149.164',$old,8,50000+9000);verify($a['target_revision']===$newer,'Older source never replaces a newer candidate');
-// A candidate that is healthy and soaking is not replaced before it can promote.
+// With a configured observation period, a candidate that is healthy and soaking is not replaced before it can promote.
 $p=['paused'=>false,'canaries'=>['100.68.176.110'],'generation'=>1,'soak_seconds'=>3600,'min_healthy_units'=>1];$s=[];
 upgradeRolloutEvaluate($p,$s,[],'100.68.176.110',$old,9,60000);
 $r=['100.68.176.110'=>['received_at'=>0,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$old,'generation'=>1,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>0]]]]];
