@@ -50,6 +50,7 @@ add_port_rules() {
                 (( 10#$start <= 10#$end )) || {
                     echo "Invalid $protocol port range: $item" >&2; exit 1;
                 }
+            item="$start:$end"
         elif ! valid_port "$item"; then
             echo "Invalid $protocol port: $item" >&2; exit 1
         fi
