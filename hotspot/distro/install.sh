@@ -225,6 +225,9 @@ if ! mysql -uscriptUsrAces3f3 -prErte8Oi98e-2_# -N -s taransvar -e "SELECT 1;" >
 fi
 echo "TaraSec database/application account: OK"
 
+# The owner selected the hotspot installer; ordinary node setup defaults to off.
+mysql taransvar -e "UPDATE setup SET hotspot = b'1' WHERE isGlobalDbServer = b'0';"
+
 ( cd perl && perl install.pl )
 service cron reload
 
