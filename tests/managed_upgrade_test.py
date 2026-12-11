@@ -394,17 +394,17 @@ class ManagedTests(unittest.TestCase):
                 self.assertEqual(m.daily(self.policy),0)
                 self.assertEqual(execute.call_count,expected)
 
-    def test_failed_candidate_is_retried_by_test_units_only(self):
+    def test_local_failure_allows_test_units_and_manual_retries(self):
         import contextlib
-        for cohort,expected in (('canary',1),('fleet',0)):
-            with self.subTest(cohort),contextlib.ExitStack() as stack:
+        for cohort,manual,expected in (('canary',False,1),('fleet',False,0),('fleet',True,1)):
+            with self.subTest(cohort=cohort,manual=manual),contextlib.ExitStack() as stack:
                 for p in self.daily_ready(): stack.enter_context(p)
                 (self.root/'missing.json').write_text(json.dumps({'managed_upgrade':dict(status='failed',revision='a'*40,generation=1)}))
                 m.gate.return_value['cohort']=cohort
                 stack.enter_context(patch.object(m,'collab_freeze',return_value=False))
                 stack.enter_context(patch.object(m,'export_release'))
                 execute=stack.enter_context(patch.object(m,'run',return_value=Mock(stdout='',stderr='')))
-                self.assertEqual(m.daily(self.policy),0)
+                self.assertEqual(m.daily(self.policy,manual=manual),0)
                 self.assertEqual(execute.call_count,expected)
 
     def test_enrolled_upgrade_has_no_role_or_component_prompts(self):
