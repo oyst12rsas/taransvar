@@ -116,7 +116,6 @@ function operationsStatusDetails($agent, bool $includeIssues = true)
     );
     if (is_string($agent['decision_feedback'] ?? null) && $agent['decision_feedback'] !== '')
         $rows['Last decision correction'] = $agent['decision_feedback'];
-    if (isset($agent['age_seconds'])) $rows['Report age'] = (int)$agent['age_seconds'].' seconds';
     foreach (array('worker_heartbeat_at' => 'Worker heartbeat', 'assessment_checked_at' => 'Last AI assessment',
                    'deployment_checked_at' => 'Deployment findings checked') as $field => $label) {
         $timestamp = $agent[$field] ?? null;
