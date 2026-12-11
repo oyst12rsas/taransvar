@@ -12,6 +12,7 @@ CATALOG = {
     'storage_summary': 'Measure allocated space under /var/log and /var/lib.',
     'gateway_startup': 'Inspect gateway service execution metadata and executable accessibility.',
     'ssh_access': 'Read SSH listening/authentication settings, TCP listeners, IPv4/IPv6 filter rules and the app SSH window set. No changes, credentials or command execution from report text.',
+    'sql_connections': 'Count local database connections by user, database, command and state, with the longest idle time, against max_connections and wait_timeout. No query text or credentials.',
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
 }
 
@@ -142,6 +143,34 @@ def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
                      'SSH gate chains; do not add rules that bypass them.')}
 
 
+SQL_CONNECTIONS = (
+    "SELECT user, IFNULL(db, ''), command, IFNULL(state, ''), COUNT(*), MAX(time)"
+    " FROM information_schema.processlist GROUP BY 1, 2, 3, 4 ORDER BY 5 DESC LIMIT 25;"
+    " SELECT 'max_connections', @@max_connections; SELECT 'wait_timeout', @@wait_timeout;"
+    " SELECT 'max_used_connections', VARIABLE_VALUE FROM information_schema.global_status"
+    " WHERE VARIABLE_NAME = 'MAX_USED_CONNECTIONS'")
+
+
+def sql_connections(run):
+    """Who holds the local database connections and for how long. Read-only."""
+    import shutil
+    client = shutil.which('mariadb') or shutil.which('mysql')
+    if not client:
+        return {'exit_code': 127, 'output': 'No mariadb/mysql client.'}
+    result = run([client, '--batch', '--skip-column-names', '-e', SQL_CONNECTIONS], 15)
+    groups, settings = [], {}
+    for line in result.get('output', '').splitlines():
+        cells = line.split('\t')
+        if len(cells) == 6:
+            groups.append(dict(zip(('user', 'db', 'command', 'state', 'connections', 'longest_seconds'),
+                                   [cell[:64] for cell in cells])))
+        elif len(cells) == 2:
+            settings[cells[0][:40]] = cells[1][:20]
+    return {'exit_code': result.get('exit_code'), 'groups': groups[:25], 'settings': settings,
+            'note': ('Many Sleep connections with a long idle time point to a program that opens '
+                     'connections and does not close them; wait_timeout closes idle ones after that many seconds.')}
+
+
 def diagnose(name, run):
     if name not in CATALOG:
         raise ValueError('Unknown read-only diagnostic')
@@ -149,6 +178,8 @@ def diagnose(name, run):
         return ssh_access(run)
     if name == 'firewall_input':
         return firewall_input(run)
+    if name == 'sql_connections':
+        return sql_connections(run)
     if name == 'deployment_status':
         from operations_deployment import deployment_inventory
         return deployment_inventory(run)
