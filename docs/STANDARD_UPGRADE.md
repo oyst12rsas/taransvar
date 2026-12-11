@@ -530,24 +530,33 @@ without terminal prompts. For example, an existing Cowrie listener is not replac
 and a ready taralink task cannot silently install an experimental kernel module.
 
 The central service pins exact Git revisions. Only test units may nominate a new
-candidate. Fleet units receive the previous promoted revision until the new one
-has accumulated **23 continuous hours** (so a candidate that becomes healthy in
-one nightly window can promote in time for the next one) in which enough test units (setting
-*Test units that must be healthy*, default **2**, never more than are assigned)
-send fresh, healthy reports and fresh post-deployment health evidence. Other test
-units may be offline or behind without blocking promotion, but a failed upgrade on
-any test unit holds the fleet. The next daily fleet window deploys it.
-Pending setup, missing/stale reports, stale health samples or wrong-generation
-receipts cannot promote a candidate. A test failure holds the
-fleet only. Test units keep running: they retry the candidate at each daily run,
-report every failure (unit, version, part and reason, listed on the Upgrade rollout
-page), and may nominate a newer revision that fixes it. The fleet continues only
-after each failing unit reports fresh healthy evidence and a new full observation
-period passes. A failure that recovers between two reports also restarts that period.
-A candidate that is not promoted within one observation period (23 hours by default)
-no longer pins the test units: the next test unit that offers newer source nominates it,
-without a manual reset. Upgrader fixes ship inside the candidate, so otherwise test units
-held back by an old upgrader could never receive the fix, and promotion would wait forever.
+candidate. Fleet units receive the previous promoted revision until enough test
+units (setting *Test units that must be healthy*, default **3**) report the new one
+installed, verified and healthy with fresh post-deployment health evidence. There is
+**no observation period by default**: the number of units is the evidence, so the
+candidate is promoted at the first evaluation after that. Test units that have not
+reported for 30 minutes (switched off, asleep) lower the requirement to the number
+online, but never below two (or the setting, if lower) while two or more are assigned,
+so one machine alone cannot release to the fleet. An explicit `soak_seconds` in
+`policy.json` still adds a waiting period; the 82800 and 86400 values older installers
+wrote are read as none.
+
+Test units take the newest candidate in the 03:00–03:10 window. A fleet unit waiting for
+a candidate (no fleet release yet, or a newer candidate under test) asks again every
+30 minutes, and installs a promoted release once it is quiet, so a release verified in
+the nightly window normally reaches the fleet the same night. Pending setup,
+missing/stale reports, stale health samples or wrong-generation receipts cannot promote
+a candidate. Silence is never success: a test unit whose last report shows it started
+the candidate (`running`) and that has no verified or failed result 40 minutes later,
+on central time and whether or not it is still reporting, is failing the candidate.
+A test failure holds the fleet only. Test units keep running: they retry the candidate
+at each daily run, report every failure (unit, version, part and reason, listed on the
+Upgrade rollout page), and may nominate a newer revision that fixes it. The fleet
+continues once each failing unit reports the candidate verified and healthy again.
+A candidate that is not promoted within 23 hours no longer pins the test units: the
+next test unit that offers newer source nominates it, without a manual reset. Upgrader
+fixes ship inside the candidate, so otherwise test units held back by an old upgrader
+could never receive the fix, and promotion would wait forever.
 Health failures are rechecked every minute; a failed installation clears only through
 another upgrade run. **Discard failed candidate and test latest** still resets the
 generation and starts testing again. **Pause all upgrades** prevents
@@ -568,7 +577,7 @@ Deployment status is reported through the existing minute report. The TaraSec
 upgrade dot and unit issue details show withheld tasks, pending prerequisites and
 failed checks. Use the central web page for pause/reset instead of logging into
 individual units. This release has automated regression coverage; live test-unit
-enrollment, complete observation-period promotion and real fleet deployment still
+enrollment, promotion without an observation period and real fleet deployment still
 require deployment verification. No units are enrolled merely by merging code.
 
 
