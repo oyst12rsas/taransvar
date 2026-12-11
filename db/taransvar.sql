@@ -644,7 +644,7 @@ CREATE TABLE `setup` (
   iptablesAllowPing bit(1) not null default b'1',
   `requestReboot` bit(1) NOT NULL DEFAULT b'0',
   `requestShutdown` bit(1) NOT NULL DEFAULT b'0',
-  `hotspot` bit(1) NOT NULL DEFAULT b'1',
+  `hotspot` bit(1) NOT NULL DEFAULT b'0',
   requireRegistration bit(1) not null default b'0',
   selfRegistration bit(1) not null default b'1',
   `ssid` varchar(150) NOT NULL DEFAULT '',

@@ -762,8 +762,13 @@ ALTER TABLE setup ADD COLUMN publicIP int(10) unsigned DEFAULT NULL AFTER adminI
 UPDATE setup SET publicIP = adminIP WHERE publicIP IS NULL AND adminIP IS NOT NULL;
 UPDATE setup SET dbVersion = 105;
 
+#version 106 (261211)
+# Change the default only. Existing hotspot installations retain their role.
+ALTER TABLE setup ALTER COLUMN hotspot SET DEFAULT b'0';
+UPDATE setup SET dbVersion = 106;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 106;
+#update setup set dbVersion = 107;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
