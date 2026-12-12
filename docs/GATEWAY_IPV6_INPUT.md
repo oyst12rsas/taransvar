@@ -44,3 +44,20 @@ commands, including service restrictions, explicit transport ports, IPv6 control
 traffic, SSH policy, repeated setup and failure-before-apply. It never changes the
 test computer's firewall. Live Netfilter enforcement and transport/login recovery
 remain deployment acceptance checks.
+
+## NetBird-managed nodes
+
+For `IS_GATEWAY=0`, use `sudo bash misc/firewall.sh --remove-broad-vpn-input`
+from a recovery console after confirming that NetBird ACLs allow the required
+peer-to-service traffic. The optional config path may follow the flag. The
+cleanup removes exact blanket INPUT accepts on the configured interface from
+both families. Where a blanket rule exists, it requires an INPUT jump to
+NetBird's ACL before the overlay DROP. Both candidate transactions must pass
+validation before applying either. The kernel applies the families separately,
+so an apply-time failure can leave one family changed.
+
+The routine leaves the remaining rules in place and makes no persistence
+changes. Keep backups of both filter tables, verify new authorized management
+connections and required services over both enabled families, and remove the
+legacy rule from whichever service or saved rules file restores it at boot.
+The node's periodic firewall service continues to handle denial logging.

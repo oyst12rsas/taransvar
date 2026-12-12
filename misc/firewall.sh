@@ -5,13 +5,11 @@
 
 set -e
 
-IPV6_ONLY=0
-if [[ "${1:-}" == "--ipv6-only" ]]; then
-    IPV6_ONLY=1
-    CONF="${2:-/etc/tarasecfw.conf}"
-else
-    CONF="${1:-/etc/tarasecfw.conf}"
-fi
+MODE=full
+case "${1:-}" in
+    --ipv6-only|--remove-broad-vpn-input) MODE="$1"; shift ;;
+esac
+CONF="${1:-/etc/tarasecfw.conf}"
 
 if [ ! -f "$CONF" ]; then
     echo "Missing config: $CONF"
@@ -98,6 +96,43 @@ if is_on "$SSH_HONEYPOT"; then
     parse_honeypot_ports
 fi
 
+# Remove only the legacy blanket INPUT rules and leave NetBird's chains alone.
+remove_broad_vpn_input() (
+    set -e
+    local work family rules removals
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    for family in iptables ip6tables; do
+        rules=$("$family" -w -S INPUT)
+        removals=$(awk -v iface="$WAN_INTERFACE" '
+            $0 == "-A INPUT -i " iface " -j ACCEPT" {
+                sub(/^-A /, "-D "); print
+            }
+        ' <<< "$rules")
+        [[ -n "$removals" ]] || continue
+
+        # Require the overlay ACL to run before the first blanket overlay drop.
+        # A chain existing without a reachable INPUT hook is insufficient.
+        if ! awk -v iface="$WAN_INTERFACE" '
+            $0 == "-A INPUT -j NETBIRD-ACL-INPUT" ||
+            $0 == "-A INPUT -i " iface " -j NETBIRD-ACL-INPUT" { acl = 1 }
+            $0 == "-A INPUT -i " iface " -j DROP" { drop = 1; exit }
+            END { exit !(acl && drop) }
+        ' <<< "$rules"; then
+            echo "Cannot remove the blanket $family rule: NetBird INPUT ACL or terminal drop missing for $WAN_INTERFACE" >&2
+            return 1
+        fi
+        printf '*filter\n%s\nCOMMIT\n' "$removals" > "$work/$family"
+        "${family}-restore" -w --test --noflush < "$work/$family"
+    done
+    for family in iptables ip6tables; do
+        [[ -f "$work/$family" ]] || continue
+        "${family}-restore" -w --noflush < "$work/$family"
+        echo "Removed legacy blanket $family INPUT acceptance on $WAN_INTERFACE."
+    done
+    echo 'Verify approved peer access and update the source of the legacy rules before reboot.'
+)
+
 # A node coexists with the host's NetBird firewall. Insert a rate-limited
 # logging rule before NetBird's terminal overlay DROP, then install the scoped
 # input guard that replaces its blanket interface ACCEPT.
@@ -105,6 +140,10 @@ IS_GATEWAY="${IS_GATEWAY:-}"
 if [[ "$IS_GATEWAY" == "0" ]]; then
     WAN_INTERFACE="${WAN_INTERFACE:-wt0}"
     [[ "$WAN_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Invalid WAN_INTERFACE" >&2; exit 1; }
+    if [[ "$MODE" == "--remove-broad-vpn-input" ]]; then
+        remove_broad_vpn_input
+        exit 0
+    fi
     [[ "$MAX_LOGS_PER_MIN" =~ ^[1-9][0-9]*$ && "$MAX_BURSTS" =~ ^[1-9][0-9]*$ ]] || {
         echo "Logging limits must be positive integers" >&2; exit 1;
     }
@@ -143,13 +182,18 @@ if [[ "$IS_GATEWAY" != "1" ]]; then
     exit 1
 fi
 
+if [[ "$MODE" == "--remove-broad-vpn-input" ]]; then
+    echo 'Use the gateway firewall workflow to remove legacy blanket INPUT rules on a gateway.' >&2
+    exit 1
+fi
+
 # Validate/build IPv6 before the existing IPv4 setup changes any live rules.
 # Keep the companion file beside this script when deploying misc/.
 source "$(dirname -- "${BASH_SOURCE[0]}")/firewall_ipv6.sh"
 tarasec_ipv6_prepare
 trap 'rm -f "${TARASEC_IPV6_RULE_FILE:-}"' EXIT
 
-if [[ "$IPV6_ONLY" == 1 ]]; then
+if [[ "$MODE" == "--ipv6-only" ]]; then
     tarasec_ipv6_apply
     echo 'IPv6-only update complete. IPv4 and saved rules were not changed.'
     echo 'Verify connectivity before persisting the IPv6 rules.'
