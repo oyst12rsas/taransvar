@@ -851,3 +851,18 @@ escalate again. Without an `escalation` block the issue becomes
 operator. `model_schedule.max_calls_per_day: 0` at top level still disables
 all model calls.
 
+
+### Repeated topic observations
+
+The unit tracks a fingerprint of the topic key, normalized evidence class and
+catalog fix revision. Repeat observations update the count and last-seen time.
+For a topic that remains unresolved, `model_schedule.issue_reminder_seconds`
+defaults to `[86400, 259200, 604800]`. The final interval repeats. Reopens within
+`model_schedule.issue_flap_window_seconds` (default `86400`) produce one flap
+event per recurring episode.
+
+For a change intended to fix an operations topic, increment its `fix_rev` in
+`misc/operations_issue_catalog.json`. Entries without the field use revision 0.
+The next assessment of an active topic with a newer revision skips the normal
+cooldown, subject to the owner's model policy. Local fix outcomes come from
+evidence checks. Withheld-upgrade outcomes wait for a new daily receipt.

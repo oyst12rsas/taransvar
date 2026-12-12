@@ -152,3 +152,39 @@ class FairIssueQueueTests(unittest.TestCase):
         self.assertEqual(state['task_state'],{'goal':'reboot'})
         activate_issue(state,'manual:ssh')
         self.assertEqual(state['task_state'],{'goal':'test SSH gate'})
+
+
+class TopicScheduleTest(unittest.TestCase):
+    def test_fingerprint_reminders_evidence_and_fix_revision(self):
+        from operations_issues import fingerprint, observe
+        from operations_schedule import mark_issue_assessed, choose_issue
+
+        state = {}
+        policy = {'model_schedule': {'issue_reminder_seconds': [10, 30, 70]}}
+        key = 'service:example.service'
+        observe(state, 'service', {'example.service': 'Failed at 10'}, 10)
+        item = state['issues'][key]
+        item.update(fix_rev=0, fingerprint=fingerprint(item, 0))
+        state['active_issue_key'] = key
+        self.assertEqual(choose_issue(state, 10), key)
+        mark_issue_assessed(state, 10, policy)
+        observe(state, 'service', {'example.service': 'Failed at 12'}, 12)
+        self.assertIsNone(choose_issue(state, 19))
+        self.assertIsNone(choose_trigger(state, policy, {}, ['example.service'], 19))
+        self.assertEqual(choose_issue(state, 20), key)
+        mark_issue_assessed(state, 20, policy)
+        self.assertIsNone(choose_issue(state, 49))
+        self.assertEqual(choose_issue(state, 50), key)
+        mark_issue_assessed(state, 50, policy)
+        self.assertEqual(item['next_reminder_at'], 120)
+        item['evidence_class'] = 'needs_escalation'
+        item['fingerprint'] = fingerprint(item, 0)
+        self.assertEqual(choose_issue(state, 51), key)
+        mark_issue_assessed(state, 51, policy)
+        self.assertEqual(item['next_reminder_at'], 61)
+        item.update(fix_rev=1, fingerprint=fingerprint(item, 1))
+        state['last_model_attempt_at'] = 51
+        self.assertEqual(choose_trigger(state, policy, {}, [], 52), 'topic_fix_revision')
+        mark_issue_assessed(state, 52, policy)
+        self.assertEqual(item['last_posted_fix_rev'], 1)
+        self.assertIsNone(choose_issue(state, 53))

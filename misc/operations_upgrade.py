@@ -18,7 +18,7 @@ MANAGED_STATE = Path('/var/lib/tarasec/upgrade/state.json')
 MANAGED_MAX_AGE = 48 * 3600
 
 
-def withheld_tasks(path, now):
+def withheld_tasks(path, now, evidence_classes=None, receipt=None):
     """Tasks the last daily upgrade withheld; raises ValueError without a fresh, complete result."""
     if path.stat().st_size > 1048576: raise ValueError('Oversized upgrade state')
     result = json.loads(path.read_text()).get('managed_upgrade')
@@ -28,11 +28,19 @@ def withheld_tasks(path, now):
         raise ValueError('Daily upgrade result is stale or incomplete')
     tasks = result.get('withheld_tasks')
     if not isinstance(tasks, list) or len(tasks) > 32: raise ValueError('Invalid withheld task list')
+    if receipt is not None:
+        receipt['withheld_receipt_checked_at'] = stamp
     found = {}
     for task in tasks:
         name, status = (task.get('component'), task.get('state')) if isinstance(task, dict) else (None, None)
         if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,63}', name) or not isinstance(status, str):
             raise ValueError('Invalid withheld task')
+        if evidence_classes is not None:
+            evidence_classes[name] = {
+                'requires_local_testing': 'withheld_local_testing',
+                'requires_manual_installation': 'withheld_manual_installation',
+                'being_tested': 'withheld_being_tested',
+            }.get(status, 'withheld_other')
         found[name] = 'Daily upgrade withheld ' + name + ': ' + status[:40].replace('_', ' ')
     return found
 
@@ -59,10 +67,11 @@ def maintain(state, policy, now, run, trusted, quiet, persist, record):
     if MANAGED.is_file():
         state['upgrade'] = {'status': 'managed_daily', 'reason': 'Standing daily policy and central staged rollout control upgrades'}
         try:
-            withheld = withheld_tasks(trusted(MANAGED_STATE), now)
+            classes = {}
+            withheld = withheld_tasks(trusted(MANAGED_STATE), now, classes, state['upgrade'])
         except (OSError, ValueError, TypeError, AttributeError):
             return False  # No fresh daily result: neither raise nor close upgrade_task issues.
-        observe(state, 'upgrade_task', withheld, now)
+        observe(state, 'upgrade_task', withheld, now, evidence_classes=classes)
         state['upgrade']['withheld_tasks'] = sorted(withheld)
         return False
     try:
