@@ -767,8 +767,17 @@ UPDATE setup SET dbVersion = 105;
 ALTER TABLE setup ALTER COLUMN hotspot SET DEFAULT b'0';
 UPDATE setup SET dbVersion = 106;
 
+#version 107 (261212)
+# The 7-day expiry only limits how long a manager request may stay pending.
+# Once a request is email-verified, gateway-approved and credentialled, the
+# grant lasts until revoked. Clear the leftover expiry on completed grants.
+UPDATE managerRequest SET expires = NULL
+WHERE emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL
+  AND credentialHash IS NOT NULL AND rejectedTime IS NULL;
+UPDATE setup SET dbVersion = 107;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 107;
+#update setup set dbVersion = 108;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
