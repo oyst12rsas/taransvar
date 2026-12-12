@@ -11,6 +11,8 @@ from pathlib import Path
 import operations_commands as oc
 import operations_rule_packs as packs
 
+MAINTENANCE_ISSUE = 'maintenance:mode_unconfigured'
+MAINTENANCE_QUESTION = oc.MAINTENANCE_QUESTION
 BRIDGE = Path(__file__).with_name('operations_commands_bridge.pl')
 TAMPER_ISSUE = {'command-tamper': 'Command approval records in the local DB were changed outside the approval path'}
 
@@ -185,6 +187,11 @@ def collect_decisions(registry, record_event):
             finish.append({'ask_id': ask_id, 'decision': 'rejected', 'outcome': str(error)[:64], 'at': now})
             record_event({'command_decision_rejected': ask_id, 'reason': str(error)})
             continue
+        if entry['argv'] == MAINTENANCE_QUESTION:
+            record['pending'].pop(ask_id)
+            record['approved'][ask_id] = dict(entry, choice=choice, approved_at=now)
+            record_event({'maintenance_owner_choice': ask_id, 'choice': choice})
+            continue
         new_flag = oc.apply_choice(record, entry, choice)
         by = str(row.get('decided_by') or '')[:255]
         record_event({'command_decision': ask_id, 'choice': choice, 'via': row.get('decided_via'), 'by': by})
@@ -212,8 +219,16 @@ def ask_for(registry, argv, rule, decision, issue_key, record_event):
     digest = oc.argv_sha256(argv)
     for entry in list(registry.record['pending'].values()) + list(registry.record.get('approved', {}).values()):
         if entry['argv_sha256'] == digest:
+            if (argv == MAINTENANCE_QUESTION and entry['ask_id'] in registry.record['pending']
+                    and not any(row['ask_id'] == entry['ask_id'] for row in registry.db_asks)):
+                registry.sync({'asks_insert': [entry]})
             return entry, False
     entry = oc.new_ask(registry.record, argv, rule, decision, issue_key, registry.authority, registry.now())
+    if argv == MAINTENANCE_QUESTION:
+        entry['choices'] = {'gatekeeper': [choice for choice in ('run', 'no')
+                                          if choice in oc.channel_choices(registry.authority, 'operator').get('gatekeeper', [])]}
+        entry['ai_after'] = None
+        entry['approver'] = 'operator'
     registry.save()
     changes = {'asks_insert': [entry], 'proposed': [{'key': entry['rule_key'], 'at': entry['created_at']}]}
     if rule is None:
@@ -240,7 +255,7 @@ def ai_decisions(registry, state, paid_policy, ask_model, reserve, record_event)
     now = registry.now()
     decide = []
     for entry in registry.record['pending'].values():
-        if (entry['approver'] != 'ai' or entry.get('manual_review') or entry.get('ai_verdict')
+        if (entry['argv'] == MAINTENANCE_QUESTION or entry['approver'] != 'ai' or entry.get('manual_review') or entry.get('ai_verdict')
                 or (entry.get('ai_after') or 0) > now):
             continue
         if paid_policy is None:

@@ -14,6 +14,11 @@ const COMMANDS_CHOICE_LABELS = [
 ];
 const COMMANDS_STRICTER = ['always_run' => ['always_ask', 'never'], 'always_ask' => ['never'], 'never' => []];
 
+function commandsIsCoreUpgradeChoice(?string $json): bool
+{
+    return json_decode((string)$json, true) === ['/usr/local/lib/tarasec-operations/owner-choice', 'core-upgrades'];
+}
+
 function commandsEscape($value): string
 {
     return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
@@ -51,18 +56,21 @@ function commandsSubmit(mysqli $conn, array &$session, array $post): string
         if (!isset(COMMANDS_CHOICE_LABELS[$choice])) throw new RuntimeException('Unknown choice.');
         $conn->begin_transaction();
         try {
-            $stmt = $conn->prepare("SELECT allowedChoices,outcome FROM operationsCommandAsk WHERE askId=? AND decision='pending' AND deadline>? AND consumedAt IS NULL FOR UPDATE");
+            $stmt = $conn->prepare("SELECT argv,allowedChoices,outcome FROM operationsCommandAsk WHERE askId=? AND decision='pending' AND deadline>? AND consumedAt IS NULL FOR UPDATE");
             $stmt->bind_param('sd', $ask, $now); $stmt->execute();
             $row = $stmt->get_result()->fetch_assoc(); $stmt->close();
             if (!$row) throw new RuntimeException('This question is no longer open.');
             $allowed = json_decode((string)$row['allowedChoices'], true);
-            if (!in_array($choice, (array)($allowed['gatekeeper'] ?? []), true)
+            if ((commandsIsCoreUpgradeChoice($row['argv']) && !in_array($choice, ['no', 'run'], true))
+                || !in_array($choice, (array)($allowed['gatekeeper'] ?? []), true)
                 || ($row['outcome'] === 'reopened' && !in_array($choice, ['no', 'run'], true)))
                 throw new RuntimeException('That choice is not available in Gatekeeper for this command.');
             $stmt = $conn->prepare("UPDATE operationsCommandAsk SET decision=?, decidedBy=?, decidedVia='gatekeeper', decidedAt=? WHERE askId=? AND decision='pending'");
             $stmt->bind_param('ssds', $choice, $by, $now, $ask); $stmt->execute(); $stmt->close();
             $conn->commit();
         } catch (Throwable $e) { $conn->rollback(); throw $e; }
+        if (commandsIsCoreUpgradeChoice($row['argv']))
+            return $choice === 'run' ? 'Automatic selected. A local administrator must finish enrollment on the unit.' : 'Manual selected.';
         return 'Recorded "'.COMMANDS_CHOICE_LABELS[$choice][0].'". The operations worker applies it on its next check, within about a minute.';
     }
     if (($post['action'] ?? '') === 'reopen') {
@@ -124,7 +132,13 @@ function commands()
         foreach ($asks as $ask) {
             $allowed = (array)(json_decode((string)$ask['allowedChoices'], true)['gatekeeper'] ?? []);
             print '<div class="command-ask" style="border:1px solid #ccc;padding:8px;margin:8px 0">';
-            print '<p><code>'.commandsEscape(commandsArgvText($ask['argv'])).'</code></p>';
+            $upgradeChoice = commandsIsCoreUpgradeChoice($ask['argv']);
+            if ($upgradeChoice) {
+                $allowed = array_intersect($allowed, ['run', 'no']);
+                print '<p><strong>Choose a core upgrade schedule</strong></p>';
+            } else {
+                print '<p><code>'.commandsEscape(commandsArgvText($ask['argv'])).'</code></p>';
+            }
             print '<p>Why: '.commandsEscape($ask['reason']).'<br>Expected result: '.commandsEscape($ask['expectedResult'])
                 .'<br>If it goes wrong: '.commandsEscape($ask['recoveryPlan']).'<br>Issue: '.commandsEscape($ask['issueKey'])
                 .' · Routed to: '.commandsEscape($ask['approverRole']).' · Open until '.commandsEscape(gmdate('Y-m-d H:i', (int)$ask['deadline'])).' UTC</p>';
@@ -133,7 +147,11 @@ function commands()
             else {
                 print '<form method="post" action="index.php?f=commands"><input type="hidden" name="csrf" value="'.$csrf.'">'
                     .'<input type="hidden" name="action" value="decide"><input type="hidden" name="ask" value="'.commandsEscape($ask['askId']).'">';
-                foreach (COMMANDS_CHOICE_LABELS as $choice => [$label, $help])
+                $labels = $upgradeChoice ? [
+                    'run' => ['Choose automatic upgrades', 'Requires local enrollment on the unit.'],
+                    'no' => ['Keep manual', 'Keep scheduled core upgrades off.'],
+                ] : COMMANDS_CHOICE_LABELS;
+                foreach ($labels as $choice => [$label, $help])
                     if (in_array($choice, $allowed, true))
                         print '<button name="choice" value="'.$choice.'" title="'.commandsEscape($help).'">'.commandsEscape($label).'</button> ';
                 print '</form>';
