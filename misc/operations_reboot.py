@@ -377,7 +377,10 @@ def _gateway_wifi_quiet(state, run, trusted, quiet, now):
     sample = gateway_wifi_sample(run, trusted, now)
     state['activity'] = sample
     if not sample.get('complete'):
-        return False, ['gateway_wifi_activity_unavailable']
+        blocker = sample.get('blocker')
+        if blocker not in ('gateway_wifi_control_busy', 'gateway_wifi_activity_unavailable'):
+            blocker = 'gateway_wifi_activity_unavailable'
+        return False, [blocker]
     idle = quiet(state, sample, now, 120)
     return idle, [] if idle else ['wifi_client_active_within_2_minutes']
 
