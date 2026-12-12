@@ -23,7 +23,7 @@ function managerApprovals()
             $userId = (int)($_SESSION['userid'] ?? 0);
 
             if ($id > 0 && $decision === 'approve') {
-                $stmt = $conn->prepare("UPDATE managerRequest SET gatewayApprovedTime=COALESCE(gatewayApprovedTime,NOW()), approvedByUserId=?, rejectedTime=NULL, active=IF(credentialHash IS NOT NULL,b'1',active) WHERE managerRequestId=? AND emailVerifiedTime IS NOT NULL AND rejectedTime IS NULL AND (expires IS NULL OR expires>NOW())");
+                $stmt = $conn->prepare("UPDATE managerRequest SET gatewayApprovedTime=COALESCE(gatewayApprovedTime,NOW()), approvedByUserId=?, rejectedTime=NULL, expires=IF(credentialHash IS NOT NULL,NULL,expires), active=IF(credentialHash IS NOT NULL,b'1',active) WHERE managerRequestId=? AND emailVerifiedTime IS NOT NULL AND rejectedTime IS NULL AND (expires IS NULL OR expires>NOW())");
                 $stmt->bind_param('ii', $userId, $id);
                 $stmt->execute();
                 print $stmt->affected_rows > 0
@@ -47,12 +47,12 @@ function managerApprovals()
                 print '<p><font color="orange">App manager authorization revoked. Existing App credentials can no longer access this installation.</font></p>';
             } elseif ($id > 0 && $decision === 'reenable') {
                 // Re-enable only an already fully verified and credentialled manager.
-                $stmt = $conn->prepare("UPDATE managerRequest SET active=b'1', approvedByUserId=? WHERE managerRequestId=? AND rejectedTime IS NULL AND emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL AND credentialHash IS NOT NULL AND (expires IS NULL OR expires>NOW())");
+                $stmt = $conn->prepare("UPDATE managerRequest SET active=b'1', expires=NULL, approvedByUserId=? WHERE managerRequestId=? AND rejectedTime IS NULL AND emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL AND credentialHash IS NOT NULL");
                 $stmt->bind_param('ii', $userId, $id);
                 $stmt->execute();
                 print $stmt->affected_rows > 0
                     ? '<p><font color="green">App manager authorization re-enabled.</font></p>'
-                    : '<p><font color="red">This manager cannot be re-enabled: the request has expired or its verification/approval/credential state is incomplete.</font></p>';
+                    : '<p><font color="red">This manager cannot be re-enabled: its verification/approval/credential state is incomplete or it was rejected.</font></p>';
                 $stmt->close();
             }
         }
