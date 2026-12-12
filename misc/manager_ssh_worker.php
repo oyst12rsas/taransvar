@@ -137,7 +137,18 @@ function sshConfig(string $path): int {
 function sshListening(int $port): bool {
     // Require the actual sshd process, not a honeypot or an unrelated listener.
     $out=sshRun(['/usr/bin/ss','-H','-lntp','sport = :'.$port]);
-    return str_contains($out,'"sshd"');
+    if (str_contains($out,'"sshd"')) return true;
+    // Ubuntu 24.04 socket activation: until the first connection after boot starts
+    // sshd, only systemd holds the port. Accept that only for ssh.socket's own port.
+    return str_contains($out,'"systemd",pid=1,') && sshSocketActivated($port,
+        trim(sshRun(['/usr/bin/systemctl','is-active','ssh.socket'],true)),
+        sshRun(['/usr/bin/systemctl','show','ssh.socket','-p','Listen','--value'],true));
+}
+function sshSocketActivated(int $port, string $state, string $listen): bool {
+    if ($state!=='active') return false;
+    foreach (preg_split('/\R/',$listen) as $line)
+        if (preg_match('/^(?:\S*:)?'.$port.' \(Stream\)$/',trim($line))) return true;
+    return false;
 }
 function sshPublish(array $state): void {
     $path=TARA_SSH_STATUS; $tmp=tempnam(dirname($path),'.status-');

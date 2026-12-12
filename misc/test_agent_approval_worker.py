@@ -47,6 +47,17 @@ class SocketActivatedSshTests(unittest.TestCase):
         self.assertIn("SSH listener missing", self.concerns('"systemd",pid=4021,fd=3', {"exit_code": 0}))
 
 
+    def test_ipv6_firewall_is_checked_while_systemd_holds_the_port(self):
+        item = evidence()
+        item.update({
+            "sshd_effective_selected_fields": {"stdout": "authenticationmethods publickey,password\n"},
+            "ssh_listeners": {"stdout": 'LISTEN 0 4096 [::]:48222 [::]:* users:(("systemd",pid=1,fd=247))\n'},
+            "sshd_syntax": {"exit_code": 0}, "filter_rules": {"exit_code": 0, "stdout": "-P INPUT DROP\n"},
+            "ipv6_filter_rules": {"exit_code": 0, "stdout": "-P INPUT ACCEPT\n"},
+        })
+        self.assertIn("IPv6 INPUT policy accepts traffic by default", worker.health(item))
+
+
 class ServerManagerTests(unittest.TestCase):
     def test_minute_status_is_bounded_and_keeps_pending_approval(self):
         item = evidence()
