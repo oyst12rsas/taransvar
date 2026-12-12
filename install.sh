@@ -32,6 +32,9 @@ apt-get install -y gcc make dkms linux-headers-generic "linux-headers-$(uname -r
 apt-get install -y libdbi-perl libdbd-mysql-perl libjson-perl conntrack dhcpdump isc-dhcp-server
 apt-get install -y whois iptables ipset python3 logrotate
 python3 "$SCRIPT_DIR/misc/configure_log_retention.py"
+# Nodes under 2 GiB RAM: swap (disk or zram) and a small database profile.
+python3 "$SCRIPT_DIR/misc/configure_small_node_memory.py" ||
+    echo 'Small-node memory baseline incomplete. Check: sudo python3 misc/configure_small_node_memory.py --report'
 
 echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections
 DEBIAN_FRONTEND=noninteractive apt-get install -y tshark
