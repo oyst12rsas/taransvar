@@ -125,7 +125,8 @@ SSH_ATTACK_ATTEMPTS="5"
 Quiet interval bounds are 30-600 seconds; threshold bounds are 2-100. No single
 probe is a permanent lockout. Continued attacks can deny remote opening by
 design: retain console recovery. Failed evidence reads, an inactive honeypot or
-an overloaded evidence window also refuse opening. A new attack can begin after
+an overloaded evidence window for the admin port also refuse opening. The journal
+query filters for that port before limiting the number of records returned. A new attack can begin after
 the check; this is not an assertion of invulnerability. Existing connections are
 not terminated by this guard.
 
