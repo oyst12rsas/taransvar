@@ -575,6 +575,15 @@ class SchedulerDiagnosticTests(unittest.TestCase):
             m.daily_step('Central rollout evidence',Mock(side_effect=ValueError('x\n'*200)))
         self.assertLessEqual(len(str(caught.exception)),200);self.assertNotIn('\n',str(caught.exception))
 
+    def test_failed_install_names_the_step_without_arguments(self):
+        import subprocess
+        error=subprocess.CalledProcessError(1,['python3','/tmp/release/misc/install_telemetry_workers.py','--token=private-secret'])
+        self.assertEqual(m.failed_command(error),'install_telemetry_workers.py exit 1')
+        error=subprocess.CalledProcessError(2,['systemctl','restart','private-secret.service'])
+        self.assertEqual(m.failed_command(error),'systemctl exit 2')
+        self.assertEqual(m.failed_command(subprocess.CalledProcessError(1,'bash /x/misc/install_retention.sh --automatic')),'install_retention.sh exit 1')
+        self.assertIsNone(m.failed_command(ValueError('x')))
+
     def test_successful_stage_preserves_result(self):
         self.assertEqual(m.daily_step('Central rollout evidence',lambda:{'allowed':False}),{'allowed':False})
 
