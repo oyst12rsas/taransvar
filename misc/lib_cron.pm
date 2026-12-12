@@ -899,11 +899,18 @@ sub updateGlobalDemo {
 	my $nNewest = -1;
 	#if ($szIam && ($szIam eq "targetHost" || $szIam eq "botHost")) 
 
-	my $szDmesgLog = getLogRoot()."dmesg.txt"; 
-	system("sudo dmesg | grep -v \"^[[:space:]]*\$\" > $szDmesgLog");
-	open my $handle, '<', $szDmesgLog;
-	chomp(my @lines = <$handle>);
-	close $handle;
+	# Read the current kernel buffer directly for the demo status scan.
+	my @lines;
+	{
+		no autodie qw(close);
+		open my $handle, '-|', 'sudo', 'dmesg';
+		@lines = grep /\S/, <$handle>;
+		if (!close $handle) {
+			warn "Could not read dmesg for demo status\n";
+			return;
+		}
+	}
+	chomp @lines;
 	my $bSuspiciousPartnerTrafficFound = 0;
 	my $nFirstTime = 0;
 	my $nLastTime = 0;
