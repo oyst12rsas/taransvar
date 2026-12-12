@@ -1,5 +1,8 @@
 # Demo 4 — Design Goal and Invariants
 
+This legacy hotspot demonstration covers one deployment of the broader
+[SOC/ISP routing concept](SOC_ISP_ROUTING.md).
+
 ## Primary goal
 
 Demo 4 shall prove that a TaraSec hotspot located behind ordinary ISP NAT or carrier-grade NAT (for example a Safaricom mobile or community-hotspot connection) can participate in TaraSec partner routing **without having its own stable public IP address**.

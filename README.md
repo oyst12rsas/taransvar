@@ -28,9 +28,13 @@ For a router or hotspot joining the current TaraSec network, include NetBird enr
 
 See **[AI_INSTALL_GUIDE.md](AI_INSTALL_GUIDE.md#netbird-and-tarasec-service-connectivity)** for enrollment and completion checks.
 
+## Core concepts
+
+- **[SOC/ISP routing](docs/SOC_ISP_ROUTING.md)** — how sending ISPs assess selected traffic and coordinate with receiving networks. The pilot is the first implementation, and Demo 4 demonstrates parts of the concept.
+
 ## Demo design documents
 
-- **[Demo 4: NATed Hotspot Contribution Through a TaraSec VPS Partner](docs/DEMO4_WHITEPAPER.md)** — proposed use of NetBird and policy routing so only tagged traffic to registered TaraSec participants uses the overlay.
+- **[Demo 4: NATed Hotspot Contribution Through a TaraSec VPS Partner](docs/DEMO4_WHITEPAPER.md)** — legacy hotspot demonstration of [SOC/ISP routing](docs/SOC_ISP_ROUTING.md) using selective partner routing.
 
 You can also learn more at **https://tarasec.org**.
 
