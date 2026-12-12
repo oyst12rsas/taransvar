@@ -168,6 +168,10 @@ fi
 bash "$SCRIPT_DIR/misc/install_retention.sh" --automatic ||
     echo 'Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic'
 
+# Off until the owner sets a log server. See docs/DHCP_LOG_SERVER.md.
+bash "$SCRIPT_DIR/misc/install_dhcp_log.sh" ||
+    echo 'DHCP log sender was not installed. Retry: sudo bash misc/install_dhcp_log.sh'
+
 echo "Next: review and verify your node security at https://tarasec.org/safety/#deployment"
 echo "Hardening priorities: https://tarasec.org/safety/#hardening-priorities"
 echo "Ask your AI assistant to check the next missing control, test it and fix in-scope routine failures."

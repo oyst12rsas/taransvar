@@ -22,7 +22,7 @@ therefore removes old records every 15 minutes.
 | Threat records | 90 days | not handled yet, or used in a demo or as evidence |
 | Kernel messages, AI answers, login attempts | 30 days | |
 
-**DHCP assignments are never deleted by this cleanup.** They show which device was
+**DHCP records are never deleted by this cleanup.** They show which device was
 given which address. See "If you run an internet service" below.
 
 Records that other database tables formally depend on are also kept. Accounts,
@@ -91,7 +91,8 @@ Before you use TaraSec as a provider:
 - Do not count on DHCP records alone. They usually show private addresses. When
   customers share a public address, you may also need port and time records.
 
-TaraSec does not yet send DHCP assignments to a log server by itself.
+TaraSec can send DHCP assignments to a log server. This is off until you turn it on.
+See [DHCP log server](DHCP_LOG_SERVER.md).
 
 ### The disk is still full after cleanup
 
