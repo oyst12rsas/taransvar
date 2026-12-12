@@ -55,6 +55,44 @@ def observe(state, category, findings, now=None, complete=True):
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
 
 
+# Covered by the agent's own checks (reboot:required, service:*).
+STATUS_KEYS_COVERED = {'reboot_required', 'services'}
+
+
+def status_report_findings(run, now, max_age=300):
+    """Red problems from the unit's own per-minute status report, or None without fresh evidence.
+
+    crontasks.pl finds the problems once (status_issues.pm) and stores the status
+    in the local setup table; this only reads that list. Yellow problems are
+    warnings and stay on the Gatekeeper pages.
+    """
+    import shutil
+    client = shutil.which('mariadb') or shutil.which('mysql')
+    if not client:
+        return None
+    try:
+        result = run([client, '--batch', '--skip-column-names', '--raw', 'taransvar', '-e',
+                      'SELECT UNIX_TIMESTAMP(networkStatusChecked), networkStatus FROM setup LIMIT 1'], 10)
+        if result.get('exit_code') != 0:
+            return None
+        checked, _, text = result['output'].strip().partition('\t')
+        status = json.loads(text)
+        checked = float(checked)
+    except (OSError, ValueError, KeyError):
+        return None
+    issues = status.get('issues') if isinstance(status, dict) else None
+    if not 0 <= now - checked <= max_age or not isinstance(issues, list):
+        return None  # stale, or a reporter that does not send the list yet
+    findings = {}
+    for issue in issues[:40]:
+        if (isinstance(issue, dict) and issue.get('severity') == 'red'
+                and isinstance(issue.get('key'), str) and re.fullmatch(r'[a-z_]{1,40}', issue['key'])
+                and issue['key'] not in STATUS_KEYS_COVERED):
+            findings[issue['key']] = (str(issue.get('title', ''))[:80] + ': '
+                                      + str(issue.get('message', ''))[:200])
+    return findings
+
+
 def shadowed_loopback_findings(run):
     """Addresses on lo that lie inside a network another interface is attached to.
 

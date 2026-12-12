@@ -58,44 +58,26 @@ function unitRolloutBlocker($unitIp, $enrolled = true)
     return upgradeRolloutBlockers($context['policy'], $context['state'], $context['units'], $own, $enrolled);
 }
 
-function collectUnitIssues($status, $secondsSince, $unitIp = null)
+/**
+ * The problem list a unit sends with its status (misc/status_issues.pm), or null
+ * when it sends none. Only the shape is trusted: severities red/yellow, bounded text.
+ */
+function unitReportedIssues($status)
 {
+    if (!is_array($status) || !array_key_exists('issues', $status) || !is_array($status['issues'])) return null;
     $issues = array();
-    $upgrade = taraSecUpgradeView($status);
-    if ($upgrade['color'] !== 'green') addUnitIssue($issues, $upgrade['color'], 'TaraSec upgrade', $upgrade['message']);
-    $software = is_array($status['software'] ?? null) ? $status['software'] : array();
-    $enrolled = !empty($software['managed_upgrade']) || (($software['automatic_upgrade']['enrolled'] ?? null) === true);
-    $blocker = unitRolloutBlocker($unitIp, $enrolled);
-    if ($blocker !== null) addUnitIssue($issues, $blocker['severity'], 'Blocked by', $blocker['message']);
-    if (isset($status['df'])) {
-        $diskIssue = diskStatusIssue($status['df'], diskStatusThreshold($status));
-        if ($diskIssue !== null) $issues[] = $diskIssue;
+    foreach (array_slice($status['issues'], 0, 40) as $issue) {
+        if (!is_array($issue) || !in_array($issue['severity'] ?? null, array('red', 'yellow'), true)
+            || !is_string($issue['title'] ?? null) || !is_string($issue['message'] ?? null)) continue;
+        $issues[] = array('severity' => $issue['severity'], 'label' => substr($issue['title'], 0, 80),
+            'message' => substr($issue['message'], 0, 300));
     }
+    return $issues;
+}
 
-    if (array_key_exists('aiAgent', $status)) {
-        $agentView = agentStatusView($status['aiAgent']);
-        if ($agentView['issue'] && !(operationsSecurityFindings($status['operationsAgent'] ?? null) && is_array($status['aiAgent']) && ($status['aiAgent']['status'] ?? '') === 'unavailable' && agentApprovalReportProblem($status['aiAgent']) === ''))
-            addUnitIssue($issues, $agentView['color'], 'Server manager', $agentView['reason']);
-    }
-
-    if (array_key_exists('operationsAgent', $status)) {
-        foreach (operationsStatusIssues($status['operationsAgent']) as $message)
-            addUnitIssue($issues, 'yellow', 'Operations agent', $message);
-    }
-
-    // Reported by crontasks.pl from ssh_controls_status.py. Non-demo units keep
-    // this on their own Gatekeeper; only demo units send it to DB servers.
-    $sshMissing = $status['sshCtl']['missing'] ?? null;
-    if (is_array($sshMissing)) {
-        $sshMissing = array_values(array_filter(array_map(fn($item) => substr((string)$item, 0, 80), array_slice($sshMissing, 0, 8)), 'strlen'));
-        if ($sshMissing) addUnitIssue($issues, 'yellow', 'SSH security', 'Not yet in place: '.implode(', ', $sshMissing).'.');
-    }
-
-    if ($secondsSince > 200)
-        addUnitIssue($issues, "red", "Status reporting", "No status received for ".$secondsSince." seconds.");
-    elseif ($secondsSince > 130)
-        addUnitIssue($issues, "yellow", "Status reporting", "Last status was ".$secondsSince." seconds ago.");
-
+/** The checks units ran before they sent their own list; kept for units not upgraded yet. */
+function legacyUnitStatusIssues(&$issues, $status)
+{
     foreach (array(
         "knl" => array("Tarakernel", "tarakernel is not running"),
         "lnk" => array("Taralink", "taralink is not running"),
@@ -157,6 +139,54 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
         $v=$status["usr"]+0;
         if ($v >= 3) addUnitIssue($issues, "red", "Active users", $v." users are active.");
         elseif ($v > 1) addUnitIssue($issues, "yellow", "Active users", $v." users are active.");
+    }
+}
+
+function collectUnitIssues($status, $secondsSince, $unitIp = null)
+{
+    $issues = array();
+    $upgrade = taraSecUpgradeView($status);
+    if ($upgrade['color'] !== 'green') addUnitIssue($issues, $upgrade['color'], 'TaraSec upgrade', $upgrade['message']);
+    $software = is_array($status['software'] ?? null) ? $status['software'] : array();
+    $enrolled = !empty($software['managed_upgrade']) || (($software['automatic_upgrade']['enrolled'] ?? null) === true);
+    $blocker = unitRolloutBlocker($unitIp, $enrolled);
+    if ($blocker !== null) addUnitIssue($issues, $blocker['severity'], 'Blocked by', $blocker['message']);
+    if (isset($status['df'])) {
+        $diskIssue = diskStatusIssue($status['df'], diskStatusThreshold($status));
+        if ($diskIssue !== null) $issues[] = $diskIssue;
+    }
+
+    if (array_key_exists('aiAgent', $status)) {
+        $agentView = agentStatusView($status['aiAgent']);
+        if ($agentView['issue'] && !(operationsSecurityFindings($status['operationsAgent'] ?? null) && is_array($status['aiAgent']) && ($status['aiAgent']['status'] ?? '') === 'unavailable' && agentApprovalReportProblem($status['aiAgent']) === ''))
+            addUnitIssue($issues, $agentView['color'], 'Server manager', $agentView['reason']);
+    }
+
+    if (array_key_exists('operationsAgent', $status)) {
+        foreach (operationsStatusIssues($status['operationsAgent']) as $message)
+            addUnitIssue($issues, 'yellow', 'Operations agent', $message);
+    }
+
+    // Reported by crontasks.pl from ssh_controls_status.py. Non-demo units keep
+    // this on their own Gatekeeper; only demo units send it to DB servers.
+    $sshMissing = $status['sshCtl']['missing'] ?? null;
+    if (is_array($sshMissing)) {
+        $sshMissing = array_values(array_filter(array_map(fn($item) => substr((string)$item, 0, 80), array_slice($sshMissing, 0, 8)), 'strlen'));
+        if ($sshMissing) addUnitIssue($issues, 'yellow', 'SSH security', 'Not yet in place: '.implode(', ', $sshMissing).'.');
+    }
+
+    if ($secondsSince > 200)
+        addUnitIssue($issues, "red", "Status reporting", "No status received for ".$secondsSince." seconds.");
+    elseif ($secondsSince > 130)
+        addUnitIssue($issues, "yellow", "Status reporting", "Last status was ".$secondsSince." seconds ago.");
+
+    // Units find their own problems once, in the per-minute report (misc/status_issues.pm).
+    // Older units do not send that list yet; for them the same checks run here.
+    $own = unitReportedIssues($status);
+    if ($own !== null) {
+        foreach ($own as $issue) addUnitIssue($issues, $issue['severity'], $issue['label'], $issue['message']);
+    } else {
+        legacyUnitStatusIssues($issues, $status);
     }
 
     usort($issues, function($a,$b) { return ($a["severity"] === $b["severity"]) ? 0 : ($a["severity"] === "red" ? -1 : 1); });

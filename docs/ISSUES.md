@@ -337,3 +337,77 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Read journalctl -u tarasec-gateway.service. On a unit that is not a gateway the unit may be obsolete; the server manager can propose disabling it.
 - Solved when: The next server manager assessment no longer reports the finding.
 
+### `status:*`
+
+**Problem in the unit's status report**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: The per-minute status report found this problem; the message has the measured value. Find the cause with read-only checks, fix it within the unit's policy, or escalate with what you found and what is needed.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:sql_connections`
+
+**Many SQL connections are open**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `sql_connections` (escalates after 2 assessments without progress)
+- How to fix: MariaDB refuses new connections at max_connections (151 by default). The diagnostic groups connections by user, database and state. Many Sleep connections with long idle times mean a program opens connections and does not close them: find that program (by its database user) and restart it, or lower wait_timeout so idle connections close sooner. Do not raise max_connections to hide a leak.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:sql_threads`
+
+**Many SQL threads are running at once**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `sql_connections` (escalates after 2 assessments without progress)
+- How to fix: Many queries run at the same time. The diagnostic shows which user and command they belong to; a long-running group usually means a slow query or a stuck worker. Restart the stuck worker; report slow queries with the table involved.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:security_updates`
+
+**Security updates are waiting**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: Install the security updates in the unit's maintenance window (apt-get upgrade under the owner's policy), then check whether a reboot is required; the agent's reboot routine handles that.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:updates`
+
+**Many updates are waiting**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: Install the waiting updates in the unit's maintenance window under the owner's policy, then check whether a reboot is required.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:system_update`
+
+**The system has not been updated for a long time**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: Check why updates stopped (apt-get update errors, a held package, a disabled timer) and fix that, then install the updates under the owner's policy.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:server_load`
+
+**Server load is high**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: Find the processes behind the load (ps, top in batch mode). Restart a runaway TaraSec worker; report anything else with the process and its owner.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:active_users`
+
+**Several users are active**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: Check who is logged in or active and whether that is expected for this unit. Escalate to the owner if any session is unknown; never end sessions yourself.
+- Solved when: The next per-minute status report no longer lists the problem.
+
