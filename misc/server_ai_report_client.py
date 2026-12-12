@@ -142,6 +142,15 @@ def queue_diagnostic(report_id, topic, diagnostic, base=EVIDENCE_DIR, emit=print
     return ident
 
 
+def _report_gone(exc):
+    """True when a 404 came from the evidence endpoint itself ("Report or topic not found")."""
+    try:
+        body = json.loads(exc.read(4096) or b"{}")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+    return isinstance(body, dict) and body.get("error") == "Report or topic not found"
+
+
 def submit_results(call, base=EVIDENCE_DIR, emit=print, now=None):
     """Return finished diagnostics to the dispatcher. Returns {report_id: {topics}} accepted."""
     now = time.time() if now is None else now
@@ -166,6 +175,13 @@ def submit_results(call, base=EVIDENCE_DIR, emit=print, now=None):
         try:
             call("/reports/" + report_id + "/evidence", body)
         except HTTPError as exc:
+            if exc.code == 404 and _report_gone(exc):
+                # The dispatcher has the endpoint but no longer knows this report (it expired
+                # there). Retrying cannot succeed, and keeping the file would block newer results.
+                emit({"diagnostic_rejected": result.get("diagnostic_id"), "http": 404,
+                      "reason": "dispatcher no longer has the report"})
+                path.unlink()
+                continue
             if exc.code in (404, 405):
                 emit({"diagnostic_waiting": result.get("diagnostic_id"), "status": result.get("status"),
                       "reason": "dispatcher has no evidence endpoint yet (HTTP %d)" % exc.code})
