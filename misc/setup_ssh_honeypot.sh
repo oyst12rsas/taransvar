@@ -44,6 +44,7 @@ case "${SSH_HONEYPOT_DEBUG_SHELL,,}" in
 esac
 SSH_HONEYPOT_PASSWORD_HASH="${SSH_HONEYPOT_PASSWORD_HASH:-}"
 SSH_HONEYPOT_DEMO_PORT="${SSH_HONEYPOT_DEMO_PORT:-0}"
+SSH_PYTHON_SIMULATOR_PORT="${SSH_PYTHON_SIMULATOR_PORT:-0}"
 SSH_HONEYPOT_DEMO_DB_URL="${SSH_HONEYPOT_DEMO_DB_URL:-}"
 SSH_HONEYPOT_DEMO_NODE_TOKEN="${SSH_HONEYPOT_DEMO_NODE_TOKEN:-}"
 SSH_FAILSAFE="${SSH_FAILSAFE:-on}"
@@ -113,6 +114,17 @@ honeypot_specs_include_port() {
     return 1
 }
 parse_honeypot_ports
+if [ "$SSH_PYTHON_SIMULATOR_PORT" != 0 ]; then
+    if ! [[ "$SSH_PYTHON_SIMULATOR_PORT" =~ ^[1-9][0-9]{0,4}$ ]] ||
+        [ "$SSH_PYTHON_SIMULATOR_PORT" -gt 65535 ] ||
+        [ "$SSH_PYTHON_SIMULATOR_PORT" -eq "$SSH_PORT" ] ||
+        [ "$SSH_PYTHON_SIMULATOR_PORT" -eq "$SSH_HONEYPOT_PORT" ] ||
+        [ "$SSH_PYTHON_SIMULATOR_PORT" -eq "$SSH_HONEYPOT_DEMO_PORT" ] ||
+        ! honeypot_specs_include_port "$SSH_PYTHON_SIMULATOR_PORT"; then
+        echo "Choose an unused pilot port in SSH_HONEYPOT_PORTS, separate from SSH and other honeypot listeners." >&2
+        exit 1
+    fi
+fi
 if [ "$SSH_HONEYPOT_DEMO_PORT" != "0" ]; then
     [[ "$SSH_HONEYPOT_DEMO_PORT" =~ ^[0-9]+$ ]] && [ "$SSH_HONEYPOT_DEMO_PORT" -ge 1 ] && [ "$SSH_HONEYPOT_DEMO_PORT" -le 65535 ] || { echo "Invalid SSH_HONEYPOT_DEMO_PORT" >&2; exit 1; }
     honeypot_specs_include_port "$SSH_HONEYPOT_DEMO_PORT" || { echo "Demo port must be included in SSH_HONEYPOT_PORTS" >&2; exit 1; }
@@ -368,6 +380,8 @@ Environment="TARASEC_SSH_HONEYPOT_PORTS=$SSH_HONEYPOT_LISTEN_PORTS"
 Environment=TARASEC_SSH_HONEYPOT_AUTH_MODE=$SSH_HONEYPOT_AUTH_MODE
 Environment=TARASEC_SSH_HONEYPOT_DEBUG_SHELL=$SSH_HONEYPOT_DEBUG_SHELL
 Environment=TARASEC_SSH_HONEYPOT_PASSWORD_HASH=$SSH_HONEYPOT_PASSWORD_HASH
+Environment=TARASEC_SSH_PYTHON_SIMULATOR_PORT=$SSH_PYTHON_SIMULATOR_PORT
+EnvironmentFile=-/etc/tarasec/soc-isp-routing-pilot.conf
 Environment=TARASEC_SSH_HONEYPOT_DEMO_PORT=$SSH_HONEYPOT_DEMO_PORT
 Environment=TARASEC_SSH_HONEYPOT_DEMO_DB_URL=$SSH_HONEYPOT_DEMO_DB_URL
 Environment=TARASEC_SSH_HONEYPOT_DEMO_NODE_TOKEN=$SSH_HONEYPOT_DEMO_NODE_TOKEN
