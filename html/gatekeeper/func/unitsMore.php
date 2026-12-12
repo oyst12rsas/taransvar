@@ -78,6 +78,24 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
             addUnitIssue($issues, $agentView['color'], 'Server manager', $agentView['reason']);
     }
 
+    if (is_array($status['unknownNetbirdTags'] ?? null)) {
+        $sources = [];
+        $now = time();
+        foreach (array_slice($status['unknownNetbirdTags'], 0, 10) as $observation) {
+            $source = $observation['source'] ?? null;
+            $observed = $observation['observedAt'] ?? null;
+            if (is_string($source) && str_starts_with($source, '100.68.') &&
+                filter_var($source, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) &&
+                is_int($observed) && $observed >= $now - 180 && $observed <= $now) {
+                $sources[$source] = true;
+            }
+        }
+        if ($sources) {
+            addUnitIssue($issues, 'yellow', 'Possible tag from unknown NetBird peer',
+                'Observed by this unit from ' . implode(', ', array_keys($sources)) . '.');
+        }
+    }
+
     if (array_key_exists('operationsAgent', $status)) {
         foreach (operationsStatusIssues($status['operationsAgent']) as $message)
             addUnitIssue($issues, 'yellow', 'Operations agent', $message);
