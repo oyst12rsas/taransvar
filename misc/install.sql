@@ -767,8 +767,25 @@ UPDATE setup SET dbVersion = 105;
 ALTER TABLE setup ALTER COLUMN hotspot SET DEFAULT b'0';
 UPDATE setup SET dbVersion = 106;
 
+#version 107 (261211)
+# A local receipt distinguishes explicit hotspot installs from the legacy default.
+CREATE TABLE IF NOT EXISTS hotspotInstallRole (
+  id TINYINT UNSIGNED NOT NULL PRIMARY KEY
+) ENGINE=InnoDB;
+
+# One-time cleanup for the dbserver1 fleet. Student remains a hotspot.
+UPDATE setup
+SET hotspot = b'0'
+WHERE hotspot = b'1'
+  AND isGlobalDbServer = b'0'
+  AND globalDb1ip = INET_ATON('100.68.126.0')
+  AND adminIP BETWEEN INET_ATON('100.68.0.0') AND INET_ATON('100.68.255.255')
+  AND adminIP <> INET_ATON('100.68.67.5')
+  AND NOT EXISTS (SELECT 1 FROM hotspotInstallRole WHERE id = 1);
+UPDATE setup SET dbVersion = 107;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 107;
+#update setup set dbVersion = 108;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
