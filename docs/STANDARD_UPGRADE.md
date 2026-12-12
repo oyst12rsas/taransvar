@@ -667,7 +667,9 @@ connections do not repeat model enrollment. A custom endpoint/provider with a
 missing, empty or unreadable credential file remains selected and reports that
 specific prerequisite; it is not treated as a brand-new setup and is not silently
 replaced with TaraSec enrollment. Incomplete hosted enrollment resumes its existing
-approval flow. The provider picker is reserved for an unconfigured connection.
+approval flow. For an unconfigured connection, use
+`--configure-operations --choose-model-provider` to open the custom provider picker.
+Without that option, setup uses TaraSec enrollment if no existing connection can be reused.
 For an unconfigured agent, an existing root-trusted `/etc/tarasec.conf` Flowise
 connection is discovered before the provider picker. It reads `TARASEC_FLOWISE_URL`
 and `TARASEC_FLOWISE_API_KEY` (or the existing `FLOWISE_*` aliases) using the same

@@ -763,7 +763,7 @@ def reuse_local_flowise(policy, policy_path, directory, root=Path('/')):
     return True
 
 
-def configure_operations_model(policy, policy_path, directory, root=Path('/')):
+def configure_operations_model(policy, policy_path, directory, root=Path('/'), *, choose_provider=False):
     """Reuse configured connections, or collect first-time settings without printing credentials."""
     provider = policy.get('model_provider', 'flowise')
     endpoint_field = 'openai_model' if provider == 'openai' else 'model_url'
@@ -805,10 +805,9 @@ def configure_operations_model(policy, policy_path, directory, root=Path('/')):
         return False
     reused = reuse_local_flowise(policy, policy_path, directory, root)
     if reused is not None: return reused
-    print('AI agent needs a dedicated model connection. Demo/production mode is already selected.')
-    print('Blank uses TaraSec enrollment and Google/TOTP approval on the agent page. A custom Flowise URL or OpenAI connection is optional. Model calls may incur provider charges.')
-    if not sys.stdin.isatty():
+    if not choose_provider or not sys.stdin.isatty():
         return enroll_operations_model(policy, policy_path, directory, root)
+    print('Blank uses TaraSec enrollment and Google/TOTP approval on the agent page. A custom Flowise URL or OpenAI connection is optional. Model calls may incur provider charges.')
     while True:
         selected = input('Model provider [flowise/openai; blank = TaraSec system, none = postpone]: ').strip().lower()
         if selected == 'none': return False
@@ -1053,7 +1052,7 @@ def model_probe_with_retry():
     return probe
 
 
-def activate_operations(directory, root=Path('/'), interactive=False, inspection_only=False):
+def activate_operations(directory, root=Path('/'), interactive=False, inspection_only=False, *, choose_provider=False):
     policy_path = root / 'etc/tarasec/operations-agent.json'
     policy = json.loads(policy_path.read_text())
     mode = read_mode()
@@ -1062,7 +1061,7 @@ def activate_operations(directory, root=Path('/'), interactive=False, inspection
     backup(root / 'etc/tarasec/operations-activity.json', directory)
     backup(root / 'etc/tarasec/operations-activity.key', directory)
     activity = ensure_operations_activity(root, interactive=interactive)
-    if not configure_operations_model(policy, policy_path, directory, root):
+    if not configure_operations_model(policy, policy_path, directory, root, choose_provider=choose_provider):
         print('AI agent installed; activation pending model configuration. Run sudo ./tarasec upgrade --configure-operations to resume setup.')
         return {'pending_configuration': True, 'activation': 'pending_model_configuration'}
     origin = operations_model_origin(policy)
@@ -1381,7 +1380,7 @@ def automatic_upgrade(args, state, mode):
         return 0
 
 
-def resume_operations(state):
+def resume_operations(state, *, choose_provider=False):
     """Configure the existing deployment; never advance versions to fetched source."""
     if read_mode() not in ('demo', 'production'):
         raise ValueError('Select the host deployment mode before configuring operations')
@@ -1427,10 +1426,10 @@ def resume_operations(state):
         directory.mkdir(parents=True, mode=0o700)
         backup(Path('/etc/tarasec/operations-agent.json'), directory)
         if inspection_only:
-            result = activate_operations(directory, interactive=True, inspection_only=True)
+            result = activate_operations(directory, interactive=True, inspection_only=True, choose_provider=choose_provider)
             record['local_inspection_only'] = True
         else:
-            result = activate_operations(directory, interactive=True)
+            result = activate_operations(directory, interactive=True, choose_provider=choose_provider)
         record_feature_result(record, 'operations', result, version, revision)
         state.setdefault('history', []).append({'time':stamp,'feature':'operations',
             'status':record['status'],'configuration_only':True})
@@ -1489,7 +1488,10 @@ def main(argv=None):
     parser.add_argument('--configure-activity', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
     parser.add_argument('--plan', action='store_true', help='Show applicable features without changing anything')
+    parser.add_argument('--choose-model-provider', action='store_true', help='Offer custom providers during first-time operations setup')
     args = parser.parse_args(argv)
+    if args.choose_model_provider and not args.configure_operations:
+        parser.error('--choose-model-provider requires --configure-operations')
     if args.standalone and any((args.enable_daily, args.assign_roles, args.mode,
                                 args.configure_activity, args.configure_operations,
                                 args.configure_ssh_window, args.interactive)):
@@ -1536,7 +1538,7 @@ def main(argv=None):
             parser.error('--configure-operations cannot change roles, mode, or other components')
         if os.geteuid() != 0 or not sys.stdin.isatty():
             parser.error('Run --configure-operations with sudo in an interactive terminal')
-        return resume_operations(state)
+        return resume_operations(state, choose_provider=args.choose_model_provider)
     from managed_upgrade import POLICY as managed_policy
     if args.enable_daily:
         if os.geteuid() != 0: parser.error('Run daily enrollment with sudo')

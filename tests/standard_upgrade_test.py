@@ -409,7 +409,7 @@ class UpgradeTests(unittest.TestCase):
         path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
         policy={'mode':'inspect'}
         with patch.object(u.sys.stdin,'isatty',return_value=True),patch('builtins.input',side_effect=['flowise','invalid','https://example.test/prediction/agent']),patch.object(u.getpass,'getpass',return_value='private-test-key'),patch('sys.stdout',new=io.StringIO()) as output:
-            self.assertTrue(u.configure_operations_model(policy,path,self.root/'backup',root=self.root))
+            self.assertTrue(u.configure_operations_model(policy,path,self.root/'backup',root=self.root,choose_provider=True))
         self.assertNotIn('private-test-key',output.getvalue())
         key=Path(policy['model_key_file'])
         self.assertEqual(key.stat().st_mode & 0o777,0o600)
@@ -523,11 +523,19 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(u.json.loads(path.read_text())['mode'],'inspect')
         self.assertTrue(all(call.args[0][0]=='php' for call in run.call_args_list),'No timer enabled before the response protocol passes')
 
+    def test_unconfigured_interactive_setup_defaults_to_taraSec_without_prompt(self):
+        path = self.root / 'policy.json'
+        with patch.object(u.sys.stdin, 'isatty', return_value=True), \
+                patch('builtins.input', side_effect=AssertionError('No provider prompt')), \
+                patch.object(u, 'enroll_operations_model', return_value=False) as enroll:
+            self.assertFalse(u.configure_operations_model({}, path, self.root / 'backup', self.root))
+        enroll.assert_called_once_with({}, path, self.root / 'backup', self.root)
+
     def test_blank_selects_central_system_and_none_postpones(self):
         path=self.root/'policy.json'
         for answers,called in [([''],True),(['flowise',''],True),(['none'],False),(['flowise','none'],False)]:
             with patch.object(u.sys.stdin,'isatty',return_value=True),patch('builtins.input',side_effect=answers),patch.object(u,'enroll_operations_model',return_value=False) as enroll,patch.object(u.getpass,'getpass') as secret:
-                self.assertFalse(u.configure_operations_model({},path,self.root/'backup',root=self.root))
+                self.assertFalse(u.configure_operations_model({},path,self.root/'backup',root=self.root,choose_provider=True))
             self.assertEqual(enroll.called,called)
             secret.assert_not_called()
 
@@ -1070,7 +1078,7 @@ class OperationsRecoveryTests(unittest.TestCase):
         self.assertEqual(after['features']['operations']['installed_revision'],'a'*40)
         self.assertEqual(after['roles'],before['roles'])
         self.assertEqual(after['features']['operations']['status'],'completed')
-        self.assertEqual(activate.call_args.kwargs,{'interactive':True})
+        self.assertEqual(activate.call_args.kwargs,{'interactive':True,'choose_provider':False})
         self.assertEqual(run.call_args.args[0][-1],'a'*40+':release.json')
         install.assert_not_called()
 
@@ -1106,7 +1114,7 @@ class OperationsRecoveryTests(unittest.TestCase):
             self.assertEqual(u.resume_operations(u.load_state()), 0)
             self.assertEqual(u.resume_operations(u.load_state()), 0)
         self.assertEqual(activate.call_count, 2)
-        self.assertEqual(activate.call_args.kwargs, {'interactive':True, 'inspection_only':True})
+        self.assertEqual(activate.call_args.kwargs, {'interactive':True, 'inspection_only':True,'choose_provider':False})
         record = u.load_state()['features']['operations']
         self.assertEqual(record['installed_version'], 0)
         self.assertFalse(record.get('installed_revision'))
