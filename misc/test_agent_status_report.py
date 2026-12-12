@@ -52,6 +52,9 @@ class AgentMinuteStatusTests(unittest.TestCase):
             self.assertEqual(stale["status"], "stale")
             # A stale snapshot carries the approval worker's state so the cause is visible centrally.
             self.assertIsInstance(stale["worker"], dict)
+            # One property per value: the caller's slurp mode must not glue systemctl lines together.
+            for value in stale["worker"].values():
+                self.assertNotIn("\n", str(value))
 
             with open(config, "w", encoding="utf-8") as target:
                 target.write('SSH_GOOGLE_REOPEN_ENABLED="yes" # local opt-in\n')

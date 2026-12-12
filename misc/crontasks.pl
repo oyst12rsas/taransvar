@@ -249,6 +249,8 @@ sub agentStatusForReport {
 sub approvalWorkerState {
 	no autodie qw(open close);
 	my ($now) = @_;
+	# The caller slurps its snapshot with local $/; read systemctl output line by line.
+	local $/ = "\n";
 	my %state;
 	for my $unit (["timer", "tarasec-agent-approvals.timer",
 	              "ActiveState,UnitFileState,NextElapseUSecMonotonic,NextElapseUSecRealtime"],

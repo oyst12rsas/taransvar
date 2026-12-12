@@ -575,6 +575,16 @@ class SchedulerDiagnosticTests(unittest.TestCase):
             m.daily_step('Central rollout evidence',Mock(side_effect=ValueError('x\n'*200)))
         self.assertLessEqual(len(str(caught.exception)),200);self.assertNotIn('\n',str(caught.exception))
 
+    def test_approval_timer_is_enabled_and_fires_after_a_late_start(self):
+        with patch.object(m,'run') as run:
+            m.approval_worker_on()
+        calls=[c[0][0] for c in run.call_args_list]
+        self.assertIn(['systemctl','enable','tarasec-agent-approvals.timer'],calls)
+        self.assertLess(calls.index(['systemctl','enable','tarasec-agent-approvals.timer']),
+                        calls.index(['systemctl','restart','tarasec-agent-approvals.timer']))
+        timer=(Path(__file__).resolve().parent.parent/'misc/systemd/tarasec-agent-approvals.timer').read_text()
+        self.assertIn('OnActiveSec=1min',timer);self.assertIn('WantedBy=timers.target',timer)
+
     def test_successful_stage_preserves_result(self):
         self.assertEqual(m.daily_step('Central rollout evidence',lambda:{'allowed':False}),{'allowed':False})
 
