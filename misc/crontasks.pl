@@ -151,7 +151,7 @@ sub tcpPortListening {
 sub checkDisableSshChange {
 	my $dbh = getConnection();
 	my $sthSetup = $dbh->prepare("select iptablesAllowPing, coalesce(CAST(iptablesAllowSsh as UNSIGNED),0) as iptablesAllowSsh, sshPort, whoMaySsh, iptablesSetupChanged from setup where iptablesSetupChanged limit 1");
-	$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
+	$sthSetup->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	if (my $cSetup = $sthSetup->fetchrow_hashref()) {
 		print "ssh setup CHANGED...\n";
 
@@ -185,7 +185,7 @@ sub checkDisableSshChange {
 		print "FW updated: bash $szFwScript\n\n";
 
 		my $sthSetup = $dbh->prepare("update setup set iptablesSetupChanged = b'0'");
-		$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
+		$sthSetup->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	} else {
 		print "ssh setup NOT changed...\n";
 	}
@@ -324,7 +324,7 @@ sub reportStatus {
 	$json{"software"} = softwareForReport();
 
 	my $sthSetup = $dbh->prepare("select adminIP as nAdminIp, publicIP as nPublicIp, nettmask as aNettmask, LPAD(HEX(nettmask), 8, '0') as nettmask, secondsSinceBoot, TIMESTAMPDIFF(SECOND, dmesgUpdated, NOW()) AS dmesg, inet_ntoa(globalDb1ip) as Db1, inet_ntoa(globalDb2ip) as Db2, inet_ntoa(globalDb3ip) as Db3, systemError, coalesce(systemErrorSeverity,0) as systemErrorSeverity, TIMESTAMPDIFF(SECOND, systemErrorSet, NOW()) AS systemErrorAge, CAST(isGlobalDbServer AS UNSIGNED) as isGlobalDbServer, CAST(hotspot AS UNSIGNED) as hotspot, coalesce(internalNic,'') as internalNic from setup") or die "prepare statement failed: $dbh->errstr()";
-	$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
+	$sthSetup->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	my $cSetup = $sthSetup->fetchrow_hashref();
 	$sthSetup->finish();
 	my $isGlobalDbServer = (defined $cSetup->{"isGlobalDbServer"} && $cSetup->{"isGlobalDbServer"}+0 == 1);
@@ -548,7 +548,7 @@ sub reportStatus {
 	#Find seconds since the last dmesg was logged.
 	my $szSQL = "select TIMESTAMPDIFF(SECOND, created, NOW()) AS seconds_since from dmesg order by dmesgId desc limit 1";
 	my $sth = $dbh->prepare($szSQL);
-	$sth->execute() or die "execution failed: $sthSetup->errstr()";
+	$sth->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	my $cSeconds = $sth->fetchrow_hashref();
 	$json{"dmesg"} = $cSeconds->{"seconds_since"};
 	$sth->finish();
@@ -556,7 +556,7 @@ sub reportStatus {
 	#Find seconds since last traffic record
 	$szSQL = "SELECT  TIMESTAMPDIFF(SECOND, coalesce(lastSeen, created), NOW()) AS seconds_since from traffic T order by trafficId desc limit 1";
 	my $sthLast = $dbh->prepare($szSQL);
-	$sthLast->execute() or die "execution failed: $sthSetup->errstr()";
+	$sthLast->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	$cSeconds = $sthLast->fetchrow_hashref();
 	$json{"trfc"} = $cSeconds->{"seconds_since"};
 	$sthLast->finish();
@@ -566,7 +566,7 @@ sub reportStatus {
 	# "busy" even when every connection was sleeping.
 	$szSQL = "SHOW STATUS WHERE Variable_name IN ('Threads_running','Threads_connected')";
 	$sth = $dbh->prepare($szSQL);
-	$sth->execute() or die "execution failed: $sthSetup->errstr()";
+	$sth->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	while (my $rec = $sth->fetchrow_hashref()) {
 		if ($rec->{"Variable_name"} eq "Threads_running") {
 			$json{"sqlThrds"} = $rec->{"Value"};
@@ -582,7 +582,7 @@ sub reportStatus {
 		"FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND COMMAND <> 'Sleep' " .
 		"GROUP BY COMMAND, COALESCE(NULLIF(STATE,''),'no state') ORDER BY threadCount DESC LIMIT 8";
 	$sth = $dbh->prepare($szSQL);
-	$sth->execute() or die "execution failed: $sth->errstr()";
+	$sth->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	my @cSqlActive;
 	while (my $rec = $sth->fetchrow_hashref()) {
 		push @cSqlActive, $rec->{"COMMAND"}.":".$rec->{"threadState"}."=".$rec->{"threadCount"};
@@ -803,7 +803,7 @@ sub reportStatus {
 
 	$szSQL = "update setup set networkStatus = ?, networkStatusChecked = now()";
 	$sthSetup = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
-	$sthSetup->execute($cLocalJson) or die "execution failed: $sthSetup->errstr()";
+	$sthSetup->execute($cLocalJson) or die "execution failed: " . ($DBI::errstr // "unknown error");
 	print "Status stored in setup table\n";
 }
 
@@ -813,7 +813,7 @@ sub check_dhcpEvent {
 
 	my $sth = $conn->prepare($szSQL);
 	print "Handling unhandled dhcpEvent records\n";
-	$sth->execute() or die "execution failed: $sth->errstr()";
+	$sth->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	my $lookup = $conn->prepare("select unitId, ipAddress, inet_ntoa(ipAddress) as ip, coalesce(description,'') as description, hostname from unit where left(mac,6) = UNHEX(?)");
 	my $update = $conn->prepare("update dhcpEvent set unitId = ?, handled = b'1' where dhcpEventId = ?");
 
@@ -828,16 +828,16 @@ sub check_dhcpEvent {
 		print "Found id: $row->{'dhcpEventId'}: $row->{'src'}, $row->{'dst'}, $row->{'aYourIp'}, $row->{'clientMac'}, $row->{'hostname'}, $row->{'clientMac'}\n";
 		my $mac = $row->{clientMac}; 		
 		$mac =~ s/://g; 
- 		$lookup->execute(uc($mac)) or die "execution failed: $sth->errstr()";
+ 		$lookup->execute(uc($mac)) or die "execution failed: " . ($DBI::errstr // "unknown error");
 		if (my $unit = $lookup->fetchrow_hashref()) {
 			print "   Unit nr $unit->{'unitId'} found: $unit->{'ip'}, $unit->{'description'}, $unit->{'hostname'}\n";
-			$update->execute($unit->{'unitId'}, $row->{'dhcpEventId'}) or die "execution failed: $sth->errstr()";
+			$update->execute($unit->{'unitId'}, $row->{'dhcpEventId'}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 
 			if ((!defined $unit->{'hostname'} || $unit->{'hostname'} eq "") && $row->{'hostname'} ne "") {
 				if (!$updateHostname) {
 					$updateHostname = $conn->prepare("update unit set hostname = ?, lastSeen = now() where unitId = ?");
 				}
-				$updateHostname->execute($row->{'hostname'}, $unit->{'unitId'}) or die "execution failed: $sth->errstr()";
+				$updateHostname->execute($row->{'hostname'}, $unit->{'unitId'}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 				$bUnitUpdated = 1;
 				print "Hostname changed from $unit->{'hostname'} to $row->{'hostname'}\n";
 			} else {
@@ -849,7 +849,7 @@ sub check_dhcpEvent {
 					$updateIp = $conn->prepare("update unit set ipAddress = ?, lastSeen = now() where unitId = ?");
 				}
 
-				$updateIp->execute($row->{'yourIp'}, $unit->{'unitId'}) or die "execution failed: $sth->errstr()";
+				$updateIp->execute($row->{'yourIp'}, $unit->{'unitId'}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 				$bUnitUpdated = 1;
 				print "IP changed from $unit->{'ipAddress'} to $row->{'yourIp'}\n";
 				
@@ -863,14 +863,14 @@ sub check_dhcpEvent {
 				if (!$updateUnit) {
 					$updateUnit = $conn->prepare("update unit set lastSeen = now() where unitId = ?");
 				}
-				$updateUnit->execute($unit->{'unitId'}) or die "execution failed: $sth->errstr()";
+				$updateUnit->execute($unit->{'unitId'}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 			}
 
 		} else {
 			if (!$insert) {
 				$insert = $conn->prepare("insert into unit (mac, ipAddress, hostname, lastSeen, dhcpClientId) value (UNHEX(?), inet_aton(?), ?, now(), b'0000000')");
 			}
-			$insert->execute(uc($mac), $row->{'yourIp'}, $row->{'hostname'}) or die "execution failed: $sth->errstr()";
+			$insert->execute(uc($mac), $row->{'yourIp'}, $row->{'hostname'}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 		}
 	}
 	$lookup->finish;
@@ -900,7 +900,7 @@ sub register_internal_infection {
 
 	my $sth = $conn->prepare($szSQL);
 	print "Searching for infection: ip: $nIp, unit id: $nUnitId\n";
-	$sth->execute($nIp, $nUnitId) or die "execution failed: $sth->errstr()";
+	$sth->execute($nIp, $nUnitId) or die "execution failed: " . ($DBI::errstr // "unknown error");
 	if (my $row = $sth->fetchrow_hashref()) {
 		my $nInfectionId = $row->{'infectionId'};
 		print "Infection already registered. ID: $nInfectionId\n";
@@ -911,7 +911,7 @@ sub register_internal_infection {
     		die "Prepare failed: " . $conn->errstr;
 		}
 
-		$updateSth->execute($nUnitId, $nInfectionId) or die "execution failed: $sth->errstr()";
+		$updateSth->execute($nUnitId, $nInfectionId) or die "execution failed: " . ($DBI::errstr // "unknown error");
 		$updateSth->finish;
 	}
 	else
@@ -919,7 +919,7 @@ sub register_internal_infection {
 		print "Registering new infection - ip: $nIp, unit id: $nUnitId.\n";
 		my $szSQL = "insert into internalInfections (ip, nettmask, status, unitId) values (inet_aton(?), inet_aton('255.255.255.255'), 'firsttime', ?)";
 		my $insertSth = $conn->prepare($szSQL);
-		$insertSth->execute($nIp, $nUnitId) or die "execution failed: $sth->errstr()";
+		$insertSth->execute($nIp, $nUnitId) or die "execution failed: " . ($DBI::errstr // "unknown error");
 		$insertSth->finish;
 	}	
 
@@ -953,7 +953,7 @@ sub get_unit_from_conntrack {
 		my $szSQL = "select unitId from unit where ipAddress = inet_aton(?) order by lastSeen desc limit 1";
 		my $conn = $args{conn};
 		my $sth = $conn->prepare($szSQL);
-		$sth->execute($ct->{orig_src_ip}) or die "execution failed: $sth->errstr()";
+		$sth->execute($ct->{orig_src_ip}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 		if (my $unit = $sth->fetchrow_hashref()) {
 			$nUnitId = $unit->{'unitId'};
 			print "Found unit in subnet. ID: $nUnitId\n";
@@ -979,7 +979,7 @@ sub getRouterIpOf
 	my $conn = getConnection();
 	my $szSQL = "SELECT name, ip, inet_ntoa(ip) as aIp, nettmask, inet_ntoa(nettmask) as aNettmask, partnerStatusReceived, BIT_COUNT(nettmask) AS mask_bits FROM partnerRouter R join partner P on P.partnerId = R.partnerId WHERE (inet_aton(?) & nettmask) = (ip & nettmask) ORDER BY mask_bits DESC LIMIT 1";
 	my $sth = $conn->prepare($szSQL);
-	$sth->execute($cSourceIp) or die "execution failed: $sth->errstr()";
+	$sth->execute($cSourceIp) or die "execution failed: " . ($DBI::errstr // "unknown error");
 	if (my $rec = $sth->fetchrow_hashref()) {
 			return $rec->{'aIp'};
 	}
@@ -1038,7 +1038,7 @@ sub handle_syslogThreat_record {
 		print "Unknown or unspecified protocol (only tcp, udp and ICMP allowed). Skipping...\n";
 		my $szSQL = "update syslogThreat set handling = 'Unhandled protocol', handled = b'1' where syslogThreatId = ?";
 		my $sth = $conn->prepare($szSQL);
-		$sth->execute($row->{syslogThreatId}) or die "execution failed: $sth->errstr()";
+		$sth->execute($row->{syslogThreatId}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 		$sth->finish;
 		return;
 	}
@@ -1058,7 +1058,7 @@ sub handle_syslogThreat_record {
 	if ($nUnitId) {
 		my $szSQL = "update syslogThreat set unit_id = ?, handled = b'1', handling = 'My unit. Unitid set' where syslogThreatId = ?";
 		my $sth = $conn->prepare($szSQL);
-		$sth->execute($nUnitId, $row->{syslogThreatId}) or die "execution failed: $sth->errstr()";
+		$sth->execute($nUnitId, $row->{syslogThreatId}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 		$sth->finish;
 		print "Unit found with id $nUnitId. Setting.\n";
 
@@ -1071,7 +1071,7 @@ sub handle_syslogThreat_record {
     	print "No conntrack match found.\n";
 		my $szSQL = "update syslogThreat set handled = b'1', handling = 'Alien unit: $row->{'dst'}:$row->{'dst_port'}' where syslogThreatId = ?";
 		my $sth = $conn->prepare($szSQL);
-		$sth->execute($row->{syslogThreatId}) or die "execution failed: $sth->errstr()";
+		$sth->execute($row->{syslogThreatId}) or die "execution failed: " . ($DBI::errstr // "unknown error");
 		$sth->finish;
 	}
 
@@ -1085,7 +1085,7 @@ sub handle_syslogThreat_table
 	my $szSQL = "select t.syslogId, t.syslogThreatId, t.src_ip, inet_ntoa(t.src_ip) as src, t.src_port, t.dst_ip, inet_ntoa(t.dst_ip) as dst, t.dst_port, t.protocol, t.service, t.description, t.severity, unix_timestamp(l.created) eventEpoch from syslogThreat t join syslog l on l.syslogId=t.syslogId where t.handled is null order by t.syslogThreatId desc limit 100";
 	my $sth = $dbh->prepare($szSQL);
 	print "\n\nFinding unhandled syslogThreat records.\n";
-	$sth->execute() or die "execution failed: $sth->errstr()";
+	$sth->execute() or die "execution failed: " . ($DBI::errstr // "unknown error");
 	my @cIDs;
 	my $nFound = 0;
 	my $nSkipped = 0;
@@ -1149,7 +1149,7 @@ sub handle_syslogThreat_table
 
 	foreach my $nId (@cIDs) {
 		#print "Handle id $nId\n";
-		$sth->execute($nId) or die "execution failed: $sth->errstr()";
+		$sth->execute($nId) or die "execution failed: " . ($DBI::errstr // "unknown error");
 	}
 	$sth->finish();	
 	print "$nFound records handled. $nSkipped records skipped.\n";
