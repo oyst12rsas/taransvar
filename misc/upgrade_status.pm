@@ -9,6 +9,20 @@ our @EXPORT_OK = qw(softwareForReport upgradeReceipt);
 sub softwareForReport {
     my ($software_path, $snapshot_path) = @_;
     my $value = _softwareForReport($software_path);
+    # The combined version and managed result provide rollout evidence.
+    # Publish component records only while there is something to resolve.
+    if (ref($value->{components}) eq 'HASH') {
+        my $components = $value->{components};
+        for my $name (keys %$components) {
+            my $component = $components->{$name};
+            next unless ref($component) eq 'HASH' && ($component->{status} // '') eq 'completed';
+            my $details = $component->{details};
+            next if ref($details) eq 'HASH' &&
+                ($details->{pending_configuration} || ($details->{approval_worker} // '') eq 'needs_configuration');
+            delete $components->{$name};
+        }
+        delete $value->{components} unless keys %$components;
+    }
     # Reporting only reads a bounded snapshot. Optional scheduler checks must
     # never fork, wait for systemd, or block the database/status heartbeat.
     my $path = $snapshot_path // '/var/lib/tarasec/upgrade/automatic-status.json';
