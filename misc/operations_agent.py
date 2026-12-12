@@ -16,7 +16,7 @@ from operations_model_errors import read_model_http_error
 from operations_request_trace import new_request_trace
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
-from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
+from operations_prompt import build_prompt, flowise_body, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
 from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, event as issue_event, security_check_findings, shadowed_loopback_findings
@@ -161,18 +161,10 @@ def model(policy, prompt, trace=None):
         raise ValueError('Configure an HTTPS Flowise agent prediction URL without embedded credentials')
     key = trusted(policy['model_key_file']).read_text().strip()
     source_ip = trace.get('source_ip') or 'unknown'
-    # The Flowise socket adapter forwards only `question` to the dispatcher.
-    # Keep trace metadata in that forwarded value as a JSON object so the next
-    # hop can recover it without relying on proxy-derived client IP headers.
-    question = json.dumps({
-        'type': 'tarasec_request_trace', 'version': 1,
-        'request_id': trace['request_id'], 'source_ip': source_ip,
-        'question': prompt,
-    }, ensure_ascii=False, separators=(',', ':'))
-    payload = {'question': question, 'request_id': trace['request_id'],
-               'source_ip': source_ip,
-               'chatId': trace['request_id']}
-    request = urllib.request.Request(url, data=json.dumps(payload).encode(),
+    # Trace metadata travels inside `question` (see flowise_body), so the next hop can
+    # recover it without relying on proxy-derived client IP headers. The size limit in
+    # build_prompt measures this same body.
+    request = urllib.request.Request(url, data=flowise_body(prompt, trace['request_id'], source_ip),
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key,
                  'X-Request-ID': trace['request_id']})
     # Do not follow redirects with the bearer credential.

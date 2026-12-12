@@ -115,9 +115,26 @@ def clip_strings(value, limit):
     return value
 
 
+def flowise_body(prompt, request_id, source_ip):
+    """The exact body posted to Flowise.
+
+    The Flowise socket adapter forwards only `question` to the dispatcher, so the trace
+    metadata travels inside it as a JSON object: the prompt is JSON-encoded twice.
+    """
+    question = json.dumps({
+        'type': 'tarasec_request_trace', 'version': 1,
+        'request_id': request_id, 'source_ip': source_ip,
+        'question': prompt,
+    }, ensure_ascii=False, separators=(',', ':'))
+    return json.dumps({'question': question, 'request_id': request_id,
+                       'source_ip': source_ip, 'chatId': request_id}).encode()
+
+
 def request_bytes(prompt):
-    # The node sends {"question": prompt}; JSON escaping makes the body larger than the text.
-    return len(json.dumps({'question': prompt}).encode())
+    # Measure what is posted, not the prompt text: double JSON encoding turns each '"' of
+    # the (JSON-heavy) prompt into 4 bytes and each non-ASCII character into \uXXXX.
+    # Placeholders are at least as long as any real request id or source address.
+    return len(flowise_body(prompt, 'f' * 64, 'f' * 39))
 
 
 def build_prompt(policy, snapshot, results, previous, procedures, diagnostics):
@@ -135,7 +152,42 @@ def build_prompt(policy, snapshot, results, previous, procedures, diagnostics):
             clipped['issues'] = clip_strings(snapshot.get('issues', []), step * 2)
         prompt = render_prompt(policy, clipped, clip_strings(results, step),
                                clip_strings(previous, step), procedures, diagnostics)
+    # Many short items (units, listeners, issues) cannot be shortened string by string:
+    # keep the first items of long lists, the issue list last.
+    step = CLIP_STEPS[-1]
+    for items in LIST_STEPS:
+        if request_bytes(prompt) <= limit:
+            break
+        kept = {k: v for k, v in snapshot.items() if k in ('issues', 'focus_issue_key')}
+        clipped = dict(clip_lists(clip_strings({k: v for k, v in snapshot.items() if k not in kept}, step), items), **kept)
+        if items <= 8:
+            clipped['issues'] = focus_first(clip_strings(snapshot.get('issues', []), step * 2),
+                                            snapshot.get('focus_issue_key'), items)
+        prompt = render_prompt(policy, clipped, clip_lists(clip_strings(results, step), items),
+                               clip_lists(clip_strings(previous, step), items), procedures, diagnostics)
     return prompt
+
+
+LIST_STEPS = (64, 32, 16, 8, 4, 2)
+
+
+def clip_lists(value, limit):
+    """Keep the first `limit` items of every list inside nested evidence, noting the rest."""
+    if isinstance(value, dict):
+        return {k: clip_lists(v, limit) for k, v in value.items()}
+    if isinstance(value, list):
+        kept = [clip_lists(v, limit) for v in value[:limit]]
+        return kept + ['...[%d more items clipped]' % (len(value) - limit)] if len(value) > limit else kept
+    return value
+
+
+def focus_first(issues, focus, limit):
+    """At most `limit` issues, always including the focus issue."""
+    if not isinstance(issues, list):
+        return issues
+    chosen = [i for i in issues if isinstance(i, dict) and i.get('key') == focus][:1]
+    chosen += [i for i in issues if i not in chosen][:max(0, limit - len(chosen))]
+    return chosen + ['...[%d more issues clipped]' % (len(issues) - len(chosen))] if len(issues) > len(chosen) else chosen
 
 
 def focus_line(snapshot):
