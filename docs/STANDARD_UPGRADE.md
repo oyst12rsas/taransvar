@@ -14,7 +14,10 @@ without role, mode or per-component prompts. Merely having tarasecfw.conf does
 not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
-A manual invocation skips the quiet-activity and idle-session checks. It also
+A manual invocation skips the quiet-activity and idle-session checks. Once
+the central gate allows the release, a manual run can retry a previous local
+failure on the same revision and generation. The previous diagnostics are in
+`/var/lib/tarasec/upgrade/last-daily-error.json`. It also
 selects the newest offered `main` revision when the central gate otherwise
 permits only the older stable fleet revision, and runs tasks marked
 `being_tested` on the requested node. If the central rollout evidence cannot be

@@ -693,12 +693,17 @@ def daily(policy, *, manual=False):
         print('Daily upgrade waiting: '+reason)
         standalone_hint(manual)
         return 0
-    # Test units retry a failed candidate every night; fleet units wait for a new decision.
-    if (decision.get('cohort') != 'canary' and before.get('revision') == target
-            and before.get('generation') == generation and before.get('status') == 'failed'):
-        print('Daily upgrade held after failure; use central rollout reset before retrying.')
-        standalone_hint(manual)
-        return 0
+    # A local failure pauses unattended fleet retries. Operators can retry the
+    # same release after repair once the central gate has allowed dispatch.
+    if (before.get('revision') == target and before.get('generation') == generation
+            and before.get('status') == 'failed'):
+        if manual:
+            print('Manual upgrade: retrying the previously failed release after local repair.')
+        elif decision.get('cohort') != 'canary':
+            print('Daily upgrade held after a local failure. Inspect '
+                  '/var/lib/tarasec/upgrade/last-daily-error.json, repair the cause, '
+                  'then run sudo ./tarasec upgrade from the TaraSec checkout.')
+            return 0
     # Already on the fleet release while test units verify a newer candidate: nothing to install
     # now, so ask again soon rather than at the next nightly window.
     if (not manual and decision.get('cohort') == 'fleet' and decision.get('promotion_pending') is True
@@ -772,6 +777,7 @@ def daily(policy, *, manual=False):
                 failure=dict(status='failed', revision=target, generation=generation, checked_at=time.time(), failed=[{'component':'release','reason':'Execution failed or timed out'}])
                 note_failure(failure)
                 record(failure)
+            if manual: print('Upgrade details saved locally in /var/lib/tarasec/upgrade/last-daily-error.json.')
             raise DailyBlocked('Pinned release execution',error) from None
         print(result.stdout)
         exit_code = result.returncode if type(getattr(result, 'returncode', 0)) is int else 0
