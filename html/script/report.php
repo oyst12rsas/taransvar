@@ -8,6 +8,11 @@ include '../taraLib.php';
 
 header('Content-Type: text/plain; charset=utf-8');
 
+// A repeat of the same incident within this many minutes of its lastSeen
+// refreshes the existing hack report instead of adding a new one.
+// Keep in step with HACK_REPORT_INCIDENT_WINDOW_MINUTES in taralink.
+const HACK_REPORT_INCIDENT_WINDOW_MINUTES = 60;
+
 function reportFail(int $status, string $message): void
 {
     http_response_code($status);
@@ -165,25 +170,28 @@ try {
         exit;
     }
 
-    // Normal duplicate suppression for repeated delivery of the same report.
-    $sql = "SELECT reportId,
-                   TIMESTAMPDIFF(SECOND, COALESCE(lastSeen, created), NOW()) AS seconds_since
+    // One report per incident: the same reporter reporting the same source in
+    // the same category is one incident while it keeps recurring. Source ports
+    // change with every connection, so they are not part of the key. A repeat
+    // within the window refreshes lastSeen on the existing report; after the
+    // window without a repeat, a new report starts a new incident.
+    $sql = "SELECT reportId
             FROM hackReport
             WHERE ip = INET_ATON(?)
-              AND port = ?
+              AND sentByIp = INET_ATON(?)
               AND hrCategory = ?
-              AND why = ?
-            ORDER BY COALESCE(lastSeen, created) DESC
+              AND lastSeen >= NOW() - INTERVAL " . HACK_REPORT_INCIDENT_WINDOW_MINUTES . " MINUTE
+            ORDER BY lastSeen DESC
             LIMIT 1";
     $stmt = $conn->prepare($sql);
-    $stmt->bind_param('siss', $ip, $port, $category, $why);
+    $stmt->bind_param('sss', $ip, $sender, $category);
     $stmt->execute();
     $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
-    if ($row && (int)$row['seconds_since'] < 30) {
+    if ($row) {
         $reportId = (int)$row['reportId'];
-        $stmt = $conn->prepare('UPDATE hackReport SET count = count + 1, severity = ?, lastSeen = NOW() WHERE reportId = ?');
+        $stmt = $conn->prepare('UPDATE hackReport SET count = count + 1, severity = GREATEST(severity, ?), lastSeen = NOW() WHERE reportId = ?');
         $stmt->bind_param('ii', $severity, $reportId);
         $stmt->execute();
         $stmt->close();

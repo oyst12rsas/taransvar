@@ -31,10 +31,10 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# The reviewed range includes migration 107, which clears the leftover expiry on
-# completed manager grants (UPDATE only; pending requests are untouched).
+# The reviewed range includes migration 108, which adds the hackReport incident
+# index (CREATE INDEX IF NOT EXISTS only; no rows change).
 # Future versions must be reviewed before enabling unattended execution.
-my $reviewed_through = 107;
+my $reviewed_through = 108;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
