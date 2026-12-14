@@ -9,6 +9,11 @@ from pathlib import Path
 
 
 HISTORY_LIMIT = 200
+# The issue list travels in the minute status report, which is stored in TEXT columns
+# (at most 65,535 bytes for the whole report). A unit that receives no acknowledgements
+# (the central server stores its own report directly) would otherwise keep 16 events on
+# every issue forever.
+REPORT_ISSUES_BYTES = 24000
 AI_ACTION = 'send_inhouse_ai'
 
 
@@ -196,4 +201,22 @@ def report(state, acknowledgements=None):
         public['last_attempt'] = next((e['detail'] for e in reversed(item.get('history', [])) if e['kind'] == 'progress'), None)
         public['command_executable'] = item.get('commands', [None])[0] if item.get('commands') else None
         result.append(public)
-    return sorted(result, key=lambda x: (not bool(x['history']), x['status'] == 'solved', x['discovered_at']))[:64]
+    result = sorted(result, key=lambda x: (not bool(x['history']), x['status'] == 'solved', x['discovered_at']))[:64]
+    return within_report_budget(result)
+
+
+def within_report_budget(result, budget=None):
+    """Hold back the newest unacknowledged events (they are sent in a later report, after the
+    older ones are acknowledged) until the list fits; solved issues lose their events first."""
+    budget = REPORT_ISSUES_BYTES if budget is None else budget
+    size = lambda: len(json.dumps(result, separators=(',', ':'), default=str))
+    while size() > budget:
+        longest = max(result, key=lambda x: (x['status'] != 'solved', len(x['history'])), default=None)
+        solved = [x for x in result if x['status'] == 'solved' and x['history']]
+        if solved:
+            solved[0]['history'] = []
+        elif longest is not None and len(longest['history']) > 1:
+            longest['history'] = longest['history'][:-1]
+        else:
+            break
+    return result
