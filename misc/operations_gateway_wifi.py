@@ -10,6 +10,7 @@ MAC = re.compile(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')
 INTERFACE = re.compile(r'[A-Za-z0-9_.:-]{1,15}')
 INACTIVE = re.compile(r'^\s*inactive time:\s*(\d+)\s*ms\s*$')
 IDLE_SECONDS = 120
+NDSCTL_BUSY_RETRIES = 3
 
 
 def is_gateway(trusted):
@@ -105,6 +106,18 @@ def _station_inactivity(raw):
     return stations
 
 
+def _ndsctl(run, argv):
+    """Retry only openNDS's explicit transient single-thread busy response."""
+    result = {}
+    for attempt in range(NDSCTL_BUSY_RETRIES):
+        result = run(argv, 5)
+        if result.get('exit_code') == 0 or 'thread is busy' not in str(result.get('output', '')).lower():
+            return result
+        if attempt + 1 < NDSCTL_BUSY_RETRIES:
+            time.sleep(0.25)
+    raise ValueError('openNDS control thread remained busy after 3 attempts')
+
+
 def sample(run, trusted, now=None):
     """Fail closed unless ndsctl and iw both provide a current client snapshot.
 
@@ -116,11 +129,11 @@ def sample(run, trusted, now=None):
     try:
         ndsctl = _tool('ndsctl', trusted, ('/usr/bin/ndsctl', '/usr/sbin/ndsctl'))
         iw = _tool('iw', trusted, ('/usr/sbin/iw', '/usr/bin/iw'))
-        status = run([ndsctl, 'status'], 5)
+        status = _ndsctl(run, [ndsctl, 'status'])
         if status['exit_code'] != 0:
             raise ValueError('openNDS status is unavailable')
         interface = _interface(status['output'])
-        clients = run([ndsctl, 'json'], 5)
+        clients = _ndsctl(run, [ndsctl, 'json'])
         if clients['exit_code'] != 0:
             raise ValueError('openNDS client list is unavailable')
         authenticated = _authenticated_macs(clients['output'])
@@ -137,7 +150,9 @@ def sample(run, trusted, now=None):
                 'authenticated_wifi_clients': len(ages),
                 'recent_wifi_clients': len(recent)}
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        busy = str(error) == 'openNDS control thread remained busy after 3 attempts'
         return {'checked_at': now, 'complete': False,
                 'activity_policy': 'gateway_authenticated_wifi_only',
                 'reason': 'gateway_wifi_activity_unavailable',
+                'blocker': 'gateway_wifi_control_busy' if busy else 'gateway_wifi_activity_unavailable',
                 'diagnostic': str(error)[:160]}

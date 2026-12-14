@@ -40,6 +40,7 @@ function operationsActivityBlockerLabel($blocker)
         'activity_observer_incomplete' => 'Activity observer lacks complete demo or traffic evidence',
         'traffic_activity_unavailable_or_awaiting_baseline' => 'Traffic observer is unavailable or establishing its baseline',
         'gateway_wifi_activity_unavailable' => 'Authenticated Wi-Fi client activity cannot be checked',
+        'gateway_wifi_control_busy' => 'openNDS stayed busy during three Wi-Fi activity checks; reboot remains safely blocked',
         'quiet_period_not_yet_elapsed' => 'Verified quiet time is accumulating; required interval has not elapsed',
         'demo_currently_active' => 'An active demo was reported by the central feed',
         'meaningful_client_traffic_active' => 'Routed client traffic was observed'
