@@ -127,6 +127,10 @@ class UpgradeTests(unittest.TestCase):
             commands=[]
             def runner(argv, **kwargs):
                 commands.append([str(x) for x in argv])
+                if argv[:2] == ['systemctl', 'stop'] and argv[2].endswith('.service'):
+                    raise u.subprocess.CalledProcessError(5, argv, stderr='Unit not loaded.')
+                if argv[:2] == ['systemctl', 'show'] and argv[2].startswith('tarasec-ssh-auth-rollback-'):
+                    return Mock(stdout='not-found\n')
                 return Mock(stdout='ubuntu P today 0 99999 7 -1' if argv[0]=='passwd' else 'loaded\n')
             with patch.object(u,'SSH_AUTH_TARGET',target), patch.object(u,'run',side_effect=runner), patch.object(u,'ssh_auth_policy',side_effect=checks), patch.object(u.pwd,'getpwnam'), patch('builtins.input',return_value='ubuntu'), patch.object(u,'confirm_verified'), patch('sys.stdout',new=io.StringIO()):
                 directory=self.root/('backup-fail' if failure else 'backup-ok')
@@ -144,6 +148,12 @@ class UpgradeTests(unittest.TestCase):
             else:
                 reload=next(i for i,c in enumerate(commands) if c[:2]==['systemctl','reload'])
                 self.assertLess(arm,reload)
+
+    def test_ssh_rollback_cleanup_keeps_real_stop_failures(self):
+        failure = u.subprocess.CalledProcessError(1, ['systemctl', 'stop', 'rollback.timer'])
+        with patch.object(u, 'run', side_effect=[failure, Mock(stdout='loaded\n')]):
+            with self.assertRaises(u.subprocess.CalledProcessError):
+                u.stop_ssh_rollback_unit('rollback.timer')
 
     def test_ssh_auth_custom_policy_and_locked_password_never_mutate(self):
         for status, methods in [('ubuntu L today', 'any'), ('ubuntu P today', 'publickey')]:
