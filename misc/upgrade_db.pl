@@ -31,9 +31,10 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# The reviewed range includes migration 106, which changes the hotspot default.
+# The reviewed range includes migration 107, which clears the leftover expiry on
+# completed manager grants (UPDATE only; pending requests are untouched).
 # Future versions must be reviewed before enabling unattended execution.
-my $reviewed_through = 106;
+my $reviewed_through = 107;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
