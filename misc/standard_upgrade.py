@@ -648,6 +648,30 @@ def ssh_window_current(root=Path('/')):
         return False
 
 
+MANAGED_CONTROLLER = Path('/usr/local/lib/tarasec-upgrade')
+
+
+def refresh_managed_controller(controller=MANAGED_CONTROLLER, source=None):
+    """After a successful standalone run, bring an enrolled unit's upgrade controller to the same code.
+
+    `sudo tarasec upgrade` on a managed unit runs this installed controller, and only a
+    verified managed release refreshed it. A standalone upgrade could therefore leave it
+    behind (e.g. an old gateway activity check reporting busy forever, so no managed
+    upgrade could ever run). Refresh only an existing controller; never enroll a unit.
+    """
+    source = Path(source or REPO / 'misc')
+    if not (controller / 'managed_upgrade.py').is_file():
+        return False
+    for path in sorted(source.glob('*.py')):
+        target = controller / path.name
+        temporary = target.with_name('.' + path.name + '.tmp')
+        shutil.copyfile(path, temporary)
+        temporary.chmod(0o644)
+        temporary.replace(target)
+    print('Upgrade controller in ' + str(controller) + ' refreshed from this checkout.')
+    return True
+
+
 def operations_installed():
     return (Path('/usr/local/lib/tarasec-operations/operations_agent.py').is_file()
             and Path('/etc/systemd/system/tarasec-operations-agent.timer').is_file())
@@ -1521,8 +1545,12 @@ def main(argv=None):
     print('Mode: ' + old_mode + '; profile: TaraSec core with existing optional functions')
     applicable = [f for f in FEATURES if set(roles) & f[2]]
     if args.standalone:
-        applicable = [feature for feature in applicable
-                      if feature[0] in ('database', 'runtime', 'taralink', 'gatekeeper')]
+        # Core steps, plus an operations agent that is already installed: a standalone
+        # run refreshes what is there (never a first install), so no part of the node
+        # is left running older code than the checkout it was upgraded from.
+        standalone_steps = ('database', 'runtime', 'taralink', 'gatekeeper') + (
+            ('operations',) if operations_installed() else ())
+        applicable = [feature for feature in applicable if feature[0] in standalone_steps]
     for name, title, _ in applicable:
         prior = state['features'].get(name, {})
         print(f"  {name}: {title} [{prior.get('status', 'not recorded')}; risk: {upgrade_risk(name, release_info(REPO), state)}]")
@@ -1712,6 +1740,8 @@ def main(argv=None):
             state['history'].append({'time': stamp, 'feature': name, 'status': record['status']})
             save(state)
             if failed: break
+        if args.standalone and not failed:
+            refresh_managed_controller()
         print('Upgrade ' + ('stopped; fix the reported prerequisite and rerun.' if failed else 'finished.'))
         if any(r.get('status') == 'partial' for r in state['features'].values()):
             print('Configuration warnings remain; optional components were left unchanged.')

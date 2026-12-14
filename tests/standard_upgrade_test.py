@@ -982,11 +982,13 @@ class UpgradeTests(unittest.TestCase):
         import managed_upgrade
         features = (('runtime', 'Runtime', {'node'}), ('operations', 'Operations', {'node'}))
         policy = self.root/'managed-upgrade.json'
-        for enrolled in (False, True):
-            with self.subTest(enrolled=enrolled):
+        for enrolled, agent in ((False, False), (True, False), (True, True)):
+            with self.subTest(enrolled=enrolled, agent=agent):
                 if enrolled:
                     policy.touch()
                 with patch.object(managed_upgrade, 'POLICY', policy), \
+                     patch.object(u, 'operations_installed', return_value=agent), \
+                     patch.object(u, 'refresh_managed_controller') as refresh, \
                      patch.object(managed_upgrade, 'enroll') as enroll, \
                      patch.object(u, 'FEATURES', features), \
                      patch.object(u, 'COMMAND', self.root/'tarasec'), \
@@ -998,8 +1000,39 @@ class UpgradeTests(unittest.TestCase):
                     self.assertEqual(u.main(['upgrade', '--standalone', '--automatic', '--roles', 'node']), 0)
                 enroll.assert_not_called()
                 run.assert_not_called()
-                apply.assert_called_once()
-                self.assertEqual(apply.call_args.args[0], 'runtime')
+                # An installed operations agent is refreshed too; it is never installed fresh.
+                self.assertEqual([c.args[0] for c in apply.call_args_list],
+                                 ['runtime', 'operations'] if agent else ['runtime'])
+                refresh.assert_called_once()
+
+    def test_standalone_refreshes_only_an_existing_upgrade_controller(self):
+        source = self.root/'src'; source.mkdir()
+        (source/'managed_upgrade.py').write_text('new controller\n')
+        (source/'operations_gateway_wifi.py').write_text('new gateway check\n')
+        controller = self.root/'controller'
+        with patch('sys.stdout', new=io.StringIO()):
+            self.assertFalse(u.refresh_managed_controller(controller, source))    # not enrolled: nothing created
+            self.assertFalse(controller.exists())
+            controller.mkdir(); (controller/'managed_upgrade.py').write_text('old\n')
+            (controller/'operations_gateway_wifi.py').write_text('old\n')
+            self.assertTrue(u.refresh_managed_controller(controller, source))
+        self.assertEqual((controller/'operations_gateway_wifi.py').read_text(), 'new gateway check\n')
+        self.assertEqual((controller/'managed_upgrade.py').stat().st_mode & 0o777, 0o644)
+        self.assertEqual(sorted(p.name for p in controller.iterdir()), ['managed_upgrade.py', 'operations_gateway_wifi.py'])
+
+    def test_failed_standalone_does_not_refresh_the_controller(self):
+        import managed_upgrade
+        features = (('runtime', 'Runtime', {'node'}),)
+        with patch.object(managed_upgrade, 'POLICY', self.root/'none.json'), \
+             patch.object(u, 'FEATURES', features), patch.object(u, 'COMMAND', self.root/'tarasec'), \
+             patch.object(u, 'operations_installed', return_value=False), \
+             patch.object(u, 'refresh_managed_controller') as refresh, \
+             patch.object(u.sys.stdin, 'isatty', return_value=False), \
+             patch.object(u, 'source_revision', return_value='a'*40), \
+             patch.object(u, 'apply_feature', side_effect=ValueError('broken')), \
+             patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.main(['upgrade', '--standalone', '--automatic', '--roles', 'node']), 1)
+        refresh.assert_not_called()
 
     def test_runtime_refreshes_installed_manager_ssh_worker_only_when_present(self):
         worker=Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php')
