@@ -101,7 +101,7 @@ EOF
     if [ -r /etc/config/opennds ]; then
         local uci_tmp
         uci_tmp="$(mktemp)"
-        grep -vE '^[[:space:]]*list[[:space:]]+walledgarden_(fqdn|port)_list' /etc/config/opennds > "$uci_tmp"
+        grep -vE '^[[:space:]]*list[[:space:]]+walledgarden_(fqdn|port)_list|^[[:space:]]*#[[:space:]]*TaraSec identity bootstrap only; normal Internet remains captive\.' /etc/config/opennds > "$uci_tmp"
         cat >> "$uci_tmp" <<EOF
     # TaraSec identity bootstrap only; normal Internet remains captive.
     list walledgarden_fqdn_list '$fqdn_list'
@@ -117,7 +117,7 @@ EOF
     if [ -r /etc/opennds/opennds.conf ]; then
         local nds_tmp
         nds_tmp="$(mktemp)"
-        grep -vE '^[[:space:]]*walledgarden_(fqdn|port)_list[[:space:]]' /etc/opennds/opennds.conf > "$nds_tmp"
+        grep -vE '^[[:space:]]*walledgarden_(fqdn|port)_list[[:space:]]|^[[:space:]]*#[[:space:]]*TaraSec identity bootstrap only; normal Internet remains captive\.' /etc/opennds/opennds.conf > "$nds_tmp"
         cat >> "$nds_tmp" <<EOF
 # TaraSec identity bootstrap only; normal Internet remains captive.
 walledgarden_fqdn_list $fqdn_list
