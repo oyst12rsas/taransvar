@@ -1,0 +1,89 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
+import operations_gateway_wifi as wifi  # noqa: E402
+
+STATUS = 'Managed interface: wlan0\n'
+CLIENTS = '{"clients": {"aa:bb:cc:dd:ee:01": {"mac": "aa:bb:cc:dd:ee:01", "state": "Authenticated"}}}'
+
+
+def station_dump(inactive_ms):
+    return 'Station aa:bb:cc:dd:ee:01 (on wlan0)\n\tinactive time:\t%d ms\n' % inactive_ms
+
+
+class GatewayWifiSampleTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.saved = wifi.NDSCTL_CANDIDATES
+
+    def tearDown(self):
+        wifi.NDSCTL_CANDIDATES = self.saved
+        self.tmp.cleanup()
+
+    def tool(self, name, mode=0o755):
+        path = self.dir / name
+        path.write_text('#!/bin/sh\n')
+        path.chmod(mode)
+        return str(path)
+
+    def runner(self, inactive_ms, nds_exit=0):
+        def run(cmd, timeout):
+            if cmd[1:] == ['status']:
+                return {'exit_code': nds_exit, 'output': STATUS}
+            if cmd[1:] == ['json']:
+                return {'exit_code': nds_exit, 'output': CLIENTS}
+            return {'exit_code': 0, 'output': station_dump(inactive_ms)}
+        return run
+
+    def with_tools(self):
+        ndsctl = self.tool('ndsctl')
+        iw = self.tool('iw')
+        wifi.NDSCTL_CANDIDATES = (ndsctl,)
+        original = wifi._tool
+        wifi._tool = lambda name, trusted, candidates: ndsctl if name == 'ndsctl' else iw
+        self.addCleanup(setattr, wifi, '_tool', original)
+
+    def test_gateway_without_opennds_is_quiet(self):
+        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
+        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+        self.assertTrue(sample['complete'])
+        self.assertFalse(sample['meaningful_traffic'])
+        self.assertFalse(sample['hotspot_installed'])
+        self.assertGreaterEqual(sample['quiet_for_seconds'], wifi.IDLE_SECONDS)
+        self.assertEqual(sample['activity_policy'], 'gateway_authenticated_wifi_only')
+
+    def test_installed_but_untrusted_ndsctl_fails_closed(self):
+        ndsctl = self.tool('ndsctl')
+        wifi.NDSCTL_CANDIDATES = (ndsctl,)
+
+        def untrusted(path):
+            raise ValueError('not root-owned')
+        sample = wifi.sample(self.runner(0), untrusted, now=1000)
+        self.assertFalse(sample['complete'])
+        self.assertEqual(sample['reason'], 'gateway_wifi_activity_unavailable')
+
+    def test_installed_but_failing_ndsctl_fails_closed(self):
+        self.with_tools()
+        sample = wifi.sample(self.runner(0, nds_exit=1), lambda path: path, now=1000)
+        self.assertFalse(sample['complete'])
+
+    def test_recent_hotspot_client_is_active(self):
+        self.with_tools()
+        sample = wifi.sample(self.runner(5000), lambda path: path, now=1000)
+        self.assertTrue(sample['complete'])
+        self.assertTrue(sample['meaningful_traffic'])
+        self.assertTrue(sample['hotspot_installed'])
+
+    def test_idle_hotspot_client_is_quiet(self):
+        self.with_tools()
+        sample = wifi.sample(self.runner(300000), lambda path: path, now=1000)
+        self.assertTrue(sample['complete'])
+        self.assertFalse(sample['meaningful_traffic'])
+
+
+if __name__ == '__main__':
+    unittest.main()

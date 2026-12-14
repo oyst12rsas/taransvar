@@ -1,5 +1,6 @@
 """Gateway-only activity policy based on authenticated, associated Wi-Fi clients."""
 import json
+import os
 import re
 from pathlib import Path
 import time
@@ -10,6 +11,7 @@ MAC = re.compile(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')
 INTERFACE = re.compile(r'[A-Za-z0-9_.:-]{1,15}')
 INACTIVE = re.compile(r'^\s*inactive time:\s*(\d+)\s*ms\s*$')
 IDLE_SECONDS = 120
+NDSCTL_CANDIDATES = ('/usr/bin/ndsctl', '/usr/sbin/ndsctl')
 
 
 def is_gateway(trusted):
@@ -110,11 +112,22 @@ def sample(run, trusted, now=None):
 
     A gateway is quiet when no authenticated, associated Wi-Fi station has sent
     a frame in the preceding two minutes. No DB, demo-feed, or login-session
-    activity is consulted by this policy.
+    activity is consulted by this policy. A gateway without openNDS installed
+    has no such clients and is quiet.
     """
     now = time.time() if now is None else now
+    # A gateway without openNDS (e.g. a WireGuard-only gateway) has no hotspot
+    # clients to protect, so it is quiet. Only a complete absence counts: an
+    # ndsctl that exists but is untrusted, not executable or fails still makes
+    # the sample incomplete (fail closed) below.
+    if not any(os.path.lexists(candidate) for candidate in NDSCTL_CANDIDATES):
+        return {'checked_at': now, 'complete': True, 'active_demo': False,
+                'meaningful_traffic': False, 'quiet_for_seconds': IDLE_SECONDS,
+                'activity_policy': 'gateway_authenticated_wifi_only',
+                'hotspot_installed': False,
+                'authenticated_wifi_clients': 0, 'recent_wifi_clients': 0}
     try:
-        ndsctl = _tool('ndsctl', trusted, ('/usr/bin/ndsctl', '/usr/sbin/ndsctl'))
+        ndsctl = _tool('ndsctl', trusted, NDSCTL_CANDIDATES)
         iw = _tool('iw', trusted, ('/usr/sbin/iw', '/usr/bin/iw'))
         status = run([ndsctl, 'status'], 5)
         if status['exit_code'] != 0:
@@ -134,6 +147,7 @@ def sample(run, trusted, now=None):
         return {'checked_at': now, 'complete': True, 'active_demo': False,
                 'meaningful_traffic': bool(recent), 'quiet_for_seconds': quiet_for,
                 'activity_policy': 'gateway_authenticated_wifi_only',
+                'hotspot_installed': True,
                 'authenticated_wifi_clients': len(ages),
                 'recent_wifi_clients': len(recent)}
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
