@@ -58,6 +58,7 @@ STALE_SECONDS = 600
 MAX_ALERTS = 200
 MAX_FEED = 50
 MAX_DEVICES = 10
+DEFAULT_PORT = 8450                                  # the app tries this port by itself
 PAIR_SECONDS = 600
 MAX_BAD_CODES = 20
 MAX_CONNECTIONS = 16
@@ -218,7 +219,7 @@ def configure(name, bind, port, roles, values, unset=()):
     name = name or old.get("name") or socket.gethostname()
     if not NAME.fullmatch(name):
         raise ConfigError("the server name may have 1-40 letters, digits, spaces, dots, _ and -")
-    port = int(port or old.get("port") or 8450)
+    port = int(port or old.get("port") or DEFAULT_PORT)
     if not 1024 <= port <= 65535:
         raise ConfigError("port must be 1024-65535")
     bind = [check_bind(address) for address in dict.fromkeys(bind or old.get("bind") or [])]
@@ -519,6 +520,11 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def proof(key, role, *parts):
+    """Pairing proof. Both sides know the one-time code; neither sends it. See docs/MANAGED_SERVER.md."""
+    return hmac.new(key.encode(), "\n".join(("tarasec-pair-v1", role) + parts).encode(), hashlib.sha256).hexdigest()
+
+
 class Phones:
     """Pairing and device tokens. Only hashes are stored."""
 
@@ -527,8 +533,8 @@ class Phones:
         self.lock = threading.Lock()
         self.bad = []
 
-    def pair(self, code, address, now=None):
-        """A one-time code from "tarasec-server pair" -> app link for the address this phone used. None: not valid. False: too many attempts."""
+    def redeem(self, matches, now=None):
+        """Use up the current code if matches(its hash) -> (device token, hash). None: not valid. False: too many attempts."""
         now = now or time.time()
         with self.lock:
             self.bad = [t for t in self.bad if now - t < PAIR_SECONDS]
@@ -536,9 +542,8 @@ class Phones:
                 return False
             offer = read_json(STATE / "pairing.json", {}) or {}
             used = read_json(WEB / "used.json", "")
-            digest = sha(re.sub(r"[^A-Z2-7]", "", code.upper())[:40])
-            if not (offer.get("code") and offer.get("expires", 0) > now and offer["code"] != used
-                    and hmac.compare_digest(digest, offer["code"])):
+            digest = offer.get("code")
+            if not (digest and offer.get("expires", 0) > now and digest != used and matches(digest)):
                 self.bad.append(now)
                 return None
             write_json(WEB / "used.json", digest, 0o600, group=False)
@@ -547,9 +552,29 @@ class Phones:
             devices[sha(token)] = {"created": int(now)}
             newest = sorted(devices.items(), key=lambda d: d[1].get("created", 0))[-MAX_DEVICES:]
             write_json(WEB / "devices.json", dict(newest), 0o600, group=False)
+        return token, digest
+
+    def pair(self, code, address, now=None):
+        """Browser pairing: a code from "tarasec-server pair" -> app link for the address this phone used."""
+        digest = sha(re.sub(r"[^A-Z2-7]", "", code.upper())[:40])
+        result = self.redeem(lambda offered: hmac.compare_digest(digest, offered), now)
+        if not result:
+            return result
+        token = result[0]
         return "tarasec://notifications/pair?" + urlencode({
             "url": f"https://{address}:{self.config['port']}/notifications",
             "token": token, "pin": self.pin, "name": self.config["name"]})
+
+    def pair_app(self, nonce, sent, now=None):
+        """Pairing inside the app. The proof covers the certificate the phone saw, so a server in between is refused."""
+        if not (re.fullmatch(r"[0-9a-f]{32}", nonce) and re.fullmatch(r"[0-9a-f]{64}", sent)):
+            return None
+        result = self.redeem(lambda key: hmac.compare_digest(proof(key, "app", nonce, self.pin), sent), now)
+        if not result:
+            return result
+        token, key = result
+        name = self.config["name"]
+        return {"token": token, "name": name, "proof": proof(key, "server", nonce, self.pin, token, name)}
 
     def authorized(self, header, now=None):
         if not header.startswith("Bearer "):
@@ -629,6 +654,10 @@ def make_handler(phones, name):
                                f'action="/pair"><label>Code from the server<input name="code" value="{code}" '
                                'autocomplete="off"></label><button>Connect this phone</button></form>')
                 return
+            if url.path == "/server-info":
+                # Lets the app recognise this kind of server from its address alone.
+                self.json(200, {"schema": "tarasec.server_info.v1", "name": name})
+                return
             if url.path not in ("/notifications", "/server-status"):
                 self.json(404, {"error": "Not found"})
                 return
@@ -651,7 +680,7 @@ def make_handler(phones, name):
             self.json(200, result)
 
         def do_POST(self):
-            if self.path != "/pair":
+            if self.path not in ("/pair", "/pair-app"):
                 self.json(404, {"error": "Not found"})
                 return
             try:
@@ -661,7 +690,17 @@ def make_handler(phones, name):
             if not 0 < length <= 1024:
                 self.json(400, {"error": "Bad request size"})
                 return
-            code = parse_qs(self.rfile.read(length).decode("ascii", "replace")).get("code", [""])[0]
+            form = parse_qs(self.rfile.read(length).decode("ascii", "replace"))
+            if self.path == "/pair-app":
+                result = phones.pair_app(form.get("nonce", [""])[0], form.get("proof", [""])[0])
+                if result:
+                    self.json(200, result)
+                elif result is False:
+                    self.json(429, {"error": "Too many wrong codes"})
+                else:
+                    self.json(403, {"error": "Code not valid"})
+                return
+            code = form.get("code", [""])[0]
             link = phones.pair(code, self.connection.getsockname()[0])
             if link is False:
                 self.page(429, "<p>Too many wrong codes. Wait ten minutes and try again.</p>")
@@ -760,16 +799,19 @@ def offer_pairing(now=None):
 def command_pair(args):
     config = load_config()
     code = offer_pairing()
+    print("In the TaraSec app: My units, Add a unit or server. Enter an address the phone can reach, then the code:")
+    for address in config["bind"]:
+        print(f"  Address  {address}" + ("" if config["port"] == DEFAULT_PORT else f":{config['port']}"))
+    print(f"  Code     {code}")
     urls = [f"https://{address}:{config['port']}/pair?code={code}" for address in config["bind"]]
+    print("\nOlder app version: open this on the phone instead, accept the certificate warning, then press")
+    print("Connect this phone and Open in TaraSec app:")
+    for url in urls:
+        print(f"  {url}")
     if shutil.which("qrencode"):
         subprocess.run(["qrencode", "-t", "ANSIUTF8", urls[0]], check=False)
         print("The QR code is for the first address.")
-    print("On the phone, open the address it can reach: by NetBird, a TaraSec gateway or hotspot, or the local network.")
-    print("The app keeps using the address you choose here.")
-    for url in urls:
-        print(f"  {url}")
-    print("The browser warns because the server uses its own certificate. That is expected once.")
-    print("Then press Connect this phone, and Open in TaraSec app. The code works once, for 10 minutes.")
+    print("\nThe code works once, for 10 minutes. The app keeps using the address you choose.")
 
 
 def command_devices(args):

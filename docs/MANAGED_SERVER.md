@@ -30,15 +30,19 @@ and repeat `--bind` for several ways in.
 sudo bash misc/setup_managed_server.sh --role log-archive --bind LOCAL_ADDRESS --bind HOTSPOT_ADDRESS
 ```
 
-`pair` prints a page for each address. The app keeps using the one you open. It
-does not switch between them yet; pairing through a second address adds a second
-entry, and alerts then arrive twice when both are reachable. An address that is
-down (VPN off, hotspot stopped) is retried and does not stop the others.
+The app keeps using the address you connect with. It does not switch between
+them yet; connecting through a second address adds a second entry. An address that is down (VPN off, hotspot
+stopped) is retried and does not stop the others.
 
 ### Connect the phone
 
-Open the printed page on the phone and press **Open in TaraSec app**. One server
-can have several roles. Run the installer again without options to upgrade: the
+`sudo tarasec-server pair` prints the address and a one-time code. In the app:
+**My units > Add a unit or server**, enter the address, then the code. The app
+recognises the kind of server itself and lists it with your other units. For
+older app versions, open the printed page on the phone and press **Open in
+TaraSec app**; those show the server under Alerts instead.
+
+One server can have several roles. Run the installer again without options to upgrade: the
 configuration, certificate and paired phones are kept. Giving `--role` again
 replaces the list of roles.
 
@@ -58,6 +62,12 @@ out, and the installer names them.
 
 ## What the phone gets
 
+- `GET /server-info`: the server's name and kind, without signing in.
+- `POST /pair-app`: pairing from the app. It sends `nonce` and `proof`, never the
+  code: HMAC-SHA256 with the SHA-256 (hex) of the code as key, over the lines
+  `tarasec-pair-v1`, `app`, nonce and the pin of the certificate the phone saw. A server in
+  between has another certificate, so it is refused. The reply is proved the same
+  way (`server`, nonce, pin, token, name).
 - `GET /notifications`: the same feed as the AI server's alerts, so **☰ → Alerts**
   in the current app works. A change is announced after three checks in a row (about
   three minutes), and so is the recovery. A newly connected phone causes a full
