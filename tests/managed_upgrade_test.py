@@ -380,6 +380,30 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'verified')
             write('soon');self.assertFalse(m.retry_when_due())
 
+    def test_quiet_wait_starts_at_the_first_quiet_minute(self):
+        state=self.root/'state.json'
+        def write(flag=True): state.write_text(json.dumps({'managed_upgrade':{'status':'verified','scheduler':{
+            'status':'waiting','reason':'busy','retry_at':m.time.time()+3000,**({'waiting_for_quiet':True} if flag else {})}}}))
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start:
+            write()
+            with patch.object(m,'quiet',return_value=False): self.assertFalse(m.retry_when_due({}))
+            with patch.object(m,'quiet',side_effect=ValueError('unreadable')): self.assertFalse(m.retry_when_due({}))
+            self.assertFalse(m.retry_when_due()); start.assert_not_called()   # no policy: wait for the hour
+            with patch.object(m,'quiet',return_value=True):
+                self.assertTrue(m.retry_when_due({}))
+                self.assertFalse(m.retry_when_due({}))                         # claimed: started once
+            start.assert_called_once()
+            write(flag=False)
+            with patch.object(m,'quiet',return_value=True) as q: self.assertFalse(m.retry_when_due({}))
+            q.assert_not_called()                                              # other waits keep their hour
+
+    def test_activity_busy_notice_asks_for_quiet_wait(self):
+        with patch.object(m,'record') as record:
+            m.busy_notice('Waiting for quiet activity and inactive sessions',quiet_wait=True)
+            self.assertIs(record.call_args[0][0]['scheduler']['waiting_for_quiet'],True)
+            m.busy_notice('Another upgrade task is running')
+            self.assertNotIn('waiting_for_quiet',record.call_args[0][0]['scheduler'])
+
     def test_fleet_unit_never_installs_an_older_release(self):
         import contextlib
         for newer,expected in ((True,0),(False,1)):

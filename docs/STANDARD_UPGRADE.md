@@ -498,7 +498,11 @@ changes require `--enable-daily --assign-roles --roles ...`.
 The daily window is **03:00–03:10 Europe/Oslo**, including daylight-saving changes.
 Units which were off catch up through the persistent timer. A busy unit (demo,
 traffic, active session, or another upgrade task running) tries again after one
-hour until it is no longer busy. Busy is not a failure and does not hold other units. Busy units defer,
+hour until it is no longer busy. When it is busy because of local activity, the
+minute health checker also runs the same local quiet check every minute and
+starts the upgrade in the first quiet minute, at any time of day: people may be
+busy all night, and a quiet afternoon is as good a time as 03:00. Busy is not a
+failure and does not hold other units. Busy units defer,
 rather than disrupting demos, forwarded traffic or recently active sessions.
 A small root health checker runs every minute, independent of the model, and
 checks eligible services, schema and local Gatekeeper HTTP response. These bounded
