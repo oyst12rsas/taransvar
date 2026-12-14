@@ -86,6 +86,7 @@ update_identity_walled_garden() {
     local dnsmasq_file="$dnsmasq_dir/tarasec-walledgarden.conf"
     local dnsmasq_tmp
     local dnsmasq_changed=0
+    local opennds_config_changed=0
     mkdir -p "$dnsmasq_dir"
     dnsmasq_tmp="$(mktemp)"
     cat > "$dnsmasq_tmp" <<'EOF'
@@ -106,7 +107,10 @@ EOF
     list walledgarden_fqdn_list '$fqdn_list'
     list walledgarden_port_list '443'
 EOF
-        install -m 0644 "$uci_tmp" /etc/config/opennds
+        if ! cmp -s "$uci_tmp" /etc/config/opennds; then
+            install -m 0644 "$uci_tmp" /etc/config/opennds
+            opennds_config_changed=1
+        fi
         rm -f "$uci_tmp"
     fi
 
@@ -119,14 +123,19 @@ EOF
 walledgarden_fqdn_list $fqdn_list
 walledgarden_port_list 443
 EOF
-        install -m 0644 "$nds_tmp" /etc/opennds/opennds.conf
+        if ! cmp -s "$nds_tmp" /etc/opennds/opennds.conf; then
+            install -m 0644 "$nds_tmp" /etc/opennds/opennds.conf
+            opennds_config_changed=1
+        fi
         rm -f "$nds_tmp"
     fi
 
     # dnsmasq reads nftset directives only at startup. Cycling the NetworkManager
     # hotspot also causes openNDS/systemd to stop and start. Do not immediately
     # issue a second restart or it can race the first openNDS shutdown/startup.
-    if [ "$dnsmasq_changed" -eq 1 ] && command -v nmcli >/dev/null 2>&1; then
+    if [ "$dnsmasq_changed" -eq 0 ] && [ "$opennds_config_changed" -eq 0 ]; then
+        echo "Hotspot bootstrap settings are unchanged; leaving openNDS running."
+    elif [ "$dnsmasq_changed" -eq 1 ] && command -v nmcli >/dev/null 2>&1; then
         local connection=""
         connection="$(nmcli -g GENERAL.CONNECTION device show "$hotspot_if" 2>/dev/null | head -1 || true)"
         if [ -n "$connection" ] && [ "$connection" != "--" ]; then
@@ -141,8 +150,12 @@ EOF
                 sleep 1
             done
             if ! systemctl is-active --quiet opennds; then
-                echo "openNDS has not returned yet; asking systemd to start it once..."
-                systemctl start opennds
+                echo "openNDS has not returned yet; retrying its systemd start..."
+                for _ in $(seq 1 10); do
+                    systemctl start opennds >/dev/null 2>&1 || true
+                    systemctl is-active --quiet opennds && break
+                    sleep 1
+                done
             fi
         else
             echo "WARNING: could not identify active NetworkManager hotspot connection; DNS mapping will take effect on its next restart." >&2
@@ -150,9 +163,18 @@ EOF
         fi
     else
         if systemctl is-active --quiet opennds; then
-            systemctl restart opennds
+            systemctl restart opennds || true
+            for _ in $(seq 1 10); do
+                systemctl is-active --quiet opennds && break
+                systemctl start opennds >/dev/null 2>&1 || true
+                sleep 1
+            done
         else
-            systemctl start opennds
+            for _ in $(seq 1 10); do
+                systemctl start opennds >/dev/null 2>&1 || true
+                systemctl is-active --quiet opennds && break
+                sleep 1
+            done
         fi
     fi
 
