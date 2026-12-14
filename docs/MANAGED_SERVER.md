@@ -1,9 +1,15 @@
 # Special managed servers in the TaraSec app
 
-Some TaraSec servers are not gateways: the AI server, the mail server, the log
-archive. They do not run the gateway web app or its database, so the app's
-**Manage** screen cannot connect to them. `misc/setup_managed_server.sh` gives
-such a server its own small status service that the app can pair with.
+A special server is one that does not run TaraSec itself, but belongs to the
+installation and needs the same care: the AI server, the mail server, the log
+archive. `misc/setup_managed_server.sh` gives it a small service that the app
+can connect to.
+
+Servers that run full TaraSec do not need this, whether or not they are
+gateways. The app manages them through the web service they already have.
+
+This service only shows status so far. The operations agent (repairs, updates,
+command approvals) does not run on special servers yet.
 
 It reports on software that is already installed. It does not install the mail
 server, dispatcher or log receiver itself.
