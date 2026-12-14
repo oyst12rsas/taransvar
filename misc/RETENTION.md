@@ -69,10 +69,15 @@ files, SSH credentials and system-managed logs are not touched. Old DHCP capture
 archives and other paths outside the list are not removed.
 
 Deleting old database rows normally makes InnoDB pages reusable; it does not
-guarantee a smaller database file or immediate extra space in `df`. Table
-rebuilds (`OPTIMIZE TABLE`) are deliberately not automatic: they can require
-substantial spare disk space and affect live queries. Inspect actual table sizes,
-backups and `innodb_file_per_table` before planning that separate operation.
+guarantee a smaller database file or immediate extra space in `df`. When the
+disk stays above the automatic maintenance threshold after log rotation, the
+package cache and old upgrade dumps, the operations agent rebuilds one TaraSec
+table per run (`OPTIMIZE TABLE`, an online rebuild) to give that empty space
+back. It only picks tables with their own file (`innodb_file_per_table`) and at
+least 256 MiB of empty space, largest first, and only when free disk covers
+twice the table's live data plus 512 MiB, since the rebuild first writes a
+fresh copy. Space in the shared `ibdata1` cannot be returned this way; that
+needs a dump and reload.
 
 This task deletes historical telemetry rather than archiving it. If history must
 be retained remotely (for example on barracuda), configure and verify an export
