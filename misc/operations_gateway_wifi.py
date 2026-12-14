@@ -12,15 +12,16 @@ INTERFACE = re.compile(r'[A-Za-z0-9_.:-]{1,15}')
 INACTIVE = re.compile(r'^\s*inactive time:\s*(\d+)\s*ms\s*$')
 IDLE_SECONDS = 120
 NDSCTL_CANDIDATES = ('/usr/bin/ndsctl', '/usr/sbin/ndsctl')
-# Traffic evidence written by the activity collector (operations_activity.py).
-TRAFFIC_EVIDENCE = Path('/run/tarasec-operations/activity.json')
-TRAFFIC_EVIDENCE_MAX_AGE = 120
-# Routed client activity kept by unit_activity.py (run every minute by
-# crontasks.pl): the same evidence as the central "Active clients" column,
-# i.e. routed connections whose packet count rose in the last five minutes.
-UNIT_ACTIVITY = Path('/run/tarasec-unit-activity.json')
-UNIT_ACTIVITY_MAX_AGE = 130
-UNIT_ACTIVITY_WINDOW = 300
+MARIADB_CANDIDATES = ('/usr/bin/mariadb', '/usr/bin/mysql')
+# Logged-in users with data use in hotspot accounting (tarasec-hotspot-accounting
+# adds a userusage row per user, IP and minute only when the user moved data).
+# Minute rows are conservative: one counts while it may be under IDLE_SECONDS old.
+ACCOUNTING_SQL = (
+    "SELECT COUNT(DISTINCT u.user), "
+    "COALESCE(TIMESTAMPDIFF(SECOND, STR_TO_DATE(MAX(u.yyyymmddhh), '%Y-%m-%d %H:%i'), NOW()), -1) "
+    "FROM userusage u JOIN session s ON s.username = u.user AND s.ip = u.ip AND s.active = 1 "
+    "WHERE u.mb > 0 AND u.yyyymmddhh >= DATE_FORMAT(NOW() - INTERVAL " + str(IDLE_SECONDS + 60)
+    + " SECOND, '%Y-%m-%d %H:%i')")
 
 
 def is_gateway(trusted):
@@ -117,96 +118,75 @@ def _station_inactivity(raw):
 
 
 def sample(run, trusted, now=None):
-    """Busy only on positive evidence of client activity; otherwise quiet.
+    """Busy only while a logged-in user is active; otherwise quiet.
 
-    A gateway is busy when an authenticated, associated Wi-Fi station has sent
-    a frame in the preceding two minutes. When the hotspot cannot be read
-    (no openNDS, e.g. a WireGuard-only gateway, or ndsctl/iw failing), fresh
-    routed client activity (unit_activity.py, as reported centrally as "Active
-    clients") or activity-collector traffic evidence decides instead; with no
-    such evidence the gateway is quiet. An unreadable source is never a blocker.
+    Only logged-in (authenticated) users count, on Wi-Fi and VPN gateways
+    alike. Two sources can show one: an authenticated Wi-Fi station that sent
+    a frame in the last two minutes (openNDS + iw), and hotspot accounting
+    usage by a user with an active session. A source that is missing or cannot
+    be read never makes the gateway busy; with no positive evidence it is quiet.
     """
     now = time.time() if now is None else now
-    try:
-        ndsctl = _tool('ndsctl', trusted, NDSCTL_CANDIDATES)
-        iw = _tool('iw', trusted, ('/usr/sbin/iw', '/usr/bin/iw'))
-        status = run([ndsctl, 'status'], 5)
-        if status['exit_code'] != 0:
-            raise ValueError('openNDS status is unavailable')
-        interface = _interface(status['output'])
-        clients = run([ndsctl, 'json'], 5)
-        if clients['exit_code'] != 0:
-            raise ValueError('openNDS client list is unavailable')
-        authenticated = _authenticated_macs(clients['output'])
-        stations = run([iw, 'dev', interface, 'station', 'dump'], 5)
-        if stations['exit_code'] != 0:
-            raise ValueError('Wi-Fi station activity is unavailable')
-        activity = _station_inactivity(stations['output'])
-        ages = [activity[mac] // 1000 for mac in authenticated if mac in activity]
-        recent = [age for age in ages if age < IDLE_SECONDS]
-        quiet_for = min(ages) if ages else IDLE_SECONDS
-        return {'checked_at': now, 'complete': True, 'active_demo': False,
-                'meaningful_traffic': bool(recent), 'quiet_for_seconds': quiet_for,
-                'activity_policy': 'gateway_authenticated_wifi_only',
-                'hotspot_installed': True,
-                'authenticated_wifi_clients': len(ages),
-                'recent_wifi_clients': len(recent)}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-        return _without_hotspot(trusted, now, str(error)[:160])
-
-
-def _without_hotspot(trusted, now, diagnostic):
-    """Quiet unless fresh evidence shows client traffic being routed."""
     sample = {'checked_at': now, 'complete': True, 'active_demo': False,
               'meaningful_traffic': False, 'quiet_for_seconds': IDLE_SECONDS,
               'activity_policy': 'gateway_authenticated_wifi_only',
               'hotspot_installed': any(os.path.lexists(c) for c in NDSCTL_CANDIDATES),
-              'hotspot_activity': 'unavailable', 'diagnostic': diagnostic,
-              'evidence': 'none', 'authenticated_wifi_clients': 0, 'recent_wifi_clients': 0}
-    sources = []
-    for source in (_routed_clients, _collector_traffic):
-        try:
-            result = source(trusted, now)
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            continue
-        if result is not None:
-            sources.append(result)
-    if sources:
-        sample['evidence'] = '+'.join(name for name, _, _ in sources)
-        busy = [quiet_for for _, active, quiet_for in sources if active]
-        if busy:
-            sample.update(meaningful_traffic=True, quiet_for_seconds=min(busy))
+              'authenticated_wifi_clients': 0, 'recent_wifi_clients': 0,
+              'accounting_active_users': 0, 'evidence': []}
+    busy_quiet_for = []
+    try:
+        wifi = _wifi_stations(run, trusted)
+        sample['evidence'].append('wifi')
+        sample.update(authenticated_wifi_clients=wifi['authenticated'], recent_wifi_clients=wifi['recent'])
+        if wifi['recent']:
+            busy_quiet_for.append(wifi['quiet_for'])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        sample['wifi_diagnostic'] = str(error)[:160]
+    try:
+        users, age = _accounting(run, trusted)
+        sample['evidence'].append('accounting')
+        sample['accounting_active_users'] = users
+        if users:
+            busy_quiet_for.append(max(0, age - 60))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        sample['accounting_diagnostic'] = str(error)[:160]
+    if busy_quiet_for:
+        sample.update(meaningful_traffic=True, quiet_for_seconds=min(busy_quiet_for))
     return sample
 
 
-def _read_json(trusted, path):
-    path = trusted(path)
-    if path.stat().st_size > 1048576:
-        raise ValueError('Oversized activity evidence')
-    data = json.loads(path.read_text())
-    if not isinstance(data, dict):
-        raise ValueError('Invalid activity evidence')
-    return data
+def _wifi_stations(run, trusted):
+    """Authenticated Wi-Fi stations and how many sent a frame in the last two minutes."""
+    ndsctl = _tool('ndsctl', trusted, NDSCTL_CANDIDATES)
+    iw = _tool('iw', trusted, ('/usr/sbin/iw', '/usr/bin/iw'))
+    status = run([ndsctl, 'status'], 5)
+    if status['exit_code'] != 0:
+        raise ValueError('openNDS status is unavailable')
+    interface = _interface(status['output'])
+    clients = run([ndsctl, 'json'], 5)
+    if clients['exit_code'] != 0:
+        raise ValueError('openNDS client list is unavailable')
+    authenticated = _authenticated_macs(clients['output'])
+    stations = run([iw, 'dev', interface, 'station', 'dump'], 5)
+    if stations['exit_code'] != 0:
+        raise ValueError('Wi-Fi station activity is unavailable')
+    activity = _station_inactivity(stations['output'])
+    ages = [activity[mac] // 1000 for mac in authenticated if mac in activity]
+    recent = [age for age in ages if age < IDLE_SECONDS]
+    return {'authenticated': len(ages), 'recent': len(recent),
+            'quiet_for': min(recent) if recent else IDLE_SECONDS}
 
 
-def _routed_clients(trusted, now):
-    """('routed_clients', active, quiet_for) from unit_activity.py state, or None if stale."""
-    state = _read_json(trusted, UNIT_ACTIVITY)
-    at = state.get('at')
-    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-    if type(at) not in (int, float) or not 0 <= now - at <= UNIT_ACTIVITY_MAX_AGE or state.get('boot') != boot:
-        return None
-    stamps = [t for t in (state.get('active') or {}).values()
-              if type(t) in (int, float) and 0 <= now - t < UNIT_ACTIVITY_WINDOW]
-    return ('routed_clients', bool(stamps), int(now - max(stamps)) if stamps else IDLE_SECONDS)
-
-
-def _collector_traffic(trusted, now):
-    """('traffic', active, quiet_for) from the activity collector, or None if stale."""
-    traffic = _read_json(trusted, TRAFFIC_EVIDENCE)
-    checked = traffic.get('checked_at')
-    if type(checked) not in (int, float) or not 0 <= now - checked <= TRAFFIC_EVIDENCE_MAX_AGE:
-        return None
-    active = traffic.get('meaningful_traffic') is True
-    quiet_for = traffic.get('quiet_for_seconds', 0)
-    return ('traffic', active, quiet_for if active and type(quiet_for) in (int, float) and quiet_for >= 0 else 0)
+def _accounting(run, trusted):
+    """(logged-in users with recent data use, seconds since the newest usage minute began)."""
+    client = _tool('mariadb', trusted, MARIADB_CANDIDATES)
+    result = run([client, '-N', '-B', 'taransvar', '-e', ACCOUNTING_SQL], 10)
+    if result['exit_code'] != 0:
+        raise ValueError('Hotspot accounting is unavailable')
+    fields = result['output'].split()
+    if len(fields) != 2:
+        raise ValueError('Unexpected accounting answer')
+    users, age = int(fields[0]), int(fields[1])
+    if users < 0 or (users and age < 0):
+        raise ValueError('Invalid accounting answer')
+    return users, age

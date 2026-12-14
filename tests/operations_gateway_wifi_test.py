@@ -14,40 +14,37 @@ def station_dump(inactive_ms):
     return 'Station aa:bb:cc:dd:ee:01 (on wlan0)\n\tinactive time:\t%d ms\n' % inactive_ms
 
 
-class GatewayWifiSampleTest(unittest.TestCase):
+class GatewayActivityTest(unittest.TestCase):
+    """Only logged-in users count; missing or unreadable sources never mean busy."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        self.saved = (wifi.NDSCTL_CANDIDATES, wifi.TRAFFIC_EVIDENCE, wifi.UNIT_ACTIVITY)
-        wifi.TRAFFIC_EVIDENCE = self.dir / 'activity.json'
-        wifi.UNIT_ACTIVITY = self.dir / 'unit-activity.json'
-        self.boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        self.saved = (wifi.NDSCTL_CANDIDATES, wifi._tool)
+        self.installed = {}
 
     def tearDown(self):
-        wifi.NDSCTL_CANDIDATES, wifi.TRAFFIC_EVIDENCE, wifi.UNIT_ACTIVITY = self.saved
+        wifi.NDSCTL_CANDIDATES, wifi._tool = self.saved
         self.tmp.cleanup()
 
-    def routed(self, at, active, boot=None):
-        import json
-        wifi.UNIT_ACTIVITY.write_text(json.dumps(
-            {'boot': boot or self.boot, 'at': at, 'flows': {}, 'active': active}))
+    def install(self, *names):
+        for name in names:
+            path = self.dir / name
+            path.write_text('#!/bin/sh\n')
+            path.chmod(0o755)
+            self.installed[name] = str(path)
+        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'ndsctl'),)
 
-    def no_hotspot(self):
-        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
+        def tool(name, trusted, candidates):
+            if name not in self.installed:
+                raise ValueError(name + ' is unavailable')
+            return self.installed[name]
+        wifi._tool = tool
 
-    def traffic(self, checked_at, meaningful):
-        import json
-        wifi.TRAFFIC_EVIDENCE.write_text(json.dumps(
-            {'checked_at': checked_at, 'meaningful_traffic': meaningful, 'quiet_for_seconds': 0}))
-
-    def tool(self, name, mode=0o755):
-        path = self.dir / name
-        path.write_text('#!/bin/sh\n')
-        path.chmod(mode)
-        return str(path)
-
-    def runner(self, inactive_ms, nds_exit=0):
+    def runner(self, inactive_ms=300000, nds_exit=0, accounting='0\t-1\n', db_exit=0):
         def run(cmd, timeout):
+            if cmd[0].endswith('mariadb'):
+                return {'exit_code': db_exit, 'output': accounting}
             if cmd[1:] == ['status']:
                 return {'exit_code': nds_exit, 'output': STATUS}
             if cmd[1:] == ['json']:
@@ -55,116 +52,61 @@ class GatewayWifiSampleTest(unittest.TestCase):
             return {'exit_code': 0, 'output': station_dump(inactive_ms)}
         return run
 
-    def with_tools(self):
-        ndsctl = self.tool('ndsctl')
-        iw = self.tool('iw')
-        wifi.NDSCTL_CANDIDATES = (ndsctl,)
-        original = wifi._tool
-        wifi._tool = lambda name, trusted, candidates: ndsctl if name == 'ndsctl' else iw
-        self.addCleanup(setattr, wifi, '_tool', original)
+    def sample(self, **kwargs):
+        return wifi.sample(self.runner(**kwargs), lambda path: path, now=1000)
 
-    def test_gateway_without_opennds_is_quiet(self):
-        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
-        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+    def assertQuiet(self, sample):
         self.assertTrue(sample['complete'])
         self.assertFalse(sample['meaningful_traffic'])
-        self.assertFalse(sample['hotspot_installed'])
-        self.assertEqual(sample['evidence'], 'none')
         self.assertGreaterEqual(sample['quiet_for_seconds'], wifi.IDLE_SECONDS)
         self.assertEqual(sample['activity_policy'], 'gateway_authenticated_wifi_only')
 
-    def test_installed_but_untrusted_ndsctl_is_quiet_without_evidence(self):
-        ndsctl = self.tool('ndsctl')
-        wifi.NDSCTL_CANDIDATES = (ndsctl,)
+    def test_nothing_readable_is_quiet(self):
+        self.install()
+        sample = self.sample()
+        self.assertQuiet(sample)
+        self.assertEqual(sample['evidence'], [])
+        self.assertFalse(sample['hotspot_installed'])
 
-        def untrusted(path):
-            if path == wifi.TRAFFIC_EVIDENCE:
-                return path
-            raise ValueError('not root-owned')
-        sample = wifi.sample(self.runner(0), untrusted, now=1000)
-        self.assertTrue(sample['complete'])
-        self.assertFalse(sample['meaningful_traffic'])
-        self.assertEqual(sample['hotspot_activity'], 'unavailable')
-        self.assertEqual(sample['evidence'], 'none')
-
-    def test_failing_ndsctl_is_quiet_without_evidence(self):
-        self.with_tools()
-        sample = wifi.sample(self.runner(0, nds_exit=1), lambda path: path, now=1000)
-        self.assertTrue(sample['complete'])
-        self.assertFalse(sample['meaningful_traffic'])
-
-    def test_unreadable_hotspot_with_fresh_traffic_is_busy(self):
-        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
-        self.traffic(990, True)
-        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+    def test_vpn_gateway_with_active_logged_in_user_is_busy(self):
+        self.install('mariadb')
+        sample = self.sample(accounting='1\t70\n')
         self.assertTrue(sample['meaningful_traffic'])
-        self.assertEqual(sample['evidence'], 'traffic')
+        self.assertEqual(sample['accounting_active_users'], 1)
+        self.assertEqual(sample['quiet_for_seconds'], 10)
+        self.assertEqual(sample['evidence'], ['accounting'])
 
-    def test_unreadable_hotspot_with_quiet_traffic_is_quiet(self):
-        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
-        self.traffic(990, False)
-        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
-        self.assertFalse(sample['meaningful_traffic'])
-        self.assertEqual(sample['evidence'], 'traffic')
+    def test_vpn_gateway_without_active_logged_in_user_is_quiet(self):
+        self.install('mariadb')
+        sample = self.sample(accounting='0\t-1\n')
+        self.assertQuiet(sample)
+        self.assertEqual(sample['evidence'], ['accounting'])
 
-    def test_stale_or_broken_traffic_evidence_is_ignored(self):
-        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
-        self.traffic(1000 - wifi.TRAFFIC_EVIDENCE_MAX_AGE - 1, True)
-        self.assertFalse(wifi.sample(self.runner(0), lambda path: path, now=1000)['meaningful_traffic'])
-        wifi.TRAFFIC_EVIDENCE.write_text('not json')
-        self.assertFalse(wifi.sample(self.runner(0), lambda path: path, now=1000)['meaningful_traffic'])
+    def test_unreadable_accounting_is_quiet(self):
+        self.install('mariadb')
+        self.assertQuiet(self.sample(db_exit=1))
+        self.assertQuiet(self.sample(accounting='garbage'))
 
-    def test_routed_client_in_last_five_minutes_is_busy(self):
-        self.no_hotspot()
-        self.routed(990, {'10.8.0.2': 1000 - 200})
-        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+    def test_recent_authenticated_wifi_client_is_busy(self):
+        self.install('ndsctl', 'iw', 'mariadb')
+        sample = self.sample(inactive_ms=5000)
         self.assertTrue(sample['meaningful_traffic'])
-        self.assertEqual(sample['evidence'], 'routed_clients')
-        self.assertEqual(sample['quiet_for_seconds'], 200)
+        self.assertEqual(sample['recent_wifi_clients'], 1)
+        self.assertEqual(sample['evidence'], ['wifi', 'accounting'])
 
-    def test_no_recent_routed_client_is_quiet(self):
-        self.no_hotspot()
-        self.routed(990, {'10.8.0.2': 1000 - 400})
-        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
-        self.assertFalse(sample['meaningful_traffic'])
-        self.assertEqual(sample['evidence'], 'routed_clients')
+    def test_idle_wifi_client_and_no_accounting_use_is_quiet(self):
+        self.install('ndsctl', 'iw', 'mariadb')
+        self.assertQuiet(self.sample(inactive_ms=300000))
 
-    def test_stale_or_other_boot_routed_state_is_ignored(self):
-        self.no_hotspot()
-        self.routed(1000 - wifi.UNIT_ACTIVITY_MAX_AGE - 1, {'10.8.0.2': 999})
-        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
-        self.assertFalse(sample['meaningful_traffic'])
-        self.assertEqual(sample['evidence'], 'none')
-        self.routed(990, {'10.8.0.2': 999}, boot='another-boot')
-        self.assertFalse(wifi.sample(self.runner(0), lambda path: path, now=1000)['meaningful_traffic'])
+    def test_accounting_use_counts_even_when_wifi_is_idle(self):
+        self.install('ndsctl', 'iw', 'mariadb')
+        self.assertTrue(self.sample(inactive_ms=300000, accounting='2\t30\n')['meaningful_traffic'])
 
-    def test_either_source_showing_activity_is_busy(self):
-        self.no_hotspot()
-        self.routed(990, {})
-        self.traffic(990, True)
-        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
-        self.assertTrue(sample['meaningful_traffic'])
-        self.assertEqual(sample['evidence'], 'routed_clients+traffic')
-
-    def test_live_hotspot_takes_precedence_over_traffic(self):
-        self.with_tools()
-        self.traffic(990, True)
-        sample = wifi.sample(self.runner(300000), lambda path: path, now=1000)
-        self.assertFalse(sample['meaningful_traffic'])
-        self.assertTrue(sample['hotspot_installed'])
-
-    def test_recent_hotspot_client_is_active(self):
-        self.with_tools()
-        sample = wifi.sample(self.runner(5000), lambda path: path, now=1000)
-        self.assertTrue(sample['complete'])
-        self.assertTrue(sample['meaningful_traffic'])
-        self.assertTrue(sample['hotspot_installed'])
-
-    def test_idle_hotspot_client_is_quiet(self):
-        self.with_tools()
-        sample = wifi.sample(self.runner(300000), lambda path: path, now=1000)
-        self.assertTrue(sample['complete'])
-        self.assertFalse(sample['meaningful_traffic'])
+    def test_failing_opennds_is_quiet_without_accounting_use(self):
+        self.install('ndsctl', 'iw', 'mariadb')
+        sample = self.sample(nds_exit=1)
+        self.assertQuiet(sample)
+        self.assertIn('wifi_diagnostic', sample)
 
 
 if __name__ == '__main__':
