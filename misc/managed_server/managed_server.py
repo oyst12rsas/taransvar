@@ -9,7 +9,9 @@ paired-phone connection as the AI server's alerts:
            roles, writes status.json and adds an alert when a state changes.
   serve    unprivileged HTTPS service: serves both to paired phones, and the
            pairing page. It cannot run checks or change the root-owned files.
-  pair / devices / revoke / status / roles / configure   owner commands.
+  pair / devices / revoke / allow / operations / status / roles / configure   owner commands.
+
+Cases and approved repairs are in server_operations.py, a separate root program.
 
 A role is a JSON file with typed checks (see docs/MANAGED_SERVER.md). Roles
 cannot contain shell commands, so adding one does not add a way to run code.
@@ -47,6 +49,7 @@ WEB = Path(os.environ.get("TARASEC_SERVER_WEB", "/var/lib/tarasec-server-web")) 
 GROUP = "tarasec-server"
 
 SCHEMA = "tarasec.server_status.v1"
+OPERATIONS_SCHEMA = "tarasec.server_operations.v1"
 STATES = ("ok", "warn", "fail", "unknown")
 NAME = re.compile(r"[A-Za-z0-9 ._-]{1,40}")            # what the app accepts as a source name
 ROLE = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -62,6 +65,9 @@ DEFAULT_PORT = 8450                                  # the app tries this port b
 PAIR_SECONDS = 600
 MAX_BAD_CODES = 20
 MAX_CONNECTIONS = 16
+CHOICES = ("run", "no", "never")
+UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")   # start of every P-256 public key
 
 
 class ConfigError(Exception):
@@ -93,21 +99,46 @@ def write_json(path, value, mode=0o640, group=True):
         raise
 
 
-def read_devices():
+def read_web(name):
     """The web service owns this file, so root must not trust or follow it blindly."""
     try:
-        fd = os.open(WEB / "devices.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(WEB / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return {}
     with os.fdopen(fd, "rb") as handle:
         try:
-            devices = json.loads(handle.read(65536))
-        except (ValueError, OSError):
+            value = json.loads(handle.read(65536))
+        except (ValueError, OSError, RecursionError):
             return {}
-    if not isinstance(devices, dict):
-        return {}
-    return {k: v for k, v in devices.items()
+    return value if isinstance(value, dict) else {}
+
+
+def read_devices():
+    return {k: v for k, v in read_web("devices.json").items()
             if re.fullmatch(r"[0-9a-f]{64}", k) and isinstance(v, dict)}
+
+
+# ---- approvals from phones -----------------------------------------------------------------------
+
+def valid_key(key):
+    """Base64 of an uncompressed P-256 public key, and nothing else."""
+    try:
+        raw = base64.b64decode(key, validate=True)
+    except (ValueError, TypeError):
+        return False
+    return len(raw) == 91 and raw.startswith(P256)
+
+
+def key_code(key):
+    """What the phone shows for its key and the owner types on the server: 80 bits."""
+    digest = hashlib.sha256(base64.b64decode(key)).digest()
+    text = base64.b32encode(digest[:10]).decode()
+    return "-".join(text[i:i + 4] for i in range(0, 16, 4))
+
+
+def decision_text(pin, ask, argv_hash, choice):
+    """What the phone signs. The hash is made from the command the phone showed."""
+    return "\n".join(("tarasec-decision-v1", pin, ask, argv_hash, choice))
 
 
 # ---- roles and configuration ---------------------------------------------------------------------
@@ -258,6 +289,8 @@ def configure(name, bind, port, roles, values, unset=()):
     if required:
         raise ConfigError("set these with --set name=value: " + ", ".join(required))
     config = {"schema": 1, "name": name, "bind": bind, "port": port, "roles": roles, "settings": settings}
+    if old.get("operations"):
+        config["operations"] = old["operations"]
     write_json(ETC / "config.json", config)
     return config
 
@@ -577,17 +610,43 @@ class Phones:
         return {"token": token, "name": name, "proof": proof(key, "server", nonce, self.pin, token, name)}
 
     def authorized(self, header, now=None):
+        """The device id of this phone, or None."""
         if not header.startswith("Bearer "):
-            return False
+            return None
         now = now or time.time()
         digest = sha(header[7:])
         with self.lock:
             devices = read_devices()
             if digest not in devices or digest in (read_json(STATE / "revoked.json", []) or []):
-                return False
+                return None
             if now - devices[digest].get("last_seen", 0) > 300:
                 devices[digest]["last_seen"] = int(now)
                 write_json(WEB / "devices.json", devices, 0o600, group=False)
+        return digest
+
+    def save_key(self, device, key):
+        """The phone's approval key. It has no effect until the owner allows it on the server."""
+        if not valid_key(key):
+            return False
+        with self.lock:
+            devices = read_devices()
+            if device not in devices:
+                return False
+            devices[device]["key"] = key
+            write_json(WEB / "devices.json", devices, 0o600, group=False)
+        return True
+
+    def save_decision(self, device, ask, choice, signature):
+        """Passes a decision on to the root program, which checks the signature itself."""
+        if not UUID.fullmatch(ask) or choice not in CHOICES or not 0 < len(signature) <= 200:
+            return False
+        open_asks = {a["id"] for a in current_operations().get("asks", [])}
+        if ask not in open_asks:
+            return False
+        with self.lock:
+            decisions = {k: v for k, v in read_web("decisions.json").items() if k in open_asks}
+            decisions[ask] = {"device": device, "choice": choice, "signature": signature}
+            write_json(WEB / "decisions.json", decisions, 0o600, group=False)
         return True
 
 
@@ -599,6 +658,17 @@ def current_status(now=None):
     age = int(now) - int(status.get("generated", 0))
     # A time in the future means a wrong clock somewhere, which is not fresh either.
     return {**status, "age_seconds": max(0, age), "stale": age > STALE_SECONDS or age < -60}
+
+
+def current_operations(now=None):
+    """Cases and open questions. Mode "off" if the owner has not turned server operations on."""
+    if (read_json(ETC / "config.json", {}) or {}).get("operations") is None:
+        return {"schema": OPERATIONS_SCHEMA, "mode": "off", "cases": [], "asks": []}
+    value = read_json(STATE / "operations.json")
+    if not isinstance(value, dict):
+        return {"schema": OPERATIONS_SCHEMA, "mode": "starting", "cases": [], "asks": []}
+    age = int(now or time.time()) - int(value.get("generated", 0))
+    return {**value, "stale": age > STALE_SECONDS or age < -60}
 
 
 def feed(after):
@@ -658,11 +728,16 @@ def make_handler(phones, name):
                 # Lets the app recognise this kind of server from its address alone.
                 self.json(200, {"schema": "tarasec.server_info.v1", "name": name})
                 return
-            if url.path not in ("/notifications", "/server-status"):
+            if url.path not in ("/notifications", "/server-status", "/operations"):
                 self.json(404, {"error": "Not found"})
                 return
-            if not phones.authorized(self.headers.get("Authorization", "")):
+            device = phones.authorized(self.headers.get("Authorization", ""))
+            if not device:
                 self.json(401, {"error": "Unauthorized"})
+                return
+            if url.path == "/operations":
+                allowed = (read_json(STATE / "approvers.json", {}) or {}).get(device)
+                self.json(200, {**current_operations(), "allowed_key": key_code(allowed["key"]) if allowed else None})
                 return
             status = current_status()
             if url.path == "/server-status":
@@ -680,7 +755,7 @@ def make_handler(phones, name):
             self.json(200, result)
 
         def do_POST(self):
-            if self.path not in ("/pair", "/pair-app"):
+            if self.path not in ("/pair", "/pair-app", "/operations/key", "/operations/decision"):
                 self.json(404, {"error": "Not found"})
                 return
             try:
@@ -691,6 +766,17 @@ def make_handler(phones, name):
                 self.json(400, {"error": "Bad request size"})
                 return
             form = parse_qs(self.rfile.read(length).decode("ascii", "replace"))
+            if self.path.startswith("/operations/"):
+                device = phones.authorized(self.headers.get("Authorization", ""))
+                if not device:
+                    self.json(401, {"error": "Unauthorized"})
+                elif self.path == "/operations/key":
+                    saved = phones.save_key(device, form.get("key", [""])[0])
+                    self.json(200 if saved else 400, {"ok": saved})
+                else:
+                    saved = phones.save_decision(device, *(form.get(k, [""])[0] for k in ("ask", "choice", "signature")))
+                    self.json(200 if saved else 409, {"ok": saved})
+                return
             if self.path == "/pair-app":
                 result = phones.pair_app(form.get("nonce", [""])[0], form.get("proof", [""])[0])
                 if result:
@@ -817,10 +903,11 @@ def command_pair(args):
 def command_devices(args):
     revoked = read_json(STATE / "revoked.json", []) or []
     rows = [(k, v) for k, v in read_devices().items() if k not in revoked]
+    approvers = read_json(STATE / "approvers.json", {}) or {}
     for key, value in rows:
         created, seen = (time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t)) if isinstance(t, int) and t else "never"
                          for t in (value.get("created"), value.get("last_seen")))
-        print(f"{key[:12]}  paired {created}  last seen {seen}")
+        print(f"{key[:12]}  paired {created}  last seen {seen}" + ("  may approve repairs" if key in approvers else ""))
     if not rows:
         print("No phones are connected. Connect one with: sudo tarasec-server pair")
 
@@ -830,7 +917,48 @@ def command_revoke(args):
     if len(args.device) < 6 or len(matches) != 1:
         raise ConfigError("give the id of one phone from: sudo tarasec-server devices")
     write_json(STATE / "revoked.json", sorted(set(read_json(STATE / "revoked.json", []) or []) | set(matches)))
-    print("This phone can no longer connect.")
+    approvers = read_json(STATE / "approvers.json", {}) or {}
+    if approvers.pop(matches[0], None):
+        write_json(STATE / "approvers.json", approvers)
+    print("This phone can no longer connect or approve repairs.")
+
+
+def command_allow(args):
+    """The owner types the code from the phone, so the web service cannot slip in a key of its own."""
+    typed = re.sub(r"[^A-Z2-7]", "", args.code.upper())
+    revoked = read_json(STATE / "revoked.json", []) or []
+    for device, value in read_devices().items():
+        key = value.get("key")
+        if device not in revoked and valid_key(key) and key_code(key).replace("-", "") == typed:
+            approvers = read_json(STATE / "approvers.json", {}) or {}
+            approvers[device] = {"key": key, "allowed": int(time.time())}
+            write_json(STATE / "approvers.json", approvers)
+            print(f"Phone {device[:12]} may now approve repairs on this server.")
+            return
+    raise ConfigError("no connected phone has this code; open the server in the app and use the code shown there")
+
+
+def command_operations(args):
+    config = load_config()
+    if args.mode:
+        if args.mode == "off":
+            config.pop("operations", None)
+        else:
+            config["operations"] = args.mode
+        write_json(ETC / "config.json", config)
+        timer = "tarasec-server-operations.timer"
+        action = ["disable", "--now", timer] if args.mode == "off" else ["enable", "--now", timer]
+        if subprocess.run(["systemctl", *action]).returncode:
+            raise ConfigError(f"could not change {timer}")
+        if args.mode == "off":
+            (STATE / "operations.json").unlink(missing_ok=True)
+    print({None: "Server operations are off.",
+           "inspect": "Server operations: inspect. Problems and suggested repairs are shown; nothing is changed.",
+           "approve": "Server operations: approve. A repair runs only after you approve it on an allowed phone.",
+           }[config.get("operations")])
+    for case in current_operations().get("cases", []):
+        if case["status"] == "open":
+            print(f"  {case['title']} ({case['detail']})")
 
 
 def command_status(args):
@@ -869,6 +997,9 @@ def main():
         sub.add_parser(name, help=text)
     sub.add_parser("status", help="show the latest status").add_argument("--json", action="store_true")
     sub.add_parser("revoke", help="disconnect a phone").add_argument("device")
+    sub.add_parser("allow", help="let a phone approve repairs").add_argument("code", help="shown in the app")
+    sub.add_parser("operations", help="show or set the mode of server operations").add_argument(
+        "mode", nargs="?", choices=("off", "inspect", "approve"))
     p = sub.add_parser("configure", help="used by setup_managed_server.sh")
     for option in ("--name", "--port"):
         p.add_argument(option)
