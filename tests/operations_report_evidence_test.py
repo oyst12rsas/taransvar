@@ -138,8 +138,9 @@ class ProcessTests(unittest.TestCase):
 
 class Opener:
     """A fake dispatcher."""
-    def __init__(self, evidence_status=202):
+    def __init__(self, evidence_status=202, evidence_error='Unknown path'):
         self.evidence_status, self.sent, self.round = evidence_status, [], 0
+        self.evidence_error = evidence_error
 
     def open(self, request, timeout):
         path = request.full_url.split('example.test', 1)[1]
@@ -147,7 +148,8 @@ class Opener:
         self.sent.append((path, body))
         if path.endswith('/evidence'):
             if self.evidence_status != 202:
-                raise HTTPError(request.full_url, self.evidence_status, 'x', {}, None)
+                raise HTTPError(request.full_url, self.evidence_status, 'x', {},
+                                io.BytesIO(json.dumps({'error': self.evidence_error}).encode()))
             self.round = 2
             return io.BytesIO(b'{}')
         if path == '/reports':
@@ -196,6 +198,14 @@ class ClientTests(unittest.TestCase):
         self.run_client(Opener(evidence_status=404))
         self.assertEqual(len(list((self.base / 'results').glob('*.json'))), 1)
         self.assertTrue(any('diagnostic_waiting' in line for line in self.out))
+
+    def test_results_for_an_expired_report_are_dropped(self):
+        self.run_client(Opener())
+        request = json.loads(next((self.base / 'requests').glob('*.json')).read_text())
+        evidence.write_result(self.base, evidence._request(request), 'refused')
+        self.run_client(Opener(evidence_status=404, evidence_error='Report or topic not found'))
+        self.assertFalse(list((self.base / 'results').glob('*.json')))
+        self.assertTrue(any('diagnostic_rejected' in line for line in self.out))
 
 
 if __name__ == '__main__':
