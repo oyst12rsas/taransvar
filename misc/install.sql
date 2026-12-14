@@ -776,8 +776,15 @@ WHERE emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL
   AND credentialHash IS NOT NULL AND rejectedTime IS NULL;
 UPDATE setup SET dbVersion = 107;
 
+#version 108 (261214)
+# One hack report per incident: a repeat from the same reporter about the same
+# source and category refreshes lastSeen on the existing report (report.php and
+# taralink insertHackReport). This index keeps that lookup off a full scan.
+CREATE INDEX IF NOT EXISTS idx_hackreport_incident ON hackReport (ip, sentByIp, hrCategory, lastSeen);
+UPDATE setup SET dbVersion = 108;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 108;
+#update setup set dbVersion = 109;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
