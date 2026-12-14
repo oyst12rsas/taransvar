@@ -15,6 +15,12 @@ NDSCTL_CANDIDATES = ('/usr/bin/ndsctl', '/usr/sbin/ndsctl')
 # Traffic evidence written by the activity collector (operations_activity.py).
 TRAFFIC_EVIDENCE = Path('/run/tarasec-operations/activity.json')
 TRAFFIC_EVIDENCE_MAX_AGE = 120
+# Routed client activity kept by unit_activity.py (run every minute by
+# crontasks.pl): the same evidence as the central "Active clients" column,
+# i.e. routed connections whose packet count rose in the last five minutes.
+UNIT_ACTIVITY = Path('/run/tarasec-unit-activity.json')
+UNIT_ACTIVITY_MAX_AGE = 130
+UNIT_ACTIVITY_WINDOW = 300
 
 
 def is_gateway(trusted):
@@ -116,8 +122,9 @@ def sample(run, trusted, now=None):
     A gateway is busy when an authenticated, associated Wi-Fi station has sent
     a frame in the preceding two minutes. When the hotspot cannot be read
     (no openNDS, e.g. a WireGuard-only gateway, or ndsctl/iw failing), fresh
-    traffic evidence from the activity collector decides instead; with no such
-    evidence the gateway is quiet. An unreadable source is never a blocker.
+    routed client activity (unit_activity.py, as reported centrally as "Active
+    clients") or activity-collector traffic evidence decides instead; with no
+    such evidence the gateway is quiet. An unreadable source is never a blocker.
     """
     now = time.time() if now is None else now
     try:
@@ -149,26 +156,57 @@ def sample(run, trusted, now=None):
 
 
 def _without_hotspot(trusted, now, diagnostic):
-    """Quiet unless fresh traffic evidence shows meaningful client traffic."""
+    """Quiet unless fresh evidence shows client traffic being routed."""
     sample = {'checked_at': now, 'complete': True, 'active_demo': False,
               'meaningful_traffic': False, 'quiet_for_seconds': IDLE_SECONDS,
               'activity_policy': 'gateway_authenticated_wifi_only',
               'hotspot_installed': any(os.path.lexists(c) for c in NDSCTL_CANDIDATES),
               'hotspot_activity': 'unavailable', 'diagnostic': diagnostic,
               'evidence': 'none', 'authenticated_wifi_clients': 0, 'recent_wifi_clients': 0}
-    try:
-        path = trusted(TRAFFIC_EVIDENCE)
-        if path.stat().st_size > 65536:
-            return sample
-        traffic = json.loads(path.read_text())
-        checked = traffic.get('checked_at')
-        if (type(checked) in (int, float) and 0 <= now - checked <= TRAFFIC_EVIDENCE_MAX_AGE
-                and traffic.get('meaningful_traffic') is True):
-            quiet_for = traffic.get('quiet_for_seconds', 0)
-            sample.update(meaningful_traffic=True, evidence='traffic',
-                          quiet_for_seconds=quiet_for if type(quiet_for) in (int, float) and quiet_for >= 0 else 0)
-        elif type(checked) in (int, float) and 0 <= now - checked <= TRAFFIC_EVIDENCE_MAX_AGE:
-            sample['evidence'] = 'traffic'
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
+    sources = []
+    for source in (_routed_clients, _collector_traffic):
+        try:
+            result = source(trusted, now)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue
+        if result is not None:
+            sources.append(result)
+    if sources:
+        sample['evidence'] = '+'.join(name for name, _, _ in sources)
+        busy = [quiet_for for _, active, quiet_for in sources if active]
+        if busy:
+            sample.update(meaningful_traffic=True, quiet_for_seconds=min(busy))
     return sample
+
+
+def _read_json(trusted, path):
+    path = trusted(path)
+    if path.stat().st_size > 1048576:
+        raise ValueError('Oversized activity evidence')
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError('Invalid activity evidence')
+    return data
+
+
+def _routed_clients(trusted, now):
+    """('routed_clients', active, quiet_for) from unit_activity.py state, or None if stale."""
+    state = _read_json(trusted, UNIT_ACTIVITY)
+    at = state.get('at')
+    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    if type(at) not in (int, float) or not 0 <= now - at <= UNIT_ACTIVITY_MAX_AGE or state.get('boot') != boot:
+        return None
+    stamps = [t for t in (state.get('active') or {}).values()
+              if type(t) in (int, float) and 0 <= now - t < UNIT_ACTIVITY_WINDOW]
+    return ('routed_clients', bool(stamps), int(now - max(stamps)) if stamps else IDLE_SECONDS)
+
+
+def _collector_traffic(trusted, now):
+    """('traffic', active, quiet_for) from the activity collector, or None if stale."""
+    traffic = _read_json(trusted, TRAFFIC_EVIDENCE)
+    checked = traffic.get('checked_at')
+    if type(checked) not in (int, float) or not 0 <= now - checked <= TRAFFIC_EVIDENCE_MAX_AGE:
+        return None
+    active = traffic.get('meaningful_traffic') is True
+    quiet_for = traffic.get('quiet_for_seconds', 0)
+    return ('traffic', active, quiet_for if active and type(quiet_for) in (int, float) and quiet_for >= 0 else 0)

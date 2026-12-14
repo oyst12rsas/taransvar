@@ -18,12 +18,22 @@ class GatewayWifiSampleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        self.saved = (wifi.NDSCTL_CANDIDATES, wifi.TRAFFIC_EVIDENCE)
+        self.saved = (wifi.NDSCTL_CANDIDATES, wifi.TRAFFIC_EVIDENCE, wifi.UNIT_ACTIVITY)
         wifi.TRAFFIC_EVIDENCE = self.dir / 'activity.json'
+        wifi.UNIT_ACTIVITY = self.dir / 'unit-activity.json'
+        self.boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
 
     def tearDown(self):
-        wifi.NDSCTL_CANDIDATES, wifi.TRAFFIC_EVIDENCE = self.saved
+        wifi.NDSCTL_CANDIDATES, wifi.TRAFFIC_EVIDENCE, wifi.UNIT_ACTIVITY = self.saved
         self.tmp.cleanup()
+
+    def routed(self, at, active, boot=None):
+        import json
+        wifi.UNIT_ACTIVITY.write_text(json.dumps(
+            {'boot': boot or self.boot, 'at': at, 'flows': {}, 'active': active}))
+
+    def no_hotspot(self):
+        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
 
     def traffic(self, checked_at, meaningful):
         import json
@@ -103,6 +113,38 @@ class GatewayWifiSampleTest(unittest.TestCase):
         self.assertFalse(wifi.sample(self.runner(0), lambda path: path, now=1000)['meaningful_traffic'])
         wifi.TRAFFIC_EVIDENCE.write_text('not json')
         self.assertFalse(wifi.sample(self.runner(0), lambda path: path, now=1000)['meaningful_traffic'])
+
+    def test_routed_client_in_last_five_minutes_is_busy(self):
+        self.no_hotspot()
+        self.routed(990, {'10.8.0.2': 1000 - 200})
+        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+        self.assertTrue(sample['meaningful_traffic'])
+        self.assertEqual(sample['evidence'], 'routed_clients')
+        self.assertEqual(sample['quiet_for_seconds'], 200)
+
+    def test_no_recent_routed_client_is_quiet(self):
+        self.no_hotspot()
+        self.routed(990, {'10.8.0.2': 1000 - 400})
+        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+        self.assertFalse(sample['meaningful_traffic'])
+        self.assertEqual(sample['evidence'], 'routed_clients')
+
+    def test_stale_or_other_boot_routed_state_is_ignored(self):
+        self.no_hotspot()
+        self.routed(1000 - wifi.UNIT_ACTIVITY_MAX_AGE - 1, {'10.8.0.2': 999})
+        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+        self.assertFalse(sample['meaningful_traffic'])
+        self.assertEqual(sample['evidence'], 'none')
+        self.routed(990, {'10.8.0.2': 999}, boot='another-boot')
+        self.assertFalse(wifi.sample(self.runner(0), lambda path: path, now=1000)['meaningful_traffic'])
+
+    def test_either_source_showing_activity_is_busy(self):
+        self.no_hotspot()
+        self.routed(990, {})
+        self.traffic(990, True)
+        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+        self.assertTrue(sample['meaningful_traffic'])
+        self.assertEqual(sample['evidence'], 'routed_clients+traffic')
 
     def test_live_hotspot_takes_precedence_over_traffic(self):
         self.with_tools()
