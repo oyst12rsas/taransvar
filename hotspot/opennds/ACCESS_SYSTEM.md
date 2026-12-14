@@ -40,9 +40,9 @@ The serving price and provider reward percentage are copied into `hotspotSession
 
 ## Reconnecting Wi-Fi clients
 
-Wi-Fi disconnect is not a subscriber logout by default. The gateway keeps the account session, and access refresh can restore the client's access at the same hotspot IP for 24 hours, provided the account remains enabled, in quota, and unexpired. The captive portal's explicit **Log out** action closes the session immediately.
+Wi-Fi disconnect is not a subscriber logout by default. After a successful local password login, the captive portal remembers the hotspot's per-SSID device MAC by default. Access refresh can then resume that same subscriber session when the device reconnects, including when DHCP assigns a different address, for up to 24 hours after its last activity. The subscriber must still be enabled, in quota, and unexpired. The captive portal's explicit **Log out** action removes the device binding and closes the session immediately. Unchecking **Keep me logged in on this device** skips the device binding; a first-time client still needs to log in or bind an account in the TaraSec app.
 
-An operator who requires a new login after every disconnect can set `TARASEC_LOGOUT_ON_DISCONNECT=1` in `/etc/tarasec/hotspot-session.conf`. Set `TARASEC_RECONNECT_GRACE_HOURS` there to a value from 1 to 720 to tune how long a disconnected login can resume. New installations default to disconnect logout off and a 24-hour reconnect grace.
+An operator who requires a new login after every disconnect can set `TARASEC_LOGOUT_ON_DISCONNECT=1` in `/etc/tarasec/hotspot-session.conf`. Set `TARASEC_RECONNECT_GRACE_HOURS` there to a value from 1 to 720 to tune how long a disconnected login can resume. New installations default to disconnect logout off and a 24-hour reconnect grace. The remembered device key is the private MAC address the phone presents for this SSID; devices configured to rotate that address may need to log in again.
 
 ## Settlement model
 
