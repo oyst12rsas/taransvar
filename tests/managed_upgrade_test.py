@@ -309,11 +309,27 @@ class ManagedTests(unittest.TestCase):
             with self.subTest(command),patch.object(m.os,'geteuid',return_value=0),\
                     patch.object(m,'private_json',return_value={'enabled':True}),\
                     patch.object(m,'STATE',self.root/'state'/'state.json'),\
+                    patch('standard_upgrade.MODE',self.root/'deployment-mode'),\
                     patch.object(m,'daily',side_effect=m.DailyBlocked('Source fetch',OSError('offline'))),\
                     patch.object(m,'scheduler_notice'),contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(m.main([command]),1)
                 self.assertIn('Daily maintenance blocked',out.getvalue())
                 self.assertEqual('--standalone' in out.getvalue(),expected)
+
+    def test_only_manual_managed_upgrade_defaults_missing_mode_to_demo(self):
+        mode = self.root / 'deployment-mode'
+        with patch.object(m.os, 'geteuid', return_value=0), \
+                patch.object(m, 'private_json', return_value={'enabled': True}), \
+                patch.object(m, 'STATE', self.root / 'state' / 'state.json'), \
+                patch('standard_upgrade.MODE', mode), \
+                patch.object(m, 'daily', return_value=0):
+            self.assertEqual(m.main(['daily']), 0)
+            self.assertFalse(mode.exists())
+            self.assertEqual(m.main(['manual']), 0)
+            self.assertEqual(mode.read_text(), 'demo\n')
+            mode.write_text('production\n')
+            self.assertEqual(m.main(['manual']), 0)
+            self.assertEqual(mode.read_text(), 'production\n')
 
     def test_manual_upgrade_reports_but_ignores_freeze(self):
         import contextlib,io

@@ -204,7 +204,8 @@ firewall plan plus verified recovery access.
 
 `/etc/tarasec-deployment-mode` is a root-owned, world-readable policy file with
 `demo` or `production`. Gatekeeper displays it. Legacy hosts without this file
-remain **unconfigured**, retaining previous demo behaviour until enrollment.
+retain previous demo behaviour while **unconfigured**. An owner-run managed
+upgrade initializes a missing file to **demo**. Existing mode files are preserved.
 Malformed/unreadable policy fails closed at guarded demo endpoints.
 
 Production disables demo API/controllers, including direct Gatekeeper demo

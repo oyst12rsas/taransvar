@@ -920,7 +920,17 @@ def main(argv=None):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'daily.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try: return daily(policy, manual=args.command == 'manual')
+        try:
+            if args.command == 'manual':
+                from standard_upgrade import MODE
+                try:
+                    with MODE.open('x') as mode:
+                        os.fchmod(mode.fileno(), 0o644)
+                        mode.write('demo\n')
+                    print('Deployment mode was unset; initialized to demo.')
+                except FileExistsError:
+                    pass
+            return daily(policy, manual=args.command == 'manual')
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'
