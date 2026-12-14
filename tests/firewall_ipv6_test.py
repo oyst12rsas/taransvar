@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class IPv6FirewallTests(unittest.TestCase):
-    def generate(self, **settings):
+    def generate(self, *, node_cleanup=False, **settings):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             command = folder / 'mock'
@@ -26,16 +26,16 @@ from pathlib import Path
 name=Path(sys.argv[0]).name
 if name=='wg':
     print(os.environ.get('WG_PORTS','wt0\\t56300\\nwg0\\t51820'))
-elif name=='ip6tables':
-    print(os.environ['INPUT_RULES'])
-elif name=='ip6tables-restore':
+elif name in ('iptables', 'ip6tables'):
+    print(os.environ.get('IPV4_RULES', '') if name == 'iptables' else os.environ['INPUT_RULES'])
+elif name.endswith('-restore'):
     rules=sys.stdin.read()
     with open(os.environ['CAPTURE'],'a') as out:
-        out.write(json.dumps({'args':sys.argv[1:],'rules':rules})+'\\n')
-    if '--test' in sys.argv and os.environ.get('FAIL_TEST')=='1': sys.exit(1)
+        out.write(json.dumps({'args':sys.argv[1:],'rules':rules,'family':name})+'\\n')
+    if '--test' in sys.argv and os.environ.get('FAIL_TEST')=='1' and name=='ip6tables-restore': sys.exit(1)
 ''')
             command.chmod(0o755)
-            for name in ['wg', 'ip6tables', 'ip6tables-restore']:
+            for name in ['wg', 'iptables', 'ip6tables', 'iptables-restore', 'ip6tables-restore']:
                 (folder / name).symlink_to(command)
             env = os.environ | dict(PATH=str(folder)+':'+os.environ['PATH'],
                 CAPTURE=str(folder/'capture'), WAN_INTERFACE='wt0', SSH_PORT='5822',
@@ -51,7 +51,12 @@ tarasec_ipv6_prepare
 trap 'rm -f "${TARASEC_IPV6_RULE_FILE:-}"' EXIT
 tarasec_ipv6_apply
 '''
-            result = subprocess.run(['bash','-c',script,'test',str(ROOT/'misc/firewall_ipv6.sh')],
+            args = ['bash', '-c', script, 'test', str(ROOT/'misc/firewall_ipv6.sh')]
+            if node_cleanup:
+                config = folder / 'tarasecfw.conf'
+                config.write_text('IS_GATEWAY=0\n')
+                args = ['bash', str(ROOT/'misc/firewall.sh'), '--remove-broad-vpn-input', str(config)]
+            result = subprocess.run(args,
                 env=env, capture_output=True, text=True)
             captured = [json.loads(line) for line in (folder/'capture').read_text().splitlines()] if (folder/'capture').exists() else []
             return result, captured
@@ -141,13 +146,37 @@ tarasec_ipv6_apply
         self.assertEqual(len(captured),1)
         self.assertIn('--test',captured[0]['args'])
 
+    def test_node_cleanup_validates_both_families_before_removing_only_blanket_rules(self):
+        broad = '-A INPUT -i wt0 -j ACCEPT'
+        acl = '-A INPUT -j NETBIRD-ACL-INPUT'
+        drop = '-A INPUT -i wt0 -j DROP'
+        rules = '\n'.join([broad, acl, '-A INPUT -i wt0 -p tcp --dport 443 -j ACCEPT', drop, broad])
+        result, captured = self.generate(node_cleanup=True, IPV4_RULES=rules, INPUT_RULES=rules)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [(c['family'], '--test' in c['args']) for c in captured],
+            [('iptables-restore', True), ('ip6tables-restore', True),
+             ('iptables-restore', False), ('ip6tables-restore', False)])
+        for call in captured:
+            self.assertEqual(call['rules'], '*filter\n' + ('-D' + broad[2:] + '\n') * 2 + 'COMMIT\n')
+
+        for ipv6, fail_test in [(rules.replace(acl, ''), '0'), (rules, '1')]:
+            result, captured = self.generate(
+                node_cleanup=True, IPV4_RULES=rules, INPUT_RULES=ipv6, FAIL_TEST=fail_test)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(all('--test' in c['args'] for c in captured))
+
+        result, captured = self.generate(node_cleanup=True, IPV4_RULES=drop, INPUT_RULES=drop)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(captured, [])
+
     def test_gateway_integration_preflights_before_ipv4_changes(self):
         script=(ROOT/'misc/firewall.sh').read_text()
         self.assertLess(script.index('tarasec_ipv6_prepare'),script.index('iptables -F'))
         self.assertLess(script.index('tarasec_ipv6_apply'),script.index('netfilter-persistent save'))
         self.assertLess(script.index('Node firewall logging installed'),script.index('source "$(dirname'))
-        self.assertLess(script.index('if [[ "$IPV6_ONLY" == 1 ]]'),script.index('iptables -F'))
-        isolated=script.split('if [[ "$IPV6_ONLY" == 1 ]]',1)[1].split('fi',1)[0]
+        self.assertLess(script.index('if [[ "$MODE" == "--ipv6-only" ]]'),script.index('iptables -F'))
+        isolated=script.split('if [[ "$MODE" == "--ipv6-only" ]]',1)[1].split('fi',1)[0]
         self.assertIn('tarasec_ipv6_apply',isolated)
         self.assertIn('exit 0',isolated)
         self.assertNotIn('netfilter-persistent',isolated)
