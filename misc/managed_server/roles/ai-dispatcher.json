@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "name": "ai-dispatcher",
+  "title": "AI dispatcher",
+  "description": "shared part of the AI roles; included automatically",
+  "settings": {
+    "dispatcher_unit": {"help": "systemd service of the dispatcher", "detect_unit": "server-ai-dispatcher@*.service", "required": true},
+    "dispatcher_url": {"help": "local address of the dispatcher", "default": "http://127.0.0.1:8090/"},
+    "model_url": {"help": "address of the Ollama server, for example http://10.0.0.5:11434"}
+  },
+  "checks": [
+    {"id": "service", "title": "Dispatcher", "kind": "unit", "unit": "{dispatcher_unit}"},
+    {"id": "answers", "title": "Dispatcher answers", "kind": "http", "url": "{dispatcher_url}", "expect": [200, 401, 404]},
+    {"id": "model_server", "title": "Model server", "kind": "http", "url": "{model_url}/api/version"}
+  ]
+}

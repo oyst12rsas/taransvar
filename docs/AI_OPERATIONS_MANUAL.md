@@ -37,6 +37,7 @@ tests passed. Each applicable capability needs a reviewed procedure record.
 | Local manager | Enrolled nodes | Fresh local assessment and approval-service connection | misc/install_agent_approvals.sh |
 | SSH | Managed nodes | Effective auth, IPv4/IPv6 filtering, login report and verified recovery | misc/setup_ssh_honeypot.sh, misc/install_ssh_login_report.sh |
 | App management | App-enabled | Node identity, manager login, current status/assessment | misc/setup_node_app_services.sh |
+| Special server status | AI, mail, log archive and similar servers without the web app | `tarasec-server status` is fresh; a paired phone receives it | misc/setup_managed_server.sh, docs/MANAGED_SERVER.md |
 | Partner observation | Configured participants | Incident received, distributed and restrictions observed | misc/install_partner_observation.sh |
 | Hotspot | Explicitly enabled hotspot | Real-client DHCP, TaraSec portal, access, quota, Internet and logout | misc/setupWifiNicAsHotspot.pl, misc/install_opennds.sh |
 | Demos | Explicit test participants | Expected start, observations, release/cleanup for each enabled demo | docs/DEMO5_PARTNER_CONTAINMENT.md and demo routines |
