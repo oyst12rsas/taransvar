@@ -97,10 +97,14 @@ LOCK_WAIT_SECONDS = 120
 class Busy(Exception): pass
 
 
-def busy_notice(reason):
+def busy_notice(reason, quiet_wait=False):
     # Busy is never a failure: it does not hold other machines, and is retried in an hour.
-    scheduler_notice('waiting', reason, retry_at=time.time()+BUSY_RETRY_SECONDS)
-    print('Daily upgrade busy, retrying in one hour: '+reason)
+    # quiet_wait: busy because of local activity. The minute check then starts the upgrade in
+    # the first quiet minute, at any time of day, instead of waiting for the hourly retry.
+    scheduler_notice('waiting', reason, retry_at=time.time()+BUSY_RETRY_SECONDS,
+                     **({'waiting_for_quiet': True} if quiet_wait else {}))
+    print('Daily upgrade busy, retrying at the first quiet minute (at the latest in one hour): '+reason
+          if quiet_wait else 'Daily upgrade busy, retrying in one hour: '+reason)
 
 
 def wait_for_lock(lock):
@@ -112,12 +116,22 @@ def wait_for_lock(lock):
             time.sleep(1)
 
 
-def retry_when_due():
-    """Called by the minute health check: start the daily service once when a busy retry is due."""
+def retry_when_due(policy=None):
+    """Called by the minute health check: start the daily service once when a busy retry is due.
+
+    A wait for local quiet does not have to sit out the hour: whenever the same local quiet check
+    the daily run uses passes, the upgrade starts at once. People may be busy all night, and a
+    quiet afternoon (everyone at work or school, a link down) is as good a time as 03:00."""
     try: scheduler = json.loads(STATE.read_text()).get('managed_upgrade', {}).get('scheduler', {})
     except (OSError, ValueError): return False
     due = scheduler.get('retry_at')
-    if scheduler.get('status') != 'waiting' or type(due) not in (int, float) or time.time() < due: return False
+    if scheduler.get('status') != 'waiting' or type(due) not in (int, float): return False
+    if time.time() < due:
+        if scheduler.get('waiting_for_quiet') is not True or policy is None: return False
+        try:
+            if not quiet(policy): return False
+        except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError):
+            return False
     # Claim it first, so a run which ends without a new notice is not started every minute.
     scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300])
     subprocess.run(['systemctl', 'start', '--no-block', 'tarasec-managed-upgrade.service'], check=False)
@@ -721,7 +735,7 @@ def daily(policy, *, manual=False):
     gateway = is_gateway(trusted)
     unblocked = (manual or test_unit) and not gateway
     if not unblocked and not daily_step('Local activity evidence',quiet,policy):
-        busy_notice('Waiting for quiet activity and inactive sessions')
+        busy_notice('Waiting for quiet activity and inactive sessions', quiet_wait=True)
         return 0
     if manual and collab_frozen(policy):
         # The owner asked for this run: an open freeze is reported, not obeyed.
@@ -754,7 +768,7 @@ def daily(policy, *, manual=False):
             standalone_hint(manual)
             return 0
         if not unblocked and not daily_step('Local activity recheck',quiet,policy):
-            busy_notice('Activity started before dispatch')
+            busy_notice('Activity started before dispatch', quiet_wait=True)
             return 0
         # Execute only a controller from a revision which has passed this unit's central gate.
         try:
@@ -907,7 +921,7 @@ def main(argv=None):
     if policy.get('enabled') is not True: return 0
     if args.command=='check':
         answer=check_health(policy)
-        retry_when_due()
+        retry_when_due(policy)
         return answer
     if args.command=='apply':
         if not args.revision or not SHA.fullmatch(args.revision): raise ValueError('Invalid pinned revision')
