@@ -30,7 +30,8 @@ find /var/www/html/hotspot -type f -exec chmod 0644 {} +
 
 for migration in \
     "$REPO_ROOT/db/migrate_hotspot_pricing.sql" \
-    "$REPO_ROOT/db/migrate_hotspot_earnings.sql"
+    "$REPO_ROOT/db/migrate_hotspot_earnings.sql" \
+    "$REPO_ROOT/db/migrate_hotspot_device_sessions.sql"
 do
     if [ -s "$migration" ]; then
         echo "Applying $(basename "$migration")..."

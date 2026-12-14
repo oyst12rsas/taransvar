@@ -52,7 +52,8 @@ fi
 # paths prepare the database before the worker starts.
 for migration in \
     "$REPO_ROOT/db/migrate_hotspot_pricing.sql" \
-    "$REPO_ROOT/db/migrate_hotspot_earnings.sql"
+    "$REPO_ROOT/db/migrate_hotspot_earnings.sql" \
+    "$REPO_ROOT/db/migrate_hotspot_device_sessions.sql"
 do
     if [ -s "$migration" ]; then
         echo "Applying $(basename "$migration")..."
