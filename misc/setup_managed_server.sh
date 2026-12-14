@@ -12,7 +12,8 @@ usage() {
 Usage: sudo bash misc/setup_managed_server.sh --role ROLE [--role ROLE ...] [options]
   --list-roles         show the roles and their settings
   --name NAME          name shown in the app (default: host name)
-  --bind ADDRESS       address to listen on (default: this server's NetBird address)
+  --bind ADDRESS       private address to listen on: NetBird, local network or hotspot. Repeat for
+                       several (default: this server's NetBird address)
   --port PORT          default 8450
   --set ROLE.KEY=VALUE change a setting of a role
   --unset ROLE.KEY     go back to the default
@@ -21,14 +22,14 @@ Run it again without options to upgrade; the configuration is kept.
 USAGE
 }
 
-args=(); bind=""; remove=false
+args=(); bind=false; remove=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --list-roles) TARASEC_SERVER_LIB="$root/managed_server" exec python3 -I "$root/managed_server/managed_server.py" roles ;;
-        --role|--name|--port|--set|--unset)
+        --role|--name|--port|--set|--unset|--bind)
             [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 2; }
+            [[ $1 != --bind ]] || bind=true
             args+=("$1=$2"); shift 2 ;;
-        --bind) [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 2; }; bind=$2; shift 2 ;;
         --remove) remove=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -55,11 +56,15 @@ import sys
 compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")
 CHECK
 
-if [[ -z $bind && ! -f /etc/tarasec-server/config.json ]]; then
-    bind=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{split($4, a, "/"); print a[1]; exit}' || true)
-    [[ -n $bind ]] || { echo "No NetBird address found. Connect NetBird first, or give --bind ADDRESS." >&2; exit 1; }
+if ! $bind && [[ ! -f /etc/tarasec-server/config.json ]]; then
+    address=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{split($4, a, "/"); print a[1]; exit}' || true)
+    if [[ -z $address ]]; then
+        echo "No NetBird address found. Connect NetBird, or choose the address your phone can reach with --bind:" >&2
+        ip -4 -o addr show scope global | awk '{split($4, a, "/"); print "  --bind " a[1] "   (" $2 ")"}' >&2
+        exit 1
+    fi
+    args+=("--bind=$address")
 fi
-[[ -z $bind ]] || args+=("--bind=$bind")
 
 getent group tarasec-server >/dev/null || groupadd --system tarasec-server
 id tarasec-server >/dev/null 2>&1 || useradd --system --gid tarasec-server --home-dir /nonexistent --no-create-home \
@@ -94,10 +99,14 @@ systemctl enable tarasec-server-web.service
 systemctl restart tarasec-server-web.service
 
 # Configuration alone proves nothing: the service must answer, and must refuse an unknown caller.
-address=$(python3 -I -c 'import json; c = json.load(open("/etc/tarasec-server/config.json")); print("%s:%s" % (c["bind"], c["port"]))')
-code=000
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-    code=$(python3 -I - "$address" <<'PROBE'
+mapfile -t addresses < <(python3 -I -c 'import json
+c = json.load(open("/etc/tarasec-server/config.json"))
+for a in c["bind"]: print("%s:%s" % (a, c["port"]))')
+answering=0
+for address in "${addresses[@]}"; do
+    code=000
+    for _ in 1 2 3 4 5; do
+        code=$(python3 -I - "$address" <<'PROBE'
 import ssl, sys, urllib.error, urllib.request
 context = ssl._create_unverified_context()
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
@@ -109,13 +118,16 @@ except OSError:
     print("000")
 PROBE
 )
-    [[ $code == 000 ]] || break
-    sleep 1
+        [[ $code == 000 ]] || break
+        sleep 1
+    done
+    if [[ $code == 401 ]]; then answering=$((answering + 1))
+    else echo "Not answering yet: $address (answer: $code). It is tried again every 10 seconds." >&2; fi
 done
-[[ $code == 401 ]] || { echo "The status service does not work (answer: $code). See: journalctl -u tarasec-server-web" >&2; exit 1; }
+[[ $answering -gt 0 ]] || { echo "The status service does not work. See: journalctl -u tarasec-server-web" >&2; exit 1; }
 
 echo
 /usr/local/sbin/tarasec-server status
 echo
-echo "Installed. The firewall was not changed: TCP $address must be reachable from your phone over NetBird."
+echo "Installed. The firewall was not changed. Your phone must be able to reach one of: ${addresses[*]} (TCP)"
 echo "Connect your phone with: sudo tarasec-server pair"

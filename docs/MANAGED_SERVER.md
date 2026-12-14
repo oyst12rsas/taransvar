@@ -10,7 +10,7 @@ server, dispatcher or log receiver itself.
 
 ## Install
 
-Connect the server to NetBird first, then run from a full checkout:
+Run from a full checkout:
 
 ```sh
 sudo bash misc/setup_managed_server.sh --list-roles
@@ -18,6 +18,24 @@ sudo bash misc/setup_managed_server.sh --role ai-global-threat --role ai-assista
     --set ai-dispatcher.model_url=http://MODEL_SERVER:11434
 sudo tarasec-server pair
 ```
+
+### How the phone reaches the server
+
+By default the service uses the server's NetBird address. A phone reaches it with
+NetBird on, or through a TaraSec gateway or hotspot that routes to it. A
+stand-alone unit does not need NetBird: give the address your phone can reach,
+and repeat `--bind` for several ways in.
+
+```sh
+sudo bash misc/setup_managed_server.sh --role log-archive --bind LOCAL_ADDRESS --bind HOTSPOT_ADDRESS
+```
+
+`pair` prints a page for each address. The app keeps using the one you open. It
+does not switch between them yet; pairing through a second address adds a second
+entry, and alerts then arrive twice when both are reachable. An address that is
+down (VPN off, hotspot stopped) is retried and does not stop the others.
+
+### Connect the phone
 
 Open the printed page on the phone and press **Open in TaraSec app**. One server
 can have several roles. Run the installer again without options to upgrade: the
@@ -55,7 +73,7 @@ error for it under Alerts, but makes no sound.
 
 - The checks run as root without network input. The web service runs as its own
   user, and can only read the results.
-- It listens on one private address (NetBird by default) and refuses public ones.
+- It listens only on the chosen private addresses (NetBird by default) and refuses public ones.
   The installer does not change the firewall.
 - A pairing code works once, for 10 minutes. Only hashes of codes and tokens are
   stored. The app pins the server's certificate.

@@ -196,13 +196,13 @@ def load_config():
 
 
 def check_bind(address):
-    """Only a management-network or loopback address: this service is never for the open internet."""
+    """Only a VPN, local network, hotspot or loopback address: this service is never for the open internet."""
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
         raise ConfigError(f"not an IP address: {address}") from None
     if ip.version != 4 or ip.is_global or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-        raise ConfigError(f"{address} is not a private IPv4 address; use the NetBird address of this server")
+        raise ConfigError(f"{address} is not a private IPv4 address; use the NetBird, local network or hotspot address")
     return str(ip)
 
 
@@ -221,7 +221,9 @@ def configure(name, bind, port, roles, values, unset=()):
     port = int(port or old.get("port") or 8450)
     if not 1024 <= port <= 65535:
         raise ConfigError("port must be 1024-65535")
-    bind = check_bind(bind or old.get("bind") or "")
+    bind = [check_bind(address) for address in dict.fromkeys(bind or old.get("bind") or [])]
+    if not 1 <= len(bind) <= 8:
+        raise ConfigError("choose 1-8 addresses with --bind")
     roles = list(dict.fromkeys(roles or old.get("roles") or []))
     if not roles:
         raise ConfigError("choose at least one role with --role (see --list-roles)")
@@ -525,8 +527,8 @@ class Phones:
         self.lock = threading.Lock()
         self.bad = []
 
-    def pair(self, code, now=None):
-        """A one-time code from "tarasec-server pair" -> app link. None: not valid. False: too many attempts."""
+    def pair(self, code, address, now=None):
+        """A one-time code from "tarasec-server pair" -> app link for the address this phone used. None: not valid. False: too many attempts."""
         now = now or time.time()
         with self.lock:
             self.bad = [t for t in self.bad if now - t < PAIR_SECONDS]
@@ -546,7 +548,7 @@ class Phones:
             newest = sorted(devices.items(), key=lambda d: d[1].get("created", 0))[-MAX_DEVICES:]
             write_json(WEB / "devices.json", dict(newest), 0o600, group=False)
         return "tarasec://notifications/pair?" + urlencode({
-            "url": f"https://{self.config['bind']}:{self.config['port']}/notifications",
+            "url": f"https://{address}:{self.config['port']}/notifications",
             "token": token, "pin": self.pin, "name": self.config["name"]})
 
     def authorized(self, header, now=None):
@@ -660,7 +662,7 @@ def make_handler(phones, name):
                 self.json(400, {"error": "Bad request size"})
                 return
             code = parse_qs(self.rfile.read(length).decode("ascii", "replace")).get("code", [""])[0]
-            link = phones.pair(code)
+            link = phones.pair(code, self.connection.getsockname()[0])
             if link is False:
                 self.page(429, "<p>Too many wrong codes. Wait ten minutes and try again.</p>")
             elif link is None:
@@ -715,12 +717,36 @@ def certificate_pin():
     return "sha256/" + base64.b64encode(hashlib.sha256(der).digest()).decode()
 
 
-def make_server(config):
+def make_server(config, address, phones):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(ETC / "server.crt", ETC / "server.key")
+    return Server((check_bind(address), config["port"]), make_handler(phones, config["name"]), context)
+
+
+def serve(config):
+    """One listener per address. A missing one (VPN down, hotspot off) must not stop the others."""
     phones = Phones(config, certificate_pin())
-    return Server((check_bind(config["bind"]), config["port"]), make_handler(phones, config["name"]), context)
+
+    def listen(address):
+        waiting = False
+        while True:
+            try:
+                server = make_server(config, address, phones)
+            except OSError as error:
+                if not waiting:
+                    print(f"{address} is not available yet ({error.strerror}); trying again", file=sys.stderr, flush=True)
+                waiting = True
+                time.sleep(10)
+                continue
+            waiting = False
+            with server:
+                server.serve_forever()
+    threads = [threading.Thread(target=listen, args=(address,)) for address in config["bind"]]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 # ---- owner commands ------------------------------------------------------------------------------
@@ -734,11 +760,14 @@ def offer_pairing(now=None):
 def command_pair(args):
     config = load_config()
     code = offer_pairing()
-    url = f"https://{config['bind']}:{config['port']}/pair"
+    urls = [f"https://{address}:{config['port']}/pair?code={code}" for address in config["bind"]]
     if shutil.which("qrencode"):
-        subprocess.run(["qrencode", "-t", "ANSIUTF8", f"{url}?code={code}"], check=False)
-    print("On the phone, with NetBird connected, open this page (or scan the QR code):")
-    print(f"  {url}?code={code}")
+        subprocess.run(["qrencode", "-t", "ANSIUTF8", urls[0]], check=False)
+        print("The QR code is for the first address.")
+    print("On the phone, open the address it can reach: by NetBird, a TaraSec gateway or hotspot, or the local network.")
+    print("The app keeps using the address you choose here.")
+    for url in urls:
+        print(f"  {url}")
     print("The browser warns because the server uses its own certificate. That is expected once.")
     print("Then press Connect this phone, and Open in TaraSec app. The code works once, for 10 minutes.")
 
@@ -787,7 +816,7 @@ def command_roles(args):
 
 def command_configure(args):
     config = configure(args.name, args.bind, args.port, args.role, args.set, args.unset)
-    print(f"{config['name']}: {', '.join(config['roles'])} on {config['bind']}:{config['port']}")
+    print(f"{config['name']}: {', '.join(config['roles'])} on {', '.join(config['bind'])} port {config['port']}")
 
 
 def main():
@@ -799,16 +828,16 @@ def main():
     sub.add_parser("status", help="show the latest status").add_argument("--json", action="store_true")
     sub.add_parser("revoke", help="disconnect a phone").add_argument("device")
     p = sub.add_parser("configure", help="used by setup_managed_server.sh")
-    for option in ("--name", "--bind", "--port"):
+    for option in ("--name", "--port"):
         p.add_argument(option)
-    for option in ("--role", "--set", "--unset"):
+    for option in ("--bind", "--role", "--set", "--unset"):
         p.add_argument(option, action="append", default=[])
     args = parser.parse_args()
     try:
         if args.command == "collect":
             print(f"state: {collect()['state']}")
         elif args.command == "serve":
-            make_server(load_config()).serve_forever()
+            serve(load_config())
         else:
             globals()["command_" + args.command](args)
     except ConfigError as error:

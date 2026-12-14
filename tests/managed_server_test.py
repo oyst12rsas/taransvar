@@ -37,7 +37,7 @@ class Base(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def config(self, roles=("log-archive",), **settings):
-        value = {"schema": 1, "name": "box", "bind": "127.0.0.1", "port": 0, "roles": list(roles), "settings": settings}
+        value = {"schema": 1, "name": "box", "bind": ["127.0.0.1"], "port": 0, "roles": list(roles), "settings": settings}
         (ms.ETC / "config.json").write_text(json.dumps(value))
         return value
 
@@ -87,7 +87,7 @@ class Configure(Base):
 
     def test_rerun_keeps_choices_and_unknown_settings_are_refused(self):
         with mock.patch.object(ms, "detect_unit", return_value="d@x.service"):
-            first = ms.configure("box", "10.0.0.1", None, ["ai-global-threat"], ["ai-dispatcher.model_url=http://10.0.0.2:1"])
+            first = ms.configure("box", ["10.0.0.1"], None, ["ai-global-threat"], ["ai-dispatcher.model_url=http://10.0.0.2:1"])
             self.assertEqual(ms.configure(None, None, None, [], []), first)
             self.assertEqual(first["settings"]["ai-dispatcher.dispatcher_unit"], "d@x.service")
             with self.assertRaises(ms.ConfigError):
@@ -96,7 +96,7 @@ class Configure(Base):
     def test_required_setting(self):
         with mock.patch.object(ms, "detect_unit", return_value=None), mock.patch("sys.stderr"):
             with self.assertRaisesRegex(ms.ConfigError, "dispatcher_unit"):
-                ms.configure("box", "10.0.0.1", None, ["ai-assistance"], [])
+                ms.configure("box", ["10.0.0.1"], None, ["ai-assistance"], [])
         self.assertFalse((ms.ETC / "config.json").exists())
 
 
@@ -180,7 +180,7 @@ class Web(Base):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
                         "-subj", "/CN=t", "-keyout", ms.ETC / "server.key", "-out", ms.ETC / "server.crt"],
                        check=True, stderr=subprocess.DEVNULL)
-        self.server = ms.make_server(config)
+        self.server = ms.make_server(config, "127.0.0.1", ms.Phones(config, ms.certificate_pin()))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -213,6 +213,22 @@ class Web(Base):
         self.assertEqual(self.call("GET", "/server-status", token=p["token"])[0], 200)
         stored = "".join(f.read_text() for d in (ms.STATE, ms.WEB) for f in d.iterdir())
         self.assertNotIn(p["token"], stored)
+
+    def test_link_uses_the_address_the_phone_reached(self):
+        self.assertTrue(self.pair()["url"].startswith("https://127.0.0.1:"))
+
+    def test_missing_address_does_not_stop_the_others(self):
+        config = {**self.config(), "bind": ["192.0.2.1", "127.0.0.2"], "port": 18451}
+        with mock.patch("sys.stderr"):
+            threading.Thread(target=ms.serve, args=(config,), daemon=True).start()
+            for _ in range(50):
+                try:
+                    c = http.client.HTTPSConnection("127.0.0.2", 18451, timeout=5, context=ssl._create_unverified_context())
+                    c.request("GET", "/server-status")
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            self.assertEqual(c.getresponse().status, 401)
 
     def test_unknown_callers_get_nothing(self):
         for path in ("/notifications", "/server-status"):
