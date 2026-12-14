@@ -172,19 +172,23 @@ try {
 
     // One report per incident: the same reporter reporting the same source in
     // the same category is one incident while it keeps recurring. Source ports
-    // change with every connection, so they are not part of the key. A repeat
-    // within the window refreshes lastSeen on the existing report; after the
-    // window without a repeat, a new report starts a new incident.
+    // change with every connection, so they are not part of the key, except
+    // when the source is this unit's own address (adminIP): then the port is
+    // what identifies the NAT'ed device, which taralink later records in
+    // hackReport.unitId, so reports about different devices stay separate.
+    // A repeat within the window refreshes lastSeen on the existing report;
+    // after the window without a repeat, a new report starts a new incident.
     $sql = "SELECT reportId
             FROM hackReport
             WHERE ip = INET_ATON(?)
               AND sentByIp = INET_ATON(?)
               AND hrCategory = ?
               AND lastSeen >= NOW() - INTERVAL " . HACK_REPORT_INCIDENT_WINDOW_MINUTES . " MINUTE
+              AND (ip <> (SELECT adminIP FROM setup LIMIT 1) OR port = ?)
             ORDER BY lastSeen DESC
             LIMIT 1";
     $stmt = $conn->prepare($sql);
-    $stmt->bind_param('sss', $ip, $sender, $category);
+    $stmt->bind_param('sssi', $ip, $sender, $category, $port);
     $stmt->execute();
     $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
