@@ -18,11 +18,17 @@ class GatewayWifiSampleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        self.saved = wifi.NDSCTL_CANDIDATES
+        self.saved = (wifi.NDSCTL_CANDIDATES, wifi.TRAFFIC_EVIDENCE)
+        wifi.TRAFFIC_EVIDENCE = self.dir / 'activity.json'
 
     def tearDown(self):
-        wifi.NDSCTL_CANDIDATES = self.saved
+        wifi.NDSCTL_CANDIDATES, wifi.TRAFFIC_EVIDENCE = self.saved
         self.tmp.cleanup()
+
+    def traffic(self, checked_at, meaningful):
+        import json
+        wifi.TRAFFIC_EVIDENCE.write_text(json.dumps(
+            {'checked_at': checked_at, 'meaningful_traffic': meaningful, 'quiet_for_seconds': 0}))
 
     def tool(self, name, mode=0o755):
         path = self.dir / name
@@ -53,23 +59,57 @@ class GatewayWifiSampleTest(unittest.TestCase):
         self.assertTrue(sample['complete'])
         self.assertFalse(sample['meaningful_traffic'])
         self.assertFalse(sample['hotspot_installed'])
+        self.assertEqual(sample['evidence'], 'none')
         self.assertGreaterEqual(sample['quiet_for_seconds'], wifi.IDLE_SECONDS)
         self.assertEqual(sample['activity_policy'], 'gateway_authenticated_wifi_only')
 
-    def test_installed_but_untrusted_ndsctl_fails_closed(self):
+    def test_installed_but_untrusted_ndsctl_is_quiet_without_evidence(self):
         ndsctl = self.tool('ndsctl')
         wifi.NDSCTL_CANDIDATES = (ndsctl,)
 
         def untrusted(path):
+            if path == wifi.TRAFFIC_EVIDENCE:
+                return path
             raise ValueError('not root-owned')
         sample = wifi.sample(self.runner(0), untrusted, now=1000)
-        self.assertFalse(sample['complete'])
-        self.assertEqual(sample['reason'], 'gateway_wifi_activity_unavailable')
+        self.assertTrue(sample['complete'])
+        self.assertFalse(sample['meaningful_traffic'])
+        self.assertEqual(sample['hotspot_activity'], 'unavailable')
+        self.assertEqual(sample['evidence'], 'none')
 
-    def test_installed_but_failing_ndsctl_fails_closed(self):
+    def test_failing_ndsctl_is_quiet_without_evidence(self):
         self.with_tools()
         sample = wifi.sample(self.runner(0, nds_exit=1), lambda path: path, now=1000)
-        self.assertFalse(sample['complete'])
+        self.assertTrue(sample['complete'])
+        self.assertFalse(sample['meaningful_traffic'])
+
+    def test_unreadable_hotspot_with_fresh_traffic_is_busy(self):
+        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
+        self.traffic(990, True)
+        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+        self.assertTrue(sample['meaningful_traffic'])
+        self.assertEqual(sample['evidence'], 'traffic')
+
+    def test_unreadable_hotspot_with_quiet_traffic_is_quiet(self):
+        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
+        self.traffic(990, False)
+        sample = wifi.sample(self.runner(0), lambda path: path, now=1000)
+        self.assertFalse(sample['meaningful_traffic'])
+        self.assertEqual(sample['evidence'], 'traffic')
+
+    def test_stale_or_broken_traffic_evidence_is_ignored(self):
+        wifi.NDSCTL_CANDIDATES = (str(self.dir / 'missing-ndsctl'),)
+        self.traffic(1000 - wifi.TRAFFIC_EVIDENCE_MAX_AGE - 1, True)
+        self.assertFalse(wifi.sample(self.runner(0), lambda path: path, now=1000)['meaningful_traffic'])
+        wifi.TRAFFIC_EVIDENCE.write_text('not json')
+        self.assertFalse(wifi.sample(self.runner(0), lambda path: path, now=1000)['meaningful_traffic'])
+
+    def test_live_hotspot_takes_precedence_over_traffic(self):
+        self.with_tools()
+        self.traffic(990, True)
+        sample = wifi.sample(self.runner(300000), lambda path: path, now=1000)
+        self.assertFalse(sample['meaningful_traffic'])
+        self.assertTrue(sample['hotspot_installed'])
 
     def test_recent_hotspot_client_is_active(self):
         self.with_tools()

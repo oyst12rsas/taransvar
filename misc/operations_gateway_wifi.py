@@ -12,6 +12,9 @@ INTERFACE = re.compile(r'[A-Za-z0-9_.:-]{1,15}')
 INACTIVE = re.compile(r'^\s*inactive time:\s*(\d+)\s*ms\s*$')
 IDLE_SECONDS = 120
 NDSCTL_CANDIDATES = ('/usr/bin/ndsctl', '/usr/sbin/ndsctl')
+# Traffic evidence written by the activity collector (operations_activity.py).
+TRAFFIC_EVIDENCE = Path('/run/tarasec-operations/activity.json')
+TRAFFIC_EVIDENCE_MAX_AGE = 120
 
 
 def is_gateway(trusted):
@@ -108,24 +111,15 @@ def _station_inactivity(raw):
 
 
 def sample(run, trusted, now=None):
-    """Fail closed unless ndsctl and iw both provide a current client snapshot.
+    """Busy only on positive evidence of client activity; otherwise quiet.
 
-    A gateway is quiet when no authenticated, associated Wi-Fi station has sent
-    a frame in the preceding two minutes. No DB, demo-feed, or login-session
-    activity is consulted by this policy. A gateway without openNDS installed
-    has no such clients and is quiet.
+    A gateway is busy when an authenticated, associated Wi-Fi station has sent
+    a frame in the preceding two minutes. When the hotspot cannot be read
+    (no openNDS, e.g. a WireGuard-only gateway, or ndsctl/iw failing), fresh
+    traffic evidence from the activity collector decides instead; with no such
+    evidence the gateway is quiet. An unreadable source is never a blocker.
     """
     now = time.time() if now is None else now
-    # A gateway without openNDS (e.g. a WireGuard-only gateway) has no hotspot
-    # clients to protect, so it is quiet. Only a complete absence counts: an
-    # ndsctl that exists but is untrusted, not executable or fails still makes
-    # the sample incomplete (fail closed) below.
-    if not any(os.path.lexists(candidate) for candidate in NDSCTL_CANDIDATES):
-        return {'checked_at': now, 'complete': True, 'active_demo': False,
-                'meaningful_traffic': False, 'quiet_for_seconds': IDLE_SECONDS,
-                'activity_policy': 'gateway_authenticated_wifi_only',
-                'hotspot_installed': False,
-                'authenticated_wifi_clients': 0, 'recent_wifi_clients': 0}
     try:
         ndsctl = _tool('ndsctl', trusted, NDSCTL_CANDIDATES)
         iw = _tool('iw', trusted, ('/usr/sbin/iw', '/usr/bin/iw'))
@@ -151,7 +145,30 @@ def sample(run, trusted, now=None):
                 'authenticated_wifi_clients': len(ages),
                 'recent_wifi_clients': len(recent)}
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-        return {'checked_at': now, 'complete': False,
-                'activity_policy': 'gateway_authenticated_wifi_only',
-                'reason': 'gateway_wifi_activity_unavailable',
-                'diagnostic': str(error)[:160]}
+        return _without_hotspot(trusted, now, str(error)[:160])
+
+
+def _without_hotspot(trusted, now, diagnostic):
+    """Quiet unless fresh traffic evidence shows meaningful client traffic."""
+    sample = {'checked_at': now, 'complete': True, 'active_demo': False,
+              'meaningful_traffic': False, 'quiet_for_seconds': IDLE_SECONDS,
+              'activity_policy': 'gateway_authenticated_wifi_only',
+              'hotspot_installed': any(os.path.lexists(c) for c in NDSCTL_CANDIDATES),
+              'hotspot_activity': 'unavailable', 'diagnostic': diagnostic,
+              'evidence': 'none', 'authenticated_wifi_clients': 0, 'recent_wifi_clients': 0}
+    try:
+        path = trusted(TRAFFIC_EVIDENCE)
+        if path.stat().st_size > 65536:
+            return sample
+        traffic = json.loads(path.read_text())
+        checked = traffic.get('checked_at')
+        if (type(checked) in (int, float) and 0 <= now - checked <= TRAFFIC_EVIDENCE_MAX_AGE
+                and traffic.get('meaningful_traffic') is True):
+            quiet_for = traffic.get('quiet_for_seconds', 0)
+            sample.update(meaningful_traffic=True, evidence='traffic',
+                          quiet_for_seconds=quiet_for if type(quiet_for) in (int, float) and quiet_for >= 0 else 0)
+        elif type(checked) in (int, float) and 0 <= now - checked <= TRAFFIC_EVIDENCE_MAX_AGE:
+            sample['evidence'] = 'traffic'
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return sample
