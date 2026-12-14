@@ -3,6 +3,10 @@ Description=Check TaraSec agent approvals
 
 [Timer]
 OnBootSec=2min
+# A timer started more than 2 min after boot has no pending OnBootSec, and OnUnitActiveSec
+# never fires until the service has run once: the worker then never runs. OnActiveSec
+# gives every start of the timer its own first run.
+OnActiveSec=1min
 OnUnitActiveSec=1min
 RandomizedDelaySec=5s
 Persistent=true

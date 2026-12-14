@@ -358,8 +358,7 @@ def apply_component(name, u, policy, backup):
         run(['bash', u.REPO/'misc/install_agent_approvals.sh', '--no-enrollment'])
         answer=u.refresh_google(backup)
         if not answer.get('pending_configuration'):
-            run(['systemctl','restart','tarasec-agent-approvals.timer'])
-            run(['systemctl','start','tarasec-agent-approvals.service'])
+            approval_worker_on()
         return answer
     if name == 'honeypot':
         cfg = u.settings(Path('/etc/tarasecfw.conf'))
@@ -405,8 +404,7 @@ def apply_component(name, u, policy, backup):
     answer=u.apply_feature(name,backup)
     if name=='taralink': run(['systemctl','enable','--now','taralink.service'])
     if name=='google' and not (isinstance(answer,dict) and answer.get('pending_configuration')):
-        run(['systemctl','restart','tarasec-agent-approvals.timer'])
-        run(['systemctl','start','tarasec-agent-approvals.service'])
+        approval_worker_on()
     return answer
 
 
@@ -512,6 +510,14 @@ def install_launcher(repo, source, link=Path('/usr/local/sbin/tarasec')):
     temporary = link.with_name('.tarasec.new')
     if temporary.is_symlink() or temporary.exists(): temporary.unlink()
     temporary.symlink_to(launcher); temporary.replace(link)
+
+
+def approval_worker_on():
+    """Enable as well as start the approval timer: the Google health check requires it, and a
+    timer that was only started is gone after the next reboot."""
+    run(['systemctl','enable','tarasec-agent-approvals.timer'])
+    run(['systemctl','restart','tarasec-agent-approvals.timer'])
+    run(['systemctl','start','tarasec-agent-approvals.service'])
 
 
 def check_health(policy):
