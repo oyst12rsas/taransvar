@@ -23,7 +23,7 @@ from operations_issues import observe as observe_issues, progress as issue_progr
 import operations_issue_catalog as issue_catalog
 import operations_evidence as evidence_flow
 import operations_report_evidence as report_evidence
-from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
+from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy, limits as schedule_limits, reminder_delays, fix_retry_due
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
 from operations_policy import maintenance_enabled, effective_policy
@@ -467,6 +467,8 @@ def main():
                 if Path('/var/log/tarasec-crontasks.log').exists() else None,
             'resume_after_reboot': state.get('resume_required', False),
         }
+        state['issue_flap_window_seconds'] = schedule_limits(policy)['issue_flap_window_seconds']
+        reminder_delays(policy)
         snapshot['resource_pressure'] = pressure(policy.get('resource_protection', {}))
         failed_services = [line.strip().lstrip('●').strip().split()[0] for line in snapshot['services']['output'].splitlines()
                            if ' failed ' in line and line.strip().lstrip('●').strip().split()
@@ -547,10 +549,10 @@ def main():
         observe_issues(state, 'issue_catalog', {'local_overlay_invalid': 'Local issue catalog ignored: ' + problem}
                        if problem else {}, now)
         roles = issue_catalog.node_roles(catalog, trust=trusted)
-        issue_catalog.annotate(state, catalog, roles)
+        issue_catalog.annotate(state, catalog, roles, now)
         if maintenance_enabled(policy):
             issue_catalog.run_local_handler(state, catalog, roles, now, run, trusted, record, issue_event)
-            issue_catalog.annotate(state, catalog, roles)
+            issue_catalog.annotate(state, catalog, roles, now)
         save(path, state)
         state['continuation_ready'] = False
         if state.get('last_assessment_status') == 'deferred_activity_or_unknown':
@@ -558,7 +560,10 @@ def main():
             sample = json.loads(observed['output']) if observed['exit_code'] == 0 else {}
             state['activity'] = sample
             state['continuation_ready'] = quiet(state, sample, now, max(60, int(policy.get('quiet_seconds', 300))))
-        if args.tick and requested and now - state.get('last_model_attempt_at', 0) < 900:
+        next_key = choose_issue(state, now)
+        next_topic = state.get('issues', {}).get(next_key, {})
+        if (args.tick and requested and now - state.get('last_model_attempt_at', 0) < 900
+                and not fix_retry_due(next_topic)):
             state['status'] = 'request_cooldown'
             state['diagnostics'] = cached_diagnostics
             state['resource_pressure'] = snapshot['resource_pressure']
@@ -571,7 +576,9 @@ def main():
         if not trigger:
             state['status'] = 'resource_attention' if snapshot['resource_pressure']['triggered'] else 'monitoring'
             save(path, state)
-            record({'lightweight_tick': state['status']})
+            if not any(item.get('last_posted_fingerprint') and item['status'] != 'solved'
+                       for item in state.get('issues', {}).values()):
+                record({'lightweight_tick': state['status']})
             return
         activate_issue(state, choose_issue(state, now, requested))
         state.pop('issue_decision', None)
@@ -641,7 +648,7 @@ def main():
                     # No model call was made: leave the cooldown to other issues,
                     # and rotate to them before this issue comes up again.
                     state['last_model_attempt_at'] = previous_attempt_at
-                    mark_issue_assessed(state, time.time())
+                    mark_issue_assessed(state, time.time(), policy)
                     state['status'] = 'needs_escalation'
                     state['summary'] = blocker
                     state['decision_feedback'] = blocker
@@ -659,7 +666,9 @@ def main():
             if snapshot['focus_issue_key']:
                 guidance = issue_catalog.resolve(catalog, snapshot['focus_issue_key'], roles)
                 snapshot['focus_issue_handling'] = guidance['handling'] or None
-            snapshot['issues'] = prompt_issues(issue_report(state), snapshot['focus_issue_key'])
+            issues = [item for item in issue_report(state)
+                      if not item.get('fingerprint') or item['key'] == snapshot['focus_issue_key']]
+            snapshot['issues'] = prompt_issues(issues, snapshot['focus_issue_key'])
             snapshot['action_history'] = state.get('action_history', [])[-6:]
             snapshot['boot_id'] = state.get('boot_id')
             save(path, state)
@@ -677,7 +686,7 @@ def main():
                 record({state['status']: True})
                 return
             if round_number == 0:
-                mark_issue_assessed(state, time.time())
+                mark_issue_assessed(state, time.time(), policy)
             state['current_stage'] = 'model_request'
             state['model_provider'] = 'openai' if active.get('model_provider') == 'openai' else 'flowise'
             save(path, state)

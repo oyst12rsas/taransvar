@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import operations_evidence
+from operations_issues import event, fingerprint
 
 ACTIONS = ('ignore', 'handle_locally', 'send_inhouse_ai')
 AI = 'send_inhouse_ai'
@@ -30,7 +31,7 @@ NAME = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
 ROLE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 ENTRY_FIELDS = {'title', 'action', 'handling', 'verification', 'handler', 'reason',
-                'until', 'escalate_after', 'roles', 'source', 'evidence'}
+                'until', 'escalate_after', 'roles', 'source', 'evidence', 'fix_rev'}
 ROLE_FIELDS = {'action', 'handler', 'reason'}
 HANDLER_FIELDS = {'argv', 'timeout', 'description'}
 DEFAULT_ESCALATE_AFTER = 3
@@ -105,6 +106,9 @@ def check_entry(pattern, entry, handlers):
     if 'escalate_after' in entry and (type(entry['escalate_after']) is not int
                                       or not 1 <= entry['escalate_after'] <= 20):
         raise ValueError(where + ': escalate_after must be 1-20')
+    rev = entry.get('fix_rev', 0)
+    if type(rev) is not int or rev < 0:
+        raise ValueError(where + ': fix_rev must be a nonnegative integer')
     evidence = entry.get('evidence', [])
     # Names only: the worker runs a name only if its fixed diagnostic catalog has it.
     if (not isinstance(evidence, list) or len(evidence) > MAX_EVIDENCE
@@ -183,6 +187,8 @@ def load(local_path=LOCAL, shipped_path=SHIPPED, trust=lambda p: Path(p), today=
             if not isinstance(entry, dict):
                 raise ValueError('entry ' + str(pattern) + ' must be an object')
             base = {k: v for k, v in catalog['entries'].get(pattern, {}).items() if k != 'origin'}
+            if 'fix_rev' in entry:
+                raise ValueError('fix_rev is set by the shipped catalog')
             if 'action' in entry and entry['action'] != 'ignore':
                 base.pop('reason', None)
             if 'action' in entry and entry['action'] != 'handle_locally':
@@ -220,10 +226,11 @@ def resolve(catalog, key, roles=()):
     entry = catalog['entries'].get(pattern)
     if entry is None:
         return {'action': catalog['unknown_action'], 'entry': None, 'origin': 'default',
-                'title': 'Not in the issue catalog', 'handling': '', 'verification': '', 'evidence': []}
+                'title': 'Not in the issue catalog', 'handling': '', 'verification': '', 'evidence': [], 'fix_rev': 0}
     result = {'action': entry['action'], 'entry': pattern, 'origin': entry['origin'],
               'title': entry['title'], 'handling': entry['handling'],
               'verification': entry.get('verification', ''),
+              'fix_rev': entry.get('fix_rev', 0),
               'escalate_after': entry.get('escalate_after', DEFAULT_ESCALATE_AFTER),
               'evidence': list(entry.get('evidence', []))}
     for field in ('handler', 'reason'):
@@ -239,14 +246,30 @@ def resolve(catalog, key, roles=()):
     return result
 
 
-def annotate(state, catalog, roles):
+def annotate(state, catalog, roles, now=None):
     """Record each open issue's action. A handler that keeps failing escalates to the AI."""
     for key, item in state.get('issues', {}).items():
+        result = resolve(catalog, key, roles)
+        if 'evidence_class' in item:
+            rev = result['fix_rev']
+            if now is not None and rev != item.get('fix_rev'):
+                item['fix_rev_seen_at'] = now
+                item.pop('flapping', None)
+            item.update(fix_rev=rev, fingerprint=fingerprint(item, rev))
+            source_checked = item.get('verification_checked_at')
+            if item.get('verification') == 'upgrade_task':
+                source_checked = state.get('upgrade', {}).get('withheld_receipt_checked_at')
+            if (now is not None and item.get('verification_checked_at') == now
+                    and source_checked is not None and source_checked >= item.get('fix_rev_seen_at', now)
+                    and rev > item.get('last_tried_fix_rev', 0)):
+                solved = item['status'] == 'solved'
+                outcome = 'resolved it' if solved else 'did not resolve it'
+                item.update(last_tried_fix_rev=rev, fix_result=f'fix rev {rev} {outcome}')
+                event(item, 'fix_result', now, item['fix_result'])
         if item.get('status') == 'solved':
             item.pop('local_attempts', None)
             operations_evidence.forget(item)
             continue
-        result = resolve(catalog, key, roles)
         action = result['action']
         if action == 'handle_locally' and item.get('local_attempts', 0) >= result['escalate_after']:
             action = AI

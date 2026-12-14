@@ -28,7 +28,7 @@ def event(issue, kind, now, detail):
     del history[:-HISTORY_LIMIT]
 
 
-def observe(state, category, findings, now=None, complete=True):
+def observe(state, category, findings, now=None, complete=True, evidence_classes=None):
     """Only call with a fresh, successful check; absent evidence is not recovery."""
     now = time.time() if now is None else now
     issues = state.setdefault('issues', {})
@@ -37,6 +37,7 @@ def observe(state, category, findings, now=None, complete=True):
             del item['history'][:-HISTORY_LIMIT]
     for key, description in findings.items():
         identity = category + ':' + key
+        evidence_class = (evidence_classes or {}).get(key, {'service': 'service_failed'}.get(category, category))
         item = issues.get(identity)
         if item is None:
             item = dict(key=identity, description=description, discovered_at=now,
@@ -45,14 +46,38 @@ def observe(state, category, findings, now=None, complete=True):
             issues[identity] = item
             event(item, 'discovered', now, description)
         elif item['status'] == 'solved':
+            same_evidence = item.get('evidence_class') == evidence_class
+            flapping = (same_evidence and isinstance(item.get('solved_at'), (int, float))
+                        and 0 <= now - item['solved_at'] <= state.get('issue_flap_window_seconds', 86400))
             item.update(status='open', solved_at=None, next_action_at=now)
-            event(item, 'reopened', now, description)
-        item.update(last_seen_at=now, checked_at=now, verification_checked_at=now)
+            if flapping:
+                if not item.get('flapping'):
+                    event(item, 'flapping', now, description)
+                item['flapping'] = True
+            else:
+                item.pop('flapping', None)
+                event(item, 'reopened', now, description)
+        if item.get('evidence_class') != evidence_class:
+            item.pop('flapping', None)
+        if not item.get('seen_count'):
+            item['first_seen_at'] = item.get('discovered_at', now)
+        item.update(topic_key=identity, evidence_class=evidence_class, description=description,
+                    seen_count=item.get('seen_count', 0) + 1, last_seen_at=now,
+                    checked_at=now, verification_checked_at=now)
     for identity, item in issues.items():
-        if complete and identity.startswith(category + ':') and identity.split(':', 1)[1] not in findings and item['status'] != 'solved':
+        if not complete or not identity.startswith(category + ':') or identity.split(':', 1)[1] in findings:
+            continue
+        item['verification_checked_at'] = now
+        if item['status'] != 'solved':
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
                         blocker=None)
-            event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
+            if not item.get('flapping'):
+                event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
+
+
+def fingerprint(item, fix_rev):
+    return hashlib.sha256(json.dumps([item['key'], item['evidence_class'], fix_rev],
+                                    separators=(',', ':')).encode()).hexdigest()
 
 
 def shadowed_loopback_findings(run):
@@ -139,6 +164,8 @@ def progress(state, now=None):
             continue
         selected = state.get('active_issue_key') in (None, item['key'])
         item['progress_fingerprint'] = digest
+        if not selected and item.get('fingerprint'):
+            continue
         if not selected:
             # Another issue's assessment is not an attempt or a retry delay here.
             event(item, 'progress', now, dict(worker_status=status, action='other_issue'))
