@@ -478,19 +478,21 @@ int addPendingWgetOk(et_wgetCategories eCategory, char *lpUrl, int nRegardingId)
  * except when the source is this unit's own address (adminIP): then the port is
  * what identifies the NAT'ed device (later recorded in hackReport.unitId), so
  * reports about different devices stay separate.
- * When the report names the sender's infection (ELABORATED_THREAT_INFO carries
- * INFECTION_ID), that infection is part of the key too: infection IDs are
- * unique per sender, so different infected devices behind the same sender
+ * When the report names the infected unit on the sender (nIncidentUnitId, from
+ * the " unit=" tag in ELABORATED_THREAT_INFO, stored as remoteUnitId), that unit
+ * is part of the key; it outlives individual infection records. Otherwise, when
+ * it names the sender's infection (INFECTION_ID, unique per sender), that
+ * infection is. Either way, different infected devices behind the same sender
  * stay separate incidents while one device's new connections refresh its own.
  * Returns 1 if an open incident was refreshed, 0 if a new report is needed. */
-static int refreshHackReportIncident(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, const char *cCategory, unsigned int nInfectionId, unsigned int nSeverity)
+static int refreshHackReportIncident(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, const char *cCategory, unsigned int nIncidentUnitId, unsigned int nInfectionId, unsigned int nSeverity)
 {
     const char *sql =
         "update hackReport set count = count + 1, severity = greatest(severity, ?), lastSeen = now() "
         "where ip = ? and sentByIp = ? and hrCategory = ? "
         "and lastSeen >= now() - interval " HR_STR(HACK_REPORT_INCIDENT_WINDOW_MINUTES) " minute "
         "and (ip <> (select adminIP from setup limit 1) or port = ?) "
-        "and (? = 0 or infectionId = ?) "
+        "and (case when ? > 0 then remoteUnitId = ? when ? > 0 then infectionId = ? else 1 end) "
         "order by lastSeen desc limit 1";
     MYSQL_STMT *stmt = mysql_stmt_init(conn);
     if (!stmt)
@@ -502,7 +504,7 @@ static int refreshHackReportIncident(MYSQL *conn, uint32_t ip, unsigned short po
     }
 
     unsigned long nCategoryLen = strlen(cCategory);
-    MYSQL_BIND param[7];
+    MYSQL_BIND param[9];
     memset(param, 0, sizeof(param));
     param[0].buffer_type = MYSQL_TYPE_LONG;
     param[0].buffer = &nSeverity;
@@ -521,11 +523,17 @@ static int refreshHackReportIncident(MYSQL *conn, uint32_t ip, unsigned short po
     param[4].buffer = &port;
     param[4].is_unsigned = 1;
     param[5].buffer_type = MYSQL_TYPE_LONG;
-    param[5].buffer = &nInfectionId;
+    param[5].buffer = &nIncidentUnitId;
     param[5].is_unsigned = 1;
     param[6].buffer_type = MYSQL_TYPE_LONG;
-    param[6].buffer = &nInfectionId;
+    param[6].buffer = &nIncidentUnitId;
     param[6].is_unsigned = 1;
+    param[7].buffer_type = MYSQL_TYPE_LONG;
+    param[7].buffer = &nInfectionId;
+    param[7].is_unsigned = 1;
+    param[8].buffer_type = MYSQL_TYPE_LONG;
+    param[8].buffer = &nInfectionId;
+    param[8].is_unsigned = 1;
 
     int nRefreshed = 0;
     if (mysql_stmt_bind_param(stmt, param) != 0 || mysql_stmt_execute(stmt) != 0)
@@ -536,7 +544,16 @@ static int refreshHackReportIncident(MYSQL *conn, uint32_t ip, unsigned short po
     return nRefreshed;
 }
 
+void insertHackReportForUnit(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, char *cCategory, char *cInfo, unsigned int nRemoteUnitId, unsigned int nInfectionId, unsigned int nSeverity, unsigned int nBotnetId, unsigned int nIncidentUnitId);
+
 void insertHackReport(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, char *cCategory, char *cInfo, unsigned int nRemoteUnitId, unsigned int nInfectionId, unsigned int nSeverity, unsigned int nBotnetId)
+{
+    insertHackReportForUnit(conn, ip, port, nSenderIp, cCategory, cInfo, nRemoteUnitId, nInfectionId, nSeverity, nBotnetId, 0);
+}
+
+/* nIncidentUnitId: the infected unit on the sender when the report names one
+ * (it must also be the value stored as nRemoteUnitId), otherwise 0. */
+void insertHackReportForUnit(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, char *cCategory, char *cInfo, unsigned int nRemoteUnitId, unsigned int nInfectionId, unsigned int nSeverity, unsigned int nBotnetId, unsigned int nIncidentUnitId)
 {
     bool bPrivateConnection = false;
     if (!conn)
@@ -548,7 +565,7 @@ void insertHackReport(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nS
     if (!cCategory)
         cCategory = "other";
 
-    if (refreshHackReportIncident(conn, ip, port, nSenderIp, cCategory, nInfectionId, nSeverity))
+    if (refreshHackReportIncident(conn, ip, port, nSenderIp, cCategory, nIncidentUnitId, nInfectionId, nSeverity))
     {
         printf("hackReport incident refreshed (lastSeen): %u from %u, category: %s\n", ip, nSenderIp, cCategory);
         if (bPrivateConnection)

@@ -884,6 +884,25 @@ int sentConfiguration(int nSequenceNumber, int bIsInbound, int bReadChangesOnly)
 
 				printf("****** Active: %d (%s), info: %s, severity: %s. After: %s/%s\n", nActive, row[5], row[6], row[8], lpSendInfectionInfo, lpSendSeverity);
 
+				/* Carry the infected unit in the info text, which tarakernel copies
+				 * unchanged into ELABORATED_THREAT_INFO and which the partner
+				 * notification sends too. Receivers use it to keep one hack report
+				 * per infected unit; older kernels and receivers just see longer
+				 * info. Appended (not prefixed) so DEMO: prefix checks still work,
+				 * and the info is shortened if needed so the suffix always fits the
+				 * 254 characters a receiver reads. */
+				char szInfoWithUnit[THREAT_INFO_TEXT_MAX + 1];
+				unsigned long nUnitId = row[7] ? strtoul(row[7], NULL, 10) : 0;
+				if (nUnitId)
+				{
+					char szUnitSuffix[32];
+					snprintf(szUnitSuffix, sizeof(szUnitSuffix), THREAT_INFO_UNIT_TAG "%lu", nUnitId);
+					int nRoom = THREAT_INFO_TEXT_MAX - (int)strlen(szUnitSuffix);
+					snprintf(szInfoWithUnit, sizeof(szInfoWithUnit), "%.*s%s", nRoom,
+					         lpSendInfectionInfo ? lpSendInfectionInfo : "NULL", szUnitSuffix);
+					lpSendInfectionInfo = szInfoWithUnit;
+				}
+
 				//printf("taralink: Infection found : %s-%s-%s-%s\n", row[0], row[1], row[5], row[2]);
 				//															ip		nett	active status  infID   severity botnetId info
 				int nPosLeft = sizeof(cReply)-strlen(cReply)-1;
