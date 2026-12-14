@@ -44,7 +44,7 @@ int checkFixTagging(struct _PacketInspection *pPacket, bool bForwarding, const s
 			{       
 				char *lpThisComputer = (!nSenderIsInfected?"not infected": "less severely tagged");       //nRequestedAssistance < nSenderIsInfected
 				if (!dropFromLogging(pPacket))
-					pr_info("tarakernel: %s Target has requested assistance, but this unit is %s (so sending)..: %s->%s, request: %d, this IP: %d\n", lpPrOrFw, lpThisComputer, pPacket->cSourceIp, pPacket->cDestIp, nRequestedAssistance, nSenderIsInfected);
+					tk_debug_ratelimited(3, "%s Target has requested assistance, but this unit is %s (so sending)..: %s->%s, request: %d, this IP: %d\n", lpPrOrFw, lpThisComputer, pPacket->cSourceIp, pPacket->cDestIp, nRequestedAssistance, nSenderIsInfected);
 			}
                               
 			if (nSenderIsInfected &&
@@ -69,7 +69,7 @@ int checkFixTagging(struct _PacketInspection *pPacket, bool bForwarding, const s
 	if (!bCommentPrinted)		
 		if (nSenderIsInfected || nRequestedAssistance)
 			if (!dropFromLogging(pPacket))
-				pr_info("tarakernel: %s: ****** %s (sending package)\n", lpPrOrFw, cInfectionStatus);
+				tk_debug_ratelimited(2, "%s: ****** %s (sending package)\n", lpPrOrFw, cInfectionStatus);
 
 	return NF_ACCEPT;
 }
