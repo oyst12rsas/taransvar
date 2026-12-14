@@ -3,6 +3,14 @@
   "version": 1,
   "unknown_action": "send_inhouse_ai",
   "entries": {
+    "maintenance:mode_unconfigured": {
+      "title": "Operations maintenance mode is unconfigured",
+      "action": "ignore",
+      "reason": "The fixed maintenance owner-question path handles this issue separately from routine model scheduling.",
+      "source": "operations_agent.py: maintenance_owner_question",
+      "handling": "Review the core upgrade schedule from Gatekeeper Commands and configure the operations deployment mode on the node.",
+      "verification": "The node reports a valid explicit deployment mode."
+    },
     "service:*": {
       "title": "A TaraSec service has failed",
       "action": "send_inhouse_ai",

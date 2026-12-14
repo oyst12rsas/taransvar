@@ -74,6 +74,15 @@ an operator with the evidence and the remaining blocker.
 
 ## Entries
 
+### `maintenance:mode_unconfigured`
+
+**Operations maintenance mode is unconfigured**
+
+- Action: `ignore` (The fixed maintenance owner-question path handles this issue separately from routine model scheduling.)
+- Raised by: operations_agent.py: maintenance_owner_question
+- How to fix: Review the core upgrade schedule from Gatekeeper Commands and configure the operations deployment mode on the node.
+- Solved when: The node reports a valid explicit deployment mode.
+
 ### `service:*`
 
 **A TaraSec service has failed**

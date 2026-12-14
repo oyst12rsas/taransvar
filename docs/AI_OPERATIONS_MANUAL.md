@@ -851,3 +851,17 @@ escalate again. Without an `escalation` block the issue becomes
 operator. `model_schedule.max_calls_per_day: 0` at top level still disables
 all model calls.
 
+
+### Core upgrade schedule choice
+
+An unconfigured operations deployment mode is reported as
+`maintenance:mode_unconfigured`. If the core upgrade timer is missing, the
+worker can send a compact owner-question assessment through the configured
+Flowise operations endpoint. The reply can propose the fixed schedule question.
+Gatekeeper → Commands presents that question even during a model outage.
+
+**Keep manual** records the preference on the unit. Later owner-run core upgrades
+use the standalone path until explicit enrollment. **Choose automatic upgrades**
+records the selection and asks the local administrator to complete enrollment with
+`sudo tarasec upgrade --enable-daily`. Deployment mode and its maintenance
+permissions are configured separately.

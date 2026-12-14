@@ -61,9 +61,9 @@ class ShippedCatalogTests(unittest.TestCase):
                 self.assertTrue((ROOT / doc).is_file(), pattern + ' refers to missing ' + doc)
 
     def test_shipped_defaults_keep_today_behaviour(self):
-        # Only being_tested tasks are ignored by default; everything else still goes to the AI.
+        # Dedicated handling and withheld being_tested tasks stay out of the routine queue.
         actions = {p: e['action'] for p, e in self.catalog['entries'].items()}
-        self.assertEqual({p for p, a in actions.items() if a != 'send_inhouse_ai'}, {'upgrade_task:operations'})
+        self.assertEqual({p for p, a in actions.items() if a != 'send_inhouse_ai'}, {'upgrade_task:operations', 'maintenance:mode_unconfigured'})
         self.assertEqual(self.catalog['unknown_action'], 'send_inhouse_ai')
 
     def test_generated_document_is_current(self):
