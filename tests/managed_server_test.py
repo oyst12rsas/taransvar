@@ -243,6 +243,34 @@ class Web(Base):
         self.assertEqual(self.call("POST", "/pair", "code=" + code)[0], 403)
         self.assertEqual(self.call("POST", "/pair", "code=" + ms.offer_pairing(time.time() - 700))[0], 403)
 
+    def app_pair(self, code, pin=None, nonce="ab" * 16):
+        key = ms.sha(code.replace("-", ""))
+        pin = pin or ms.certificate_pin()
+        status, text = self.call("POST", "/pair-app", f"nonce={nonce}&proof=" + ms.proof(key, "app", nonce, pin))
+        return status, json.loads(text), key
+
+    def test_app_recognises_the_server_and_pairs_without_a_browser(self):
+        status, text = self.call("GET", "/server-info")
+        self.assertEqual((status, json.loads(text)), (200, {"schema": "tarasec.server_info.v1", "name": "box"}))
+        code = ms.offer_pairing()
+        status, reply, key = self.app_pair(code)
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["proof"], ms.proof(key, "server", "ab" * 16, ms.certificate_pin(), reply["token"], "box"))
+        self.assertEqual(self.call("GET", "/notifications", token=reply["token"])[0] in (200, 503), True)
+        self.assertEqual(self.app_pair(code)[0], 403)                       # once only
+        self.assertEqual(self.call("POST", "/pair", "code=" + code)[0], 403)
+
+    def test_app_pairing_through_another_certificate_is_refused(self):
+        code = ms.offer_pairing()
+        self.assertEqual(self.app_pair(code, pin="sha256/" + "A" * 43 + "=")[0], 403)
+        self.assertEqual(self.call("POST", "/pair-app", "nonce=x&proof=y")[0], 403)
+        self.assertEqual(self.app_pair(code)[0], 200)                       # a refused attempt does not use it up
+
+    def test_proof_matches_the_app(self):
+        # The same values are in TaraSec_App SpecialServerRulesTest.kt.
+        self.assertEqual(ms.proof(ms.sha("ABCDEFGH234567AB"), "app", "00" * 16, "sha256/" + "A" * 43 + "="),
+                         "653847145c646522b49f3ddcffad7ce4f5b72bd7d4de49dc8c2863871834bbf6")
+
     def test_guessing_is_stopped(self):
         good = ms.offer_pairing()
         for _ in range(ms.MAX_BAD_CODES):
