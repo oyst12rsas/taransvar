@@ -49,7 +49,11 @@ sudo ./tarasec upgrade --standalone
 ```
 
 This applies the local database, runtime, Taralink and Gatekeeper steps as
-applicable. The local sudo invocation authorizes the run. It runs without a
+applicable, and refreshes what is already installed so nothing keeps running
+older code: an installed AI operations agent is updated (never installed for
+the first time), and on a unit enrolled in managed upgrades the installed
+upgrade controller (`/usr/local/lib/tarasec-upgrade`) is refreshed from the
+same checkout once every step has succeeded. The local sudo invocation authorizes the run. It runs without a
 terminal or confirmation prompts and takes required backups automatically.
 A failed backup stops the migration.
 Standalone upgrades use no central activity credential, Google approval or
