@@ -160,7 +160,9 @@ def sample(run, trusted, now=None):
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         sample['accounting_diagnostic'] = str(error)[:160]
     if busy_quiet_for:
-        sample.update(meaningful_traffic=True, quiet_for_seconds=min(busy_quiet_for))
+        quiet_for = min(busy_quiet_for)
+        sample.update(meaningful_traffic=quiet_for < IDLE_SECONDS,
+                      quiet_for_seconds=quiet_for)
     return sample
 
 
