@@ -24,7 +24,7 @@ STUB
 chmod +x "$t/bin/fakeipt"; ln -s fakeipt "$t/bin/iptables"; ln -s fakeipt "$t/bin/ip6tables"
 printf '#!/bin/bash\nexit 0\n' >"$t/bin/ip"; chmod +x "$t/bin/ip"
 is() { [[ $2 == "$3" ]] && echo "ok - $1" || { echo "FAIL - $1: got '$2', expected '$3'"; exit 1; }; }
-export FAKE_DIR="$t" PATH="$t/bin:$PATH" TARASEC_ETC_ROOT="$t/etc" \
+export FAKE_DIR="$t" PATH="$t/bin:$PATH" TARASEC_ETC_ROOT="$t/etc" TARASEC_GUARD_LOCK="$t/lock" \
     TARASEC_FIREWALL_CONFIG="$t/fw.conf" TARASEC_MANAGER_CONFIG="$t/none"
 guard() { bash "$root/misc/tarasec-vpn-input-guard.sh" >/dev/null; }
 accepts() { awk -F'\t' '$1=="TARASEC_VPN_INPUT" && /ACCEPT/ && /dport/ {print}' "$t/$1.rules" \
@@ -48,6 +48,10 @@ is 'same ports for IPv6' "$(accepts ip6tables)" "$(accepts iptables)"
 printf 'SSH_PORT=4810\nUDP_PORTS=9999\n' >"$t/fw.conf"
 fresh; guard
 is 'an explicit UDP_PORTS replaces the default' "$(accepts iptables | grep -o 'udp/[0-9]*' | paste -sd' ')" 'udp/9999'
+
+fresh; guard & guard & guard; wait
+is 'runs at the same time do not interleave the chain' \
+    "$(awk -F'\t' '$1=="TARASEC_VPN_INPUT"{print $2}' "$t/iptables.rules" | sort | uniq -d | wc -l)" 0
 
 fresh; guard; guard
 is 'running again changes nothing' "$(grep -c $'^INPUT\t-i wt0 -j TARASEC_VPN_INPUT$' "$t/iptables.rules")" 1
