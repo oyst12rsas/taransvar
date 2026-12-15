@@ -179,11 +179,12 @@ def check_role(role, name):
         for value in check.values():
             for key in PLACE.findall(value) if isinstance(value, str) else ():
                 need(key in settings, f"check {check['id']}: unknown setting {key}")
-        if "pattern" in check:
-            try:
-                re.compile(PLACE.sub("x", check["pattern"]))
-            except (re.error, TypeError):
-                need(False, f"check {check['id']}: bad pattern")
+        for field in ("pattern", "of"):
+            if field in check:
+                try:
+                    re.compile(PLACE.sub("x", check[field]))
+                except (re.error, TypeError):
+                    need(False, f"check {check['id']}: bad {field}")
     return role
 
 
@@ -388,8 +389,13 @@ def check_journal(c):
     text = command("journalctl", "-u", c["unit"], "--since", f"-{minutes}min", "-n", "50000", "-o", "cat", "--no-pager",
                    "-q", timeout=40)
     pattern = re.compile(c["pattern"])
-    count = sum(1 for line in text.splitlines() if pattern.search(line[:2000]))
-    return level(count, c.get("warn", 1), c.get("fail", 10)), f"{count} in the last {minutes} min"
+    lines = [line[:2000] for line in text.splitlines()]
+    count = sum(1 for line in lines if pattern.search(line))
+    state = level(count, c.get("warn", 1), c.get("fail", 10))
+    if c.get("of"):                                    # out of how many, e.g. all requests
+        total = sum(1 for line in lines if re.search(c["of"], line))
+        return state, f"{count} of {total} in the last {minutes} min"
+    return state, f"{count} in the last {minutes} min"
 
 
 def check_journal_last(c):
