@@ -169,7 +169,12 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
         if (!array_key_exists($field, $status)) $missing[] = $field;
     if (($status['role'] ?? '') !== 'global_db' && !array_key_exists('rsyslog', $status))
         $missing[] = 'rsyslog';
-    if (!isset($status['unitActivity']['clients'])) $missing[] = 'unitActivity.clients';
+    // Gateway maintenance uses authenticated hotspot accounting instead of the
+    // generic routed-flow counter. That counter can be unavailable while its
+    // conntrack baseline is forming, so do not report it as a missing gateway
+    // status field.
+    if (($status['role'] ?? '') !== 'gateway' && !isset($status['unitActivity']['clients']))
+        $missing[] = 'unitActivity.clients';
     if ($missing)
         addUnitIssue($issues, 'yellow', 'Status reporting', 'Status reporter is missing or has unavailable data for: '.implode(', ', $missing).'.');
     if (isset($status["lstUp"])) {
