@@ -31,10 +31,10 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# The reviewed range includes migration 108, which adds the hackReport incident
-# index (CREATE INDEX IF NOT EXISTS only; no rows change).
+# The reviewed range includes migration 109, which adds the status-log created
+# index used by the archive and retention jobs (CREATE INDEX IF NOT EXISTS only).
 # Future versions must be reviewed before enabling unattended execution.
-my $reviewed_through = 108;
+my $reviewed_through = 109;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
