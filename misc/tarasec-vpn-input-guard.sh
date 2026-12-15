@@ -16,7 +16,20 @@ SSH_HONEYPOT="${SSH_HONEYPOT:-off}"
 SSH_HONEYPOT_PORTS="${SSH_HONEYPOT_PORTS:-${SSH_HONEYPOT_PORT:-22}}"
 SSH_HONEYPOT_DEMO_PORT="${SSH_HONEYPOT_DEMO_PORT:-0}"
 TCP_PORTS="${TCP_PORTS:-}"
-UDP_PORTS="${UDP_PORTS:-}"
+# Same default as firewall.sh: taralink (5551, 5552) and syslog (514) arrive over the VPN.
+UDP_PORTS="${UDP_PORTS:-5551,5552,514}"
+ETC_ROOT="${TARASEC_ETC_ROOT:-/etc}"
+
+# TaraSec services installed on this machine bring their own VPN ports, so a
+# machine is never cut off from a service it runs:
+# - central syslog receiver: forwarders send TCP 514, remote gateways TCP 5514;
+# - central hotspot registration listener: hotspot gateways use TCP 8091.
+if [[ -e "$ETC_ROOT/rsyslog.d/30-tarasec-db-receiver.conf" ]]; then
+    TCP_PORTS="${TCP_PORTS:+$TCP_PORTS,}514,5514"
+fi
+if [[ -e "$ETC_ROOT/apache2/conf-enabled/tarasec-hotspot-registration.conf" ]]; then
+    TCP_PORTS="${TCP_PORTS:+$TCP_PORTS,}8091"
+fi
 ALLOW_PING="${ALLOW_PING:-1}"
 CHAIN="TARASEC_VPN_INPUT"
 
