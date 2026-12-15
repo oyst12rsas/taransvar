@@ -32,8 +32,10 @@ my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
 # The reviewed range includes migration 109, which adds the status-log created
-# index used by the archive and retention jobs (CREATE INDEX IF NOT EXISTS only).
-# Future versions must be reviewed before enabling unattended execution.
+# index used by the archive and retention jobs. Index creation is guarded by
+# information_schema checks because MySQL/MariaDB versions differ on whether
+# CREATE INDEX supports IF NOT EXISTS. Future versions need review before the
+# unattended migration range is extended.
 my $reviewed_through = 109;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
@@ -43,6 +45,11 @@ my $dbh = DBI->connect(
 my $lock = 'taransvar:schema-upgrade';
 my ($acquired) = $dbh->selectrow_array('SELECT GET_LOCK(?, 15)', undef, $lock);
 die "Could not acquire DB migration lock\n" unless $acquired && $acquired == 1;
+
+my %reviewed_indexes = (
+    108 => ['hackReport', 'idx_hackreport_incident', [qw(ip sentByIp hrCategory lastSeen)]],
+    109 => ['partnerRouterStatusLog', 'idx_statuslog_created', [qw(created ip)]],
+);
 
 my $ok = eval {
     my $rows = $dbh->selectall_arrayref('SELECT dbVersion FROM setup');
@@ -75,6 +82,12 @@ my $ok = eval {
                 if $guard_sql =~ /\b(?:DROP|DELETE|TRUNCATE|RENAME)\b/i;
             if ($target == 103 && $statement =~ /^ALTER TABLE partnerRouter ADD COLUMN ipCategory\b/i) {
                 add_column($dbh, 'partnerRouter', 'ipCategory', $statement, "enum('public','administrative')", 'public');
+            } elsif (my $index = $reviewed_indexes{$target}) {
+                my ($table, $name, $columns) = @$index;
+                my $expected = 'CREATE INDEX ' . $name . ' ON ' . $table . ' (' . join(', ', @$columns) . ')';
+                die "Unexpected index definition in migration $target\n"
+                    unless uc($statement) eq uc($expected);
+                add_index($dbh, $table, $name, $columns);
             } else {
                 $dbh->do($statement);
             }
@@ -118,4 +131,28 @@ SQL
     die "Unexpected definition for $table.$column\n"
         unless $type eq $expected_type && $nullable eq 'NO'
         && defined $default && ($default eq $expected_default || $default eq "'$expected_default'");
+}
+
+sub add_index {
+    my ($dbh, $table, $name, $columns) = @_;
+    my $metadata_sql = <<'SQL';
+SELECT COLUMN_NAME, NON_UNIQUE
+FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?
+ORDER BY SEQ_IN_INDEX
+SQL
+    my $read_index = sub {
+        return $dbh->selectall_arrayref($metadata_sql, undef, $table, $name);
+    };
+    my $existing = $read_index->();
+    if (!@$existing) {
+        # Identifiers come only from the reviewed, hard-coded migration map above.
+        $dbh->do('CREATE INDEX ' . $name . ' ON ' . $table . ' (' . join(', ', @$columns) . ')');
+        $existing = $read_index->();
+    }
+    die "Could not verify index $name on $table\n" unless @$existing == @$columns;
+    for my $i (0 .. $#$columns) {
+        die "Unexpected definition for index $name on $table\n"
+            unless $existing->[$i][0] eq $columns->[$i] && $existing->[$i][1] == 1;
+    }
 }
