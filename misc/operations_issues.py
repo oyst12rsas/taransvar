@@ -17,13 +17,17 @@ AI_ACTION = 'send_inhouse_ai'
 # that is a new issue with a new incarnation and its own history.
 OWNER_STATES = ('with_owner', 'settled')
 CLOSED_STATES = ('solved', 'settled')
-AI_ROUND_LIMIT = 4          # assessments of one issue before it goes to the owner
-AI_REPORT_LIMIT = 2         # "report" answers while the issue is still detected
+# Owner rule: every assessment of an issue ends in a fix (verified by a fresh check),
+# a request for one more check, or escalation. A "report" fixes nothing, so it is an
+# escalation, and no issue goes round the AI more than AI_ROUND_LIMIT times.
+AI_ROUND_LIMIT = 3          # assessments of one issue before it goes to the owner
+AI_REPORT_LIMIT = 1         # a "report" on the selected issue hands it over
 NO_MODEL_CALL = ('model_budget_deferred', 'escalation_budget_deferred')
 # Outcomes of a finished assessment of the selected issue; other statuses are not a round.
 ASSESSED = ('reported', 'needs_escalation', 'model_stalled', 'blocked', 'command_failed', 'procedure_failed',
             'resource_failed', 'command_executed', 'procedure_ok', 'resource_ok', 'command_blocked_by_owner',
             'command_approval_unavailable', 'awaiting_approval', 'deferred_activity_or_unknown')
+OWNER_WAIT = ('awaiting_approval', 'command_running')   # someone else must act first
 WAITING_FOR_RESULT = ('command_executed', 'procedure_ok', 'resource_ok', 'awaiting_approval',
                       'deferred_activity_or_unknown', 'command_running')
 
@@ -84,8 +88,11 @@ def handoff_reason(item, status, feedback=None):
     if status == 'reported':
         item['ai_reports'] = item.get('ai_reports', 0) + 1
         if item['ai_reports'] >= AI_REPORT_LIMIT:
-            return 'The AI has reported on this ' + str(item['ai_reports']) + ' times and it is still there.'
-    if item['ai_rounds'] >= AI_ROUND_LIMIT and status not in WAITING_FOR_RESULT:
+            return 'The AI found no permitted way to fix this and handed it to you.'
+    # A fix tried in the last round gets one more round to be verified; after that
+    # (or a fix that "succeeds" every time while the problem stays) it is the owner's.
+    if ((item['ai_rounds'] >= AI_ROUND_LIMIT and status not in WAITING_FOR_RESULT)
+            or (item['ai_rounds'] > AI_ROUND_LIMIT and status not in OWNER_WAIT)):
         return 'The AI has assessed this ' + str(item['ai_rounds']) + ' times without solving it.'
     return None
 

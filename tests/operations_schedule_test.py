@@ -112,7 +112,7 @@ class FairIssueQueueTests(unittest.TestCase):
         activate_issue(state,choose_issue(state,100))
         self.assertEqual(state['active_issue_key'],'reboot:required')
         mark_issue_assessed(state,100)
-        state.update(status='reported',last_model_attempt_at=100)
+        state.update(status='model_stalled',last_model_attempt_at=100)
         progress(state,100)
         ssh=state['issues']['manual:ssh']
         self.assertEqual(ssh['status'],'open')

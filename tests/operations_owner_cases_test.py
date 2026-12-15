@@ -32,13 +32,10 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertFalse(ai_eligible(self.item()))
         self.assertIsNone(choose_issue(self.state, 10 ** 9, requested=True))
 
-    def test_second_report_while_still_detected_goes_to_the_owner(self):
+    def test_a_report_on_the_issue_goes_to_the_owner_at_once(self):
         assess(self.state, 'reported', 100)
-        self.assertNotEqual(self.item()['status'], 'with_owner')
-        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=200)
-        assess(self.state, 'reported', 300)
         self.assertEqual(self.item()['status'], 'with_owner')
-        self.assertIn('reported on this 2 times', self.item()['owner_note'])
+        self.assertIn('no permitted way to fix', self.item()['owner_note'])
 
     def test_rounds_without_progress_go_to_the_owner(self):
         for number in range(AI_ROUND_LIMIT):
@@ -53,9 +50,19 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertNotEqual(self.item()['status'], 'with_owner')
         self.assertNotIn('ai_rounds', self.item())
 
-    def test_waiting_for_a_command_result_is_not_handed_over(self):
-        for number in range(AI_ROUND_LIMIT + 2):
+    def test_a_fix_gets_one_round_to_be_verified(self):
+        for number in range(AI_ROUND_LIMIT):
             assess(self.state, 'command_executed', 100 + number)
+        self.assertNotEqual(self.item()['status'], 'with_owner')
+
+    def test_fixes_that_succeed_but_never_fix_it_do_not_circle(self):
+        for number in range(AI_ROUND_LIMIT + 1):
+            assess(self.state, 'command_executed', 100 + number)
+        self.assertEqual(self.item()['status'], 'with_owner')
+
+    def test_an_awaited_approval_is_not_handed_over(self):
+        for number in range(AI_ROUND_LIMIT + 3):
+            assess(self.state, 'awaiting_approval', 100 + number)
         self.assertNotEqual(self.item()['status'], 'with_owner')
 
     def test_only_the_owner_closes_it_and_found_again_it_is_new(self):
