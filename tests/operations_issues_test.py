@@ -108,7 +108,7 @@ class IssueTests(unittest.TestCase):
         view = report(state, {item['incarnation']:'1'})[0]
         self.assertEqual(view['history'], [])
         self.assertIn('a.service', view['verification_needed'])
-        self.assertIn('no repair result', view['status_explanation'])
+        self.assertIn('queued for automatic', view['status_explanation'])
 
     def test_read_only_command_is_not_a_successful_repair(self):
         state = {}

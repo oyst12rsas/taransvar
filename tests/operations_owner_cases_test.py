@@ -105,5 +105,16 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertEqual(self.item()['history'][-1]['kind'], 'owner_settled')
 
 
+    def test_operator_escalation_is_an_owner_case(self):
+        import operations_agent as agent
+        item = self.item()
+        agent.escalate_issue_to_operator(item, 'No progress after collecting firewall_input',
+                                         {'next_check': 'Narrow the VPN input rule'}, ['firewall_input'])
+        self.assertEqual((item['status'], item['proposed_action']), ('with_owner', 'Narrow the VPN input rule'))
+        self.assertEqual(item['history'][-1]['kind'], 'handed_to_owner')
+        self.assertEqual(item['history'][-1]['detail']['diagnostics'], ['firewall_input'])
+        self.assertIsNone(choose_issue(self.state, 10 ** 9, requested=True))
+        self.assertTrue(settle(self.state, KEY, 500))
+
 if __name__ == '__main__':
     unittest.main()

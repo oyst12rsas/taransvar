@@ -19,7 +19,7 @@ from operations_actions import validate_command, pressure, validate_resource, pe
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
-from operations_issues import settle as settle_issue, owner_cases
+from operations_issues import settle as settle_issue, owner_cases, hand_to_owner
 from operations_issues import (observe as observe_issues, progress as issue_progress,
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
@@ -66,17 +66,18 @@ def save(path, value):
 
 
 def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None):
-    """Turn a stalled warning into a visible, actionable operator handoff."""
-    item['status'] = 'blocked'
-    item['blocker'] = str(blocker)[:1000]
-    item['next_action_at'] = None
+    """Turn a stalled warning into a visible, actionable operator handoff.
+
+    The case goes to the owner (with_owner): the AI is not asked about it again,
+    and only the owner settles it.
+    """
     task = task_state if isinstance(task_state, dict) else {}
     proposed = task.get('next_check')
     if isinstance(proposed, str) and proposed.strip():
         item['proposed_action'] = proposed[:1000]
-    issue_event(item, 'operator_escalation', time.time(),
-                {'blocker': item['blocker'], 'proposed_action': item.get('proposed_action'),
-                 'diagnostics': diagnostics if isinstance(diagnostics, list) else []})
+    hand_to_owner(item, time.time(), str(blocker)[:1000],
+                  {'proposed_action': item.get('proposed_action'),
+                   'diagnostics': diagnostics if isinstance(diagnostics, list) else []})
 
 
 def trusted(path):

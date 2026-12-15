@@ -44,12 +44,12 @@ def new_issue(identity, description, now, category, note=None):
     return item
 
 
-def hand_to_owner(item, now, reason):
+def hand_to_owner(item, now, reason, detail=None):
     """The AI is done with this case: it is the owner's until the owner settles it."""
-    reason = str(reason or 'The AI could not take this further.')[:600]
+    reason = str(reason or 'The AI could not take this further.')[:1000]
     item.update(status='with_owner', handed_at=now, owner_note=reason, blocker=reason,
                 next_action_at=None, detected=item.get('detected', True))
-    event(item, 'handed_to_owner', now, {'reason': reason})
+    event(item, 'handed_to_owner', now, dict(detail or {}, reason=reason))
 
 
 def settle(state, key, now=None, note=''):
