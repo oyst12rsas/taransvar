@@ -39,7 +39,7 @@ in a `claude-collab` issue that links here.
   (`OnUnitActiveSec=1h`), about 24 calls a day. The sponsored gateway AI endpoint
   allows 12 a day. From about midday every call gets
   `HTTP 429 {"error":"daily_quota_exhausted","used":12,"limit":12}`.
-  `perl/gateway_ai_assess.pl` then `die`s (exit 255), the unit fails, and every
+  `misc/gateway_ai_assess.pl` then `die`s (exit 255), the unit fails, and every
   gateway on the default setup reports "Service failed: tarasec-gateway-ai.service"
   for the rest of the day.
 - **Evidence:** `journalctl -u tarasec-gateway-ai` on a demo gateway, 2026-12-15:

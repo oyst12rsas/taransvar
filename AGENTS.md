@@ -2,7 +2,7 @@
 
 Read `AI_TRAINING.md` for project context and `AI_INSTALL_GUIDE.md` for deployment details.
 
-Several AI sessions (Claude Code and Codex) work on this repository from different hosts. Before starting work, read `docs/CLAUDE_COLLABORATION.md` and follow its channels, branch naming and rules.
+Several AI sessions (Claude Code and Codex) work on this repository from different hosts. Before starting work, read `docs/CLAUDE_COLLABORATION.md` and follow its channels, branch naming and rules. Also read `docs/INSTRUCTIONS_FOR_DEPLOYED_CODING_AGENT.md`: how coding agents fix problems found on deployed nodes, and the open requests addressed to them.
 
 ## Collaboration pickup
 
