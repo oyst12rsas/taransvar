@@ -16,10 +16,23 @@ LABELS = {
 def local_report(state, now=None):
     findings = state.get('deployment_findings', [])
     result = state.get('diagnostics', {}).get('deployment_status', {}).get('result', {})
+    task = state.get('task_state') if isinstance(state.get('task_state'), dict) else {}
+    task_summary = {}
+    for field in ('goal', 'next_check'):
+        value = task.get(field)
+        if isinstance(value, str) and value:
+            task_summary[field] = value[:1000]
+    for field in ('verified', 'pending', 'blockers'):
+        values = task.get(field)
+        if isinstance(values, list):
+            task_summary[field] = [value[:500] for value in values[:8]
+                                   if isinstance(value, str) and value]
     return {'checked_at': int(time.time() if now is None else now),
         'assessment_checked_at': int(state.get('last_assessment_checked_at', state.get('checked_at', 0))),
         'worker_heartbeat_at': int(state.get('worker_heartbeat_at', 0)),
         'last_assessment_status': state.get('last_assessment_status'),
+        'summary': str(state.get('summary') or '')[:2000],
+        'task_state': task_summary,
         'resource_pressure': state.get('resource_pressure'),
         'last_log_rotation': state.get('last_log_rotation'),
         'model_trigger': state.get('model_trigger'),
