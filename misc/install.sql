@@ -780,13 +780,13 @@ UPDATE setup SET dbVersion = 107;
 # One hack report per incident: a repeat from the same reporter about the same
 # source and category refreshes lastSeen on the existing report (report.php and
 # taralink insertHackReport). This index keeps that lookup off a full scan.
-CREATE INDEX IF NOT EXISTS idx_hackreport_incident ON hackReport (ip, sentByIp, hrCategory, lastSeen);
+CREATE INDEX idx_hackreport_incident ON hackReport (ip, sentByIp, hrCategory, lastSeen);
 UPDATE setup SET dbVersion = 108;
 
 #version 109 (261215)
 # Status-log archive and retention select old rows by created. Without this
 # index each batch scans the whole partnerRouterStatusLog table.
-CREATE INDEX IF NOT EXISTS idx_statuslog_created ON partnerRouterStatusLog (created, ip);
+CREATE INDEX idx_statuslog_created ON partnerRouterStatusLog (created, ip);
 UPDATE setup SET dbVersion = 109;
 
 #******** NEXT TIME ALSO add *****
