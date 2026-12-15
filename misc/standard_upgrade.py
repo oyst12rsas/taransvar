@@ -1241,7 +1241,11 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         if Path('/etc/tarasecfw.conf').exists():
             guard = subprocess.run(['bash', str(REPO / 'misc/install_vpn_input_guard.sh'), '--automatic'])
             if guard.returncode:
-                print('The NetBird input guard was NOT installed. Retry: sudo bash misc/install_vpn_input_guard.sh')
+                # The installer's last step runs the guard, so this also reports a guard
+                # that installed but failed; journalctl shows the guard's own error.
+                print('The NetBird input guard was NOT installed or failed its first run. '
+                      f"Retry: sudo bash {REPO / 'misc/install_vpn_input_guard.sh'} "
+                      '(errors: journalctl -u tarasec-vpn-input-guard)')
         # Both upgrade paths pass here; old backups are not left to fill the disk.
         prune_upgrade_backups_safely(in_progress=backup_folder_of(directory))
         report = subprocess.run(['bash', str(REPO / 'misc/install_server_ai_report.sh'), '--automatic'])
