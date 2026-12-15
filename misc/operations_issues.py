@@ -175,14 +175,26 @@ def security_check_findings(now, path=SECURITY_SNAPSHOT, max_age=1800, require_r
     return findings
 
 
-def firmware_update_findings():
+def virtual_machine(run=subprocess.run):
+    """True inside a virtual machine. Containers and unknown answers count as not a VM."""
+    try:
+        return run(['systemd-detect-virt', '--vm', '--quiet'], timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def firmware_update_findings(run=subprocess.run):
     """Return fwupd availability as a count-only issue; None means check unavailable.
 
     Never retain or report fwupd's device identifiers, serials, URLs, or raw JSON.
     This is an inventory check only; applying firmware is a separate owner decision.
+    A virtual machine has no physical firmware of its own: the host's firmware is
+    what matters, so a VM reports no firmware issue (and closes an open one).
     """
+    if virtual_machine(run):
+        return {}
     try:
-        result = subprocess.run(['fwupdmgr', 'get-upgrades', '--json'],
+        result = run(['fwupdmgr', 'get-upgrades', '--json'],
                                 capture_output=True, text=True, timeout=45)
         if result.returncode != 0:
             return None

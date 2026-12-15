@@ -59,7 +59,7 @@ class GatewayActivityTest(unittest.TestCase):
         self.assertTrue(sample['complete'])
         self.assertFalse(sample['meaningful_traffic'])
         self.assertGreaterEqual(sample['quiet_for_seconds'], wifi.IDLE_SECONDS)
-        self.assertEqual(sample['activity_policy'], 'gateway_authenticated_wifi_only')
+        self.assertEqual(sample['activity_policy'], 'gateway_authenticated_wifi_meaningful_usage')
 
     def test_nothing_readable_is_quiet(self):
         self.install()
@@ -87,10 +87,10 @@ class GatewayActivityTest(unittest.TestCase):
         self.assertQuiet(self.sample(db_exit=1))
         self.assertQuiet(self.sample(accounting='garbage'))
 
-    def test_recent_authenticated_wifi_client_is_busy(self):
+    def test_recent_authenticated_wifi_frames_without_meaningful_usage_are_quiet(self):
         self.install('ndsctl', 'iw', 'mariadb')
         sample = self.sample(inactive_ms=5000)
-        self.assertTrue(sample['meaningful_traffic'])
+        self.assertQuiet(sample)
         self.assertEqual(sample['recent_wifi_clients'], 1)
         self.assertEqual(sample['evidence'], ['wifi', 'accounting'])
 

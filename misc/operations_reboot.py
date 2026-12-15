@@ -379,7 +379,7 @@ def _gateway_wifi_quiet(state, run, trusted, quiet, now):
     if not sample.get('complete'):
         return False, ['gateway_wifi_activity_unavailable']
     idle = quiet(state, sample, now, 120)
-    return idle, [] if idle else ['wifi_client_active_within_2_minutes']
+    return idle, [] if idle else ['meaningful_hotspot_traffic_within_2_minutes']
 
 
 def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, record, root=Path('/'),
@@ -435,7 +435,7 @@ def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, r
         record({'reboot_idle_guard_bypassed': {'requested_at': now, 'target_kernel': evidence['target_kernel']}})
     else:
         if is_gateway(trusted):
-            state['reboot']['activity_policy'] = 'gateway_authenticated_wifi_only'
+            state['reboot']['activity_policy'] = 'gateway_authenticated_wifi_meaningful_usage'
             idle, blockers = _gateway_wifi_quiet(state, run, trusted, quiet, time.time())
         else:
             sessions = session_activity(run, policy, root)

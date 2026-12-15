@@ -29,6 +29,7 @@ function operationsIssueHtml($message, $agent)
 function operationsActivityBlockerLabel($blocker)
 {
     $labels = array(
+        'meaningful_hotspot_traffic_within_2_minutes' => 'Meaningful authenticated hotspot use was observed within the last two minutes',
         'demo_feed_url_not_configured' => 'Demo activity feed is not configured; run sudo tarasec upgrade',
         'demo_configuration_or_key_missing' => 'Demo activity configuration or node key is missing',
         'demo_feed_http_403' => 'Demo activity feed rejected this node; check its source-IP enrollment and key',

@@ -1,4 +1,4 @@
-"""Gateway-only activity policy based on authenticated, associated Wi-Fi clients."""
+"""Gateway activity policy based on meaningful authenticated hotspot data use."""
 import json
 import os
 import re
@@ -11,17 +11,24 @@ MAC = re.compile(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')
 INTERFACE = re.compile(r'[A-Za-z0-9_.:-]{1,15}')
 INACTIVE = re.compile(r'^\s*inactive time:\s*(\d+)\s*ms\s*$')
 IDLE_SECONDS = 120
+ACCOUNTING_WINDOW_SECONDS = IDLE_SECONDS
+MEANINGFUL_USAGE_MIB_PER_MINUTE = 0.25
 NDSCTL_CANDIDATES = ('/usr/bin/ndsctl', '/usr/sbin/ndsctl')
 MARIADB_CANDIDATES = ('/usr/bin/mariadb', '/usr/bin/mysql')
-# Logged-in users with data use in hotspot accounting (tarasec-hotspot-accounting
-# adds a userusage row per user, IP and minute only when the user moved data).
-# Minute rows are conservative: one counts while it may be under IDLE_SECONDS old.
+# Background phone checks and keepalives should not block gateway maintenance.
+# Count only authenticated users transferring at least 256 KiB in a usage
+# minute. userusage rows are measured byte deltas, not request or association
+# events, and low-volume minutes do not extend the idle timer.
 ACCOUNTING_SQL = (
-    "SELECT COUNT(DISTINCT u.user), "
-    "COALESCE(TIMESTAMPDIFF(SECOND, STR_TO_DATE(MAX(u.yyyymmddhh), '%Y-%m-%d %H:%i'), NOW()), -1) "
-    "FROM userusage u JOIN session s ON s.username = u.user AND s.ip = u.ip AND s.active = 1 "
-    "WHERE u.mb > 0 AND u.yyyymmddhh >= DATE_FORMAT(NOW() - INTERVAL " + str(IDLE_SECONDS + 60)
-    + " SECOND, '%Y-%m-%d %H:%i')")
+    "SELECT COUNT(DISTINCT active_minutes.user), COALESCE(TIMESTAMPDIFF(SECOND, "
+    "STR_TO_DATE(MAX(activity_minute), '%Y-%m-%d %H:%i'), NOW()), -1) FROM ("
+    "SELECT u.user, u.yyyymmddhh AS activity_minute "
+    "FROM userusage u WHERE u.mb > 0 AND EXISTS ("
+    "SELECT 1 FROM session s WHERE s.username = u.user AND s.ip = u.ip AND s.active = 1) "
+    "AND u.yyyymmddhh >= DATE_FORMAT(NOW() - INTERVAL "
+    + str(ACCOUNTING_WINDOW_SECONDS + 60) + " SECOND, '%Y-%m-%d %H:%i') "
+    + "GROUP BY u.user, u.yyyymmddhh HAVING SUM(u.mb) >= "
+    + str(MEANINGFUL_USAGE_MIB_PER_MINUTE) + ") active_minutes")
 
 
 def is_gateway(trusted):
@@ -118,28 +125,30 @@ def _station_inactivity(raw):
 
 
 def sample(run, trusted, now=None):
-    """Busy only while a logged-in user is active; otherwise quiet.
+    """Busy only while a logged-in user has meaningful data use; otherwise quiet.
 
-    Only logged-in (authenticated) users count, on Wi-Fi and VPN gateways
-    alike. Two sources can show one: an authenticated Wi-Fi station that sent
-    a frame in the last two minutes (openNDS + iw), and hotspot accounting
-    usage by a user with an active session. A source that is missing or cannot
-    be read never makes the gateway busy; with no positive evidence it is quiet.
+    Only logged-in users with meaningful measured data use count. Radio frames,
+    client association, and low-volume background requests do not keep the
+    gateway busy. Hotspot accounting blocks maintenance when an active user
+    transfers at least 256 KiB in a usage minute and the two-minute idle period
+    has not elapsed. Low-volume usage does not extend the timer. Missing evidence
+    alone does not make it busy.
     """
     now = time.time() if now is None else now
     sample = {'checked_at': now, 'complete': True, 'active_demo': False,
               'meaningful_traffic': False, 'quiet_for_seconds': IDLE_SECONDS,
-              'activity_policy': 'gateway_authenticated_wifi_only',
+              'activity_policy': 'gateway_authenticated_wifi_meaningful_usage',
               'hotspot_installed': any(os.path.lexists(c) for c in NDSCTL_CANDIDATES),
               'authenticated_wifi_clients': 0, 'recent_wifi_clients': 0,
-              'accounting_active_users': 0, 'evidence': []}
+              'accounting_active_users': 0,
+              'accounting_minimum_mib_per_minute': MEANINGFUL_USAGE_MIB_PER_MINUTE,
+              'accounting_window_seconds': 60,
+              'evidence': []}
     busy_quiet_for = []
     try:
         wifi = _wifi_stations(run, trusted)
         sample['evidence'].append('wifi')
         sample.update(authenticated_wifi_clients=wifi['authenticated'], recent_wifi_clients=wifi['recent'])
-        if wifi['recent']:
-            busy_quiet_for.append(wifi['quiet_for'])
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         sample['wifi_diagnostic'] = str(error)[:160]
     try:

@@ -169,7 +169,7 @@ an operator with the evidence and the remaining blocker.
 **Firmware updates are available**
 
 - Action: `send_inhouse_ai`
-- Raised by: operations_issues.py: fwupdmgr get-upgrades --json
+- Raised by: operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)
 - How to fix: Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.
 - Solved when: Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update.
 

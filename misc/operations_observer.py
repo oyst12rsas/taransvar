@@ -13,7 +13,7 @@ def maintain(state, policy, now, run, trusted, persist, root=Path('/')):
     if is_gateway(trusted):
         sample = gateway_wifi_sample(run, trusted, now)
         state['activity'] = sample
-        ready = sample.get('complete') is True and sample.get('activity_policy') == 'gateway_authenticated_wifi_only'
+        ready = sample.get('complete') is True and sample.get('activity_policy') == 'gateway_authenticated_wifi_meaningful_usage'
         status = {'checked_at': now, 'status': 'ready' if ready else 'unavailable',
                   'blockers': [] if ready else ['gateway_wifi_activity_unavailable']}
         state['activity_observer'] = status

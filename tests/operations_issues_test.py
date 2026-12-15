@@ -3,7 +3,8 @@ from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
 import json
-from operations_issues import observe, progress, report, shadowed_loopback_findings
+from operations_issues import observe, progress, report, shadowed_loopback_findings, firmware_update_findings
+from types import SimpleNamespace
 from operations_schedule import choose_trigger
 
 class IssueTests(unittest.TestCase):
@@ -115,3 +116,34 @@ class IssueTests(unittest.TestCase):
         state.update(status='command_executed', last_action_result={'read_only':True,'exit_code':0})
         progress(state, 2)
         self.assertEqual(state['issues']['service:a']['status'], 'pending')
+
+
+class FirmwareTests(unittest.TestCase):
+    """Firmware updates are N/A in a virtual machine: its firmware is the host's."""
+    def fake(self, vm, upgrades):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv[0])
+            if argv[0] == 'systemd-detect-virt':
+                return SimpleNamespace(returncode=0 if vm else 1, stdout='')
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                {'Devices': [{'Name': 'disk', 'Releases': [{}]}] * upgrades}))
+        return run, calls
+
+    def test_physical_server_reports_available_firmware(self):
+        run, calls = self.fake(vm=False, upgrades=2)
+        self.assertEqual(firmware_update_findings(run), {'2': '2 device firmware upgrade(s) are available'})
+        self.assertIn('fwupdmgr', calls)
+
+    def test_virtual_machine_has_no_firmware_issue_and_skips_fwupd(self):
+        run, calls = self.fake(vm=True, upgrades=2)
+        self.assertEqual(firmware_update_findings(run), {})
+        self.assertNotIn('fwupdmgr', calls)
+
+    def test_missing_detect_virt_falls_back_to_fwupd(self):
+        def run(argv, **kwargs):
+            if argv[0] == 'systemd-detect-virt':
+                raise FileNotFoundError(argv[0])
+            return SimpleNamespace(returncode=0, stdout='{"Devices": []}')
+        self.assertEqual(firmware_update_findings(run), {})
