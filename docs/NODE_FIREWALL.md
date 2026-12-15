@@ -30,5 +30,33 @@ uses its own one-minute timer and recreates its service chain if NetBird
 recreates the blanket interface ACCEPT. Rsyslog forwarding must be configured
 independently.
 
+## VPN input guard: ports and upgrade
+
+The guard accepts, on the VPN interface: established flows, `SSH_PORT` (behind
+the Google SSH gate when that is on), TCP 80 and 443 (`ALLOW_WEB`), `TCP_PORTS`,
+`UDP_PORTS` (default `5551,5552,514`: taralink and syslog, as in `firewall.sh`),
+the SSH honeypot ports and ping. TaraSec services installed on the machine add
+their own ports: the central syslog receiver
+(`/etc/rsyslog.d/30-tarasec-db-receiver.conf`) TCP 514 and 5514, and the central
+hotspot registration listener (`apache2/conf-enabled/tarasec-hotspot-registration.conf`)
+TCP 8091. Everything else from the VPN is dropped.
+
+### Automatic firewall fixes
+
+Upgrade changes a machine's firewall on its own only where `/etc/tarasecfw.conf`
+allows it:
+
+```sh
+AUTO_FIREWALL_FIXES=yes   # or no
+```
+
+When it is not set, the deployment mode decides (`/etc/tarasec-deployment-mode`):
+**yes** on demo machines, **no** in production or when the mode is not set. With
+`yes`, upgrade installs the guard; with `no`, upgrade leaves the firewall alone and
+prints the command to install the guard by hand, and the broad-acceptance finding
+stays visible. Running `sudo bash misc/install_vpn_input_guard.sh` (or
+`firewall.sh`) by hand installs it regardless. A machine that serves something
+else over the VPN adds it to `TCP_PORTS` or `UDP_PORTS` first.
+
 `IS_GATEWAY=1` retains the existing gateway firewall path, which has
 different NAT and forwarding behavior. Do not use the gateway path on a node.

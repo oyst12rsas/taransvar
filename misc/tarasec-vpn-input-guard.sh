@@ -4,6 +4,10 @@ set -euo pipefail
 CONF="${TARASEC_FIREWALL_CONFIG:-/etc/tarasecfw.conf}"
 MANAGER_CONF="${TARASEC_MANAGER_CONFIG:-/etc/tarasec-server-manager.conf}"
 [[ $EUID -eq 0 ]] || { echo "Run as root" >&2; exit 1; }
+# One run at a time: the installer runs the guard while its new timer may start
+# it too, and two runs flushing and refilling the chain interleave their rules.
+exec 9>"${TARASEC_GUARD_LOCK:-/run/tarasec-vpn-input-guard.lock}"
+flock -w 30 9 || { echo "Another guard run is still active" >&2; exit 1; }
 [[ -r "$CONF" ]] || { echo "Missing $CONF" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$CONF"
@@ -16,7 +20,20 @@ SSH_HONEYPOT="${SSH_HONEYPOT:-off}"
 SSH_HONEYPOT_PORTS="${SSH_HONEYPOT_PORTS:-${SSH_HONEYPOT_PORT:-22}}"
 SSH_HONEYPOT_DEMO_PORT="${SSH_HONEYPOT_DEMO_PORT:-0}"
 TCP_PORTS="${TCP_PORTS:-}"
-UDP_PORTS="${UDP_PORTS:-}"
+# Same default as firewall.sh: taralink (5551, 5552) and syslog (514) arrive over the VPN.
+UDP_PORTS="${UDP_PORTS:-5551,5552,514}"
+ETC_ROOT="${TARASEC_ETC_ROOT:-/etc}"
+
+# TaraSec services installed on this machine bring their own VPN ports, so a
+# machine is never cut off from a service it runs:
+# - central syslog receiver: forwarders send TCP 514, remote gateways TCP 5514;
+# - central hotspot registration listener: hotspot gateways use TCP 8091.
+if [[ -e "$ETC_ROOT/rsyslog.d/30-tarasec-db-receiver.conf" ]]; then
+    TCP_PORTS="${TCP_PORTS:+$TCP_PORTS,}514,5514"
+fi
+if [[ -e "$ETC_ROOT/apache2/conf-enabled/tarasec-hotspot-registration.conf" ]]; then
+    TCP_PORTS="${TCP_PORTS:+$TCP_PORTS,}8091"
+fi
 ALLOW_PING="${ALLOW_PING:-1}"
 CHAIN="TARASEC_VPN_INPUT"
 

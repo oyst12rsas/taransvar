@@ -1,4 +1,5 @@
 """Fixed read-only diagnostics. No model-supplied paths, commands or arguments."""
+import json
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,9 @@ CATALOG = {
     'gateway_startup': 'Inspect gateway service execution metadata and executable accessibility.',
     'ssh_access': 'Read SSH listening/authentication settings, TCP listeners, IPv4/IPv6 filter rules and the app SSH window set. No changes, credentials or command execution from report text.',
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
+    'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
+    'firmware_updates': 'Read available firmware names and versions without device identifiers or serial numbers. Never install firmware.',
+    'firewall_logging': 'Read the IPv4 LOG rule, rsyslog service state and sanitized forwarding destinations. No firewall or logging changes.',
 }
 
 
@@ -142,6 +146,73 @@ def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
                      'SSH gate chains; do not add rules that bypass them.')}
 
 
+def package_updates(run):
+    """Read pending package changes and cache age; never mutate package state."""
+    simulation = run(['/usr/bin/apt-get', '-s', '--with-new-pkgs', 'upgrade'], 45)
+    cache = run(['/usr/bin/apt-get', 'indextargets', '--format', '$(IDENTIFIER)'], 10)
+    output = simulation.get('output', '')
+    return {'simulation_exit_code': simulation.get('exit_code'),
+            'simulation': output[:12000], 'truncated': len(output) > 12000,
+            'package_cache_readable': cache.get('exit_code') == 0,
+            'note': 'Simulation only; no package changes were made.'}
+
+
+def firmware_updates(run):
+    """Report firmware inventory while dropping serials, device IDs, and URLs."""
+    try:
+        result = run(['/usr/bin/fwupdmgr', 'get-upgrades', '--json'], 45)
+        if result.get('exit_code') != 0:
+            return {'available': None, 'exit_code': result.get('exit_code')}
+        data = json.loads(result.get('output', '')[:2 * 1024 * 1024])
+        devices = data.get('Devices') if isinstance(data, dict) else None
+        if not isinstance(devices, list) or len(devices) > 512:
+            return {'available': None, 'error': 'Firmware inventory shape is invalid.'}
+        items = []
+        for device in devices:
+            if not isinstance(device, dict):
+                continue
+            releases = device.get('Releases')
+            if not isinstance(releases, list) or not releases:
+                continue
+            release = releases[0] if isinstance(releases[0], dict) else {}
+            items.append({'device': str(device.get('Name', 'Unknown device'))[:120],
+                          'current_version': str(device.get('Version', 'unknown'))[:80],
+                          'available_version': str(release.get('Version', 'unknown'))[:80],
+                          'update_message': str(release.get('Summary', ''))[:240]})
+        return {'available': len(items), 'devices': items}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {'available': None, 'error': 'Firmware inventory could not be read.'}
+
+
+def firewall_logging(run, conf=Path('/etc/rsyslog.d')):
+    """Inspect logging without exposing credentials or changing traffic rules."""
+    rules = run(['/usr/sbin/iptables', '-S', 'INPUT'], 10)
+    service = run(['/usr/bin/systemctl', 'show', 'rsyslog', '--no-pager',
+                   '--property=LoadState,ActiveState,SubState,Result'], 10)
+    destinations = []
+    try:
+        for path in sorted(conf.glob('*.conf'))[:64]:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+                continue
+            for line in path.read_text(errors='replace').splitlines():
+                match = re.match(r'^\s*\*\.\*\s+@{1,2}([A-Za-z0-9_.:-]{1,253})(?:\s|$)', line)
+                if match:
+                    destinations.append(match.group(1))
+    except OSError:
+        pass
+    output = rules.get('output', '')
+    log_rules = [line[:500] for line in output.splitlines()
+                 if line.startswith('-A INPUT ') and ' -j LOG' in line]
+    properties = {}
+    for line in service.get('output', '').splitlines():
+        key, _, value = line.partition('=')
+        if key in ('LoadState', 'ActiveState', 'SubState', 'Result'):
+            properties[key] = value
+    return {'ipv4_input_exit_code': rules.get('exit_code'), 'ipv4_log_rules': log_rules,
+            'rsyslog': properties, 'forwarding_destinations': sorted(set(destinations)),
+            'note': 'Read-only inspection; firewall traffic rules were not changed.'}
+
+
 def diagnose(name, run):
     if name not in CATALOG:
         raise ValueError('Unknown read-only diagnostic')
@@ -149,6 +220,12 @@ def diagnose(name, run):
         return ssh_access(run)
     if name == 'firewall_input':
         return firewall_input(run)
+    if name == 'package_updates':
+        return package_updates(run)
+    if name == 'firmware_updates':
+        return firmware_updates(run)
+    if name == 'firewall_logging':
+        return firewall_logging(run)
     if name == 'deployment_status':
         from operations_deployment import deployment_inventory
         return deployment_inventory(run)
