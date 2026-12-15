@@ -3,6 +3,7 @@ require_once __DIR__.'/../../script/upgradeNotices.php';
 require_once __DIR__.'/../func/unitActivity.php';
 require_once __DIR__.'/../func/agentStatusView.php';
 require_once __DIR__.'/../func/diskStatusView.php';
+require_once __DIR__.'/../func/operationsStatusView.php';
 error_reporting( E_ALL );
 ini_set('display_errors', '1');
 ini_set('display_startup_errors', 1); 
@@ -326,6 +327,14 @@ function getServerStatus($seconds_since, $status, $nId)
 		$szServerStatus .= getTitledDot(count($servicesNotOk) == 0,
 				"All specified services are running",
 				"Services not running: ".implode(',', $servicesNotOk));
+	}
+
+	//Maintenance issues that need someone to step in
+	if (isset($json["operationsAgent"]["issues"])) {
+		$notRunning = array_map('trim', explode(',', (string)($json["srvcNtOk"] ?? '')));
+		$intervention = operationsInterventionNeeded($json["operationsAgent"], null, $notRunning);
+		$szServerStatus .= getTitledDot(count($intervention) == 0, "No maintenance issue needs intervention",
+			htmlspecialchars("Needs intervention: ".implode(' | ', $intervention), ENT_QUOTES, 'UTF-8'));
 	}
 
 	//Active users

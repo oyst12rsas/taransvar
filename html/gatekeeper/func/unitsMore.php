@@ -91,11 +91,14 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
                 if (!is_array($item) || ($item['status'] ?? '') === 'solved') continue;
                 $description = trim((string)($item['description'] ?? ''));
                 if ($description === '') continue;
-                $severity = ($item['status'] ?? '') === 'blocked' ? 'red' : 'yellow';
-                addUnitIssue($issues, $severity, 'Operations issue', $description);
+                // Red is kept for the single Needs intervention dot below.
+                addUnitIssue($issues, 'yellow', 'Operations issue', $description);
                 if (++$shown >= 12) break;
             }
         }
+        $notRunning = array_map('trim', explode(',', (string)($status['srvcNtOk'] ?? '')));
+        $intervention = operationsInterventionNeeded($status['operationsAgent'], null, $notRunning);
+        if ($intervention) addUnitIssue($issues, 'red', 'Needs intervention', implode(' | ', $intervention));
     }
 
     // Reported by crontasks.pl from ssh_controls_status.py. Non-demo units keep

@@ -37,8 +37,11 @@ not stop the separately managed `taralink.service`. No fields or tables are
 deleted by these reviewed migrations. Future migrations must be reviewed and
 added to the allowed range before they run automatically.
 
-A machine that already installed DKMS before this migration feature can
-enable the database updater separately:
+Machines on the standard upgrade (`sudo tarasec upgrade`) get their migrations
+from the upgrade itself; there the installer below does nothing, and upgrade
+retires an older `tarasec-db-migrate.timer`, which ran a fixed checkout and failed
+once that checkout was behind the database. Other machines that installed DKMS
+before this migration feature can enable the database updater separately:
 
 ```bash
 clear

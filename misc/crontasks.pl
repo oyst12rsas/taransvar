@@ -102,11 +102,29 @@ sub checkServices {
 		}
 	}
 
+	# Timer-driven one-shot jobs are not in the list above; systemd knows when they fail.
+	my %listed = map { ($_ => 1, "$_.service" => 1) } @errors;
+	foreach my $unit (failedTaraSecUnits()) {
+		next if $listed{$unit}++;
+		print "$unit FAILED\n";
+		push @errors, $unit;
+	}
+
 	if (scalar(@errors)) {
 		return join(",", @errors);
 	} else {
 		return "";
 	}
+}
+sub failedTaraSecUnits {
+	my @units;
+	open(my $fh, '-|', 'systemctl', 'list-units', '--state=failed', '--no-legend', '--plain', 'tarasec-*') or return @units;
+	while (my $line = <$fh>) {
+		my ($unit) = split ' ', $line;
+		push @units, $unit if defined $unit && $unit =~ /^tarasec-[A-Za-z0-9\@_.:-]+$/;
+	}
+	close $fh;
+	return @units;
 }
 sub configuredSshPort {
 	my $nPort = 22;
