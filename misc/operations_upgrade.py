@@ -102,7 +102,7 @@ def maintain(state, policy, now, run, trusted, quiet, persist, record):
                 state['upgrade']['reason'] = 'Gateway Wi-Fi client activity is unavailable'
                 return False
             if not quiet(state, sample, now, 120):
-                state['upgrade']['reason'] = 'Waiting for authenticated Wi-Fi clients to be inactive for 2 minutes'
+                state['upgrade']['reason'] = 'Waiting for meaningful authenticated hotspot use to be idle for 2 minutes'
                 return False
         else:
             probe = trusted(policy['quiet_probe'])
@@ -124,7 +124,7 @@ def maintain(state, policy, now, run, trusted, quiet, persist, record):
                 state['upgrade']['reason'] = 'Gateway Wi-Fi client activity is unavailable'
                 return False
             if not quiet(state, sample, dispatch_at, 120):
-                state['upgrade']['reason'] = 'Waiting for authenticated Wi-Fi clients to be inactive for 2 minutes'
+                state['upgrade']['reason'] = 'Waiting for meaningful authenticated hotspot use to be idle for 2 minutes'
                 return False
         state['last_upgrade_at'] = now
         attempts['count'] += 1
