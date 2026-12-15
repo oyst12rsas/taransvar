@@ -12,13 +12,13 @@ INTERFACE = re.compile(r'[A-Za-z0-9_.:-]{1,15}')
 INACTIVE = re.compile(r'^\s*inactive time:\s*(\d+)\s*ms\s*$')
 IDLE_SECONDS = 120
 ACCOUNTING_WINDOW_SECONDS = IDLE_SECONDS
-MEANINGFUL_USAGE_MIB_PER_MINUTE = 0.25
+MEANINGFUL_USAGE_MIB_PER_MINUTE = 5.0
 NDSCTL_CANDIDATES = ('/usr/bin/ndsctl', '/usr/sbin/ndsctl')
 MARIADB_CANDIDATES = ('/usr/bin/mariadb', '/usr/bin/mysql')
 # Background phone checks and keepalives should not block gateway maintenance.
-# Count only authenticated users transferring at least 256 KiB in a usage
+# Count only authenticated users transferring at least 5 MiB in a usage
 # minute. userusage rows are measured byte deltas, not request or association
-# events, and low-volume minutes do not extend the idle timer.
+# events, and ordinary phone background traffic does not extend the idle timer.
 ACCOUNTING_SQL = (
     "SELECT COUNT(DISTINCT active_minutes.user), COALESCE(TIMESTAMPDIFF(SECOND, "
     "STR_TO_DATE(MAX(activity_minute), '%Y-%m-%d %H:%i'), NOW()), -1) FROM ("
@@ -130,7 +130,7 @@ def sample(run, trusted, now=None):
     Only logged-in users with meaningful measured data use count. Radio frames,
     client association, and low-volume background requests do not keep the
     gateway busy. Hotspot accounting blocks maintenance when an active user
-    transfers at least 256 KiB in a usage minute and the two-minute idle period
+    transfers at least 5 MiB in a usage minute and the two-minute idle period
     has not elapsed. Low-volume usage does not extend the timer. Missing evidence
     alone does not make it busy.
     """
