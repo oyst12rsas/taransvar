@@ -493,6 +493,11 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
             result['verified_at'] = prior.get('verified_at', time.time()) if prior.get('revision') == revision else time.time()
         if result['failed']: note_failure(result)
         record(result)
+        if result['status'] == 'verified':
+            # Verified: this run's own backup now follows the disk rules too.
+            # An older standard_upgrade (mixed releases) has no pruning yet.
+            prune = getattr(u, 'prune_upgrade_backups_safely', None)
+            if prune: prune()
         if result['status']=='verified' and 'runtime' in selected and INSTALL.exists():
             for source in (repo/'misc').glob('*.py'):
                 shutil.copyfile(source,INSTALL/source.name);(INSTALL/source.name).chmod(0o644)
