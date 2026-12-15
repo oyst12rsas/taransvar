@@ -1232,6 +1232,16 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Managed upgrades apply features without passing the mode step, so the
         # old migration timer is retired here as well.
         retire_migration_timer()
+        # The NetBird input guard (#555) only came with a firewall.sh run, so
+        # machines set up before it kept accepting everything from the VPN.
+        # This is the runtime step because managed upgrades rerun it whenever
+        # misc/ changes (the gatekeeper step only reruns for html/). The guard's
+        # one-minute timer opens 8091 once the hotspot listener is enabled.
+        # --automatic: only where AUTO_FIREWALL_FIXES allows it (default: demo yes).
+        if Path('/etc/tarasecfw.conf').exists():
+            guard = subprocess.run(['bash', str(REPO / 'misc/install_vpn_input_guard.sh'), '--automatic'])
+            if guard.returncode:
+                print('The NetBird input guard was NOT installed. Retry: sudo bash misc/install_vpn_input_guard.sh')
         # Both upgrade paths pass here; old backups are not left to fill the disk.
         prune_upgrade_backups_safely(in_progress=backup_folder_of(directory))
         report = subprocess.run(['bash', str(REPO / 'misc/install_server_ai_report.sh'), '--automatic'])
@@ -1281,14 +1291,6 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Hotspot gateways register and report to the central server on 8091.
         if operations_central_database() is True:
             run(['python3', REPO / 'misc/install_hotspot_listener.py'])
-        # The NetBird input guard (#555) only came with a firewall.sh run, so
-        # machines set up before it kept accepting everything from the VPN.
-        # Runs after the hotspot listener, whose port the guard then allows.
-        # --automatic: only where AUTO_FIREWALL_FIXES allows it (default: demo yes).
-        if Path('/etc/tarasecfw.conf').exists():
-            guard = subprocess.run(['bash', str(REPO / 'misc/install_vpn_input_guard.sh'), '--automatic'])
-            if guard.returncode:
-                print('The NetBird input guard was NOT installed. Retry: sudo bash misc/install_vpn_input_guard.sh')
     elif name == 'operations':
         backup(Path('/usr/local/lib/tarasec-operations'), directory)
         backup(Path('/etc/tarasec/operations-agent.json'), directory)
