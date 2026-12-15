@@ -5,7 +5,8 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lib=/usr/local/lib/tarasec-server
-units=(tarasec-server-collect.service tarasec-server-collect.timer tarasec-server-web.service)
+units=(tarasec-server-collect.service tarasec-server-collect.timer tarasec-server-web.service
+       tarasec-server-operations.service tarasec-server-operations.timer)
 
 usage() {
     cat <<'USAGE'
@@ -38,7 +39,8 @@ done
 [[ $EUID -eq 0 ]] || { echo "Run with sudo" >&2; exit 1; }
 
 if $remove; then
-    systemctl disable --now tarasec-server-collect.timer tarasec-server-web.service 2>/dev/null || true
+    systemctl disable --now tarasec-server-collect.timer tarasec-server-web.service \
+        tarasec-server-operations.timer 2>/dev/null || true
     for unit in "${units[@]}"; do rm -f "/etc/systemd/system/$unit"; done
     rm -f /usr/local/sbin/tarasec-server
     rm -rf "$lib"
@@ -51,9 +53,10 @@ for tool in python3 openssl systemctl ip; do
     command -v "$tool" >/dev/null || { echo "Missing: $tool" >&2; exit 1; }
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "Python 3.9 or newer is needed" >&2; exit 1; }
-python3 - "$root/managed_server/managed_server.py" <<'CHECK'
+python3 - "$root"/managed_server/*.py <<'CHECK'
 import sys
-compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")
+for path in sys.argv[1:]:
+    compile(open(path, encoding="utf-8").read(), path, "exec")
 CHECK
 
 if ! $bind && [[ ! -f /etc/tarasec-server/config.json ]]; then
@@ -76,6 +79,8 @@ install -d -o root -g root -m 0755 "$lib" "$lib/roles" /etc/tarasec-server/roles
 TARASEC_SERVER_LIB="$root/managed_server" python3 -I "$root/managed_server/managed_server.py" configure "${args[@]}"
 
 install -o root -g root -m 0755 "$root/managed_server/managed_server.py" "$lib/managed_server.py"
+install -o root -g root -m 0755 "$root/managed_server/server_operations.py" "$lib/server_operations.py"
+install -d -o root -g root -m 0700 /var/lib/tarasec-server-operations
 install -o root -g root -m 0644 "$root"/managed_server/roles/*.json "$lib/roles/"
 install -d -m 0755 /usr/local/sbin
 printf '#!/bin/sh\nexec /usr/bin/python3 -I %s/managed_server.py "$@"\n' "$lib" > /usr/local/sbin/tarasec-server
@@ -97,6 +102,10 @@ systemctl start tarasec-server-collect.service
 systemctl enable --now tarasec-server-collect.timer
 systemctl enable tarasec-server-web.service
 systemctl restart tarasec-server-web.service
+# Off until the owner turns it on; an upgrade keeps the owner's choice.
+if grep -q '"operations"' /etc/tarasec-server/config.json; then
+    systemctl enable --now tarasec-server-operations.timer
+fi
 
 # Configuration alone proves nothing: the service must answer, and must refuse an unknown caller.
 mapfile -t addresses < <(python3 -I -c 'import json
@@ -131,3 +140,4 @@ echo
 echo
 echo "Installed. The firewall was not changed. Your phone must be able to reach one of: ${addresses[*]} (TCP)"
 echo "Connect your phone with: sudo tarasec-server pair"
+echo "Find problems and suggest repairs: sudo tarasec-server operations inspect"

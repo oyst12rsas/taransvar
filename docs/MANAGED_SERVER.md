@@ -8,8 +8,10 @@ can connect to.
 Servers that run full TaraSec do not need this, whether or not they are
 gateways. The app manages them through the web service they already have.
 
-This service only shows status so far. The operations agent (repairs, updates,
-command approvals) does not run on special servers yet.
+It shows status, and can suggest repairs that run after you approve them on your
+phone (see [Server operations](#server-operations)). The TaraSec operations agent
+itself does not run here: its checks expect the TaraSec database, kernel module
+and reporter.
 
 It reports on software that is already installed. It does not install the mail
 server, dispatcher or log receiver itself.
@@ -85,6 +87,52 @@ out, and the installer names them.
 A server that is off or unreachable cannot send an alert. The app then shows an
 error for it under Alerts, but makes no sound.
 
+## Server operations
+
+Off until you turn it on:
+
+```sh
+sudo tarasec-server operations inspect   # show problems and suggested repairs, change nothing
+sudo tarasec-server operations approve   # also run a repair after you approve it on a phone
+sudo tarasec-server operations off
+```
+
+Every minute, failed services and failing checks become cases. A case is closed
+only when a fresh check no longer finds the problem, never because a command
+succeeded. Missing or old results neither open nor close a case.
+
+Repairs come from a fixed list in `server_operations.py`. No AI and no text from
+the network can add a command:
+
+| Problem | Suggested repair |
+|---|---|
+| A service has failed, or a service of a role is not running | Restart it |
+| A restart of the server is pending | Restart the server |
+| The disk is filling up | Delete downloaded packages, or the oldest system logs, when there is enough to gain |
+| Anything else | None: the case is marked as needing a person |
+
+Each suggestion must be approved separately, within 24 hours. "No" hides it for
+a day, "never" for good on this case. After three attempts in a day the case
+needs a person. A repair that was interrupted is not repeated by itself.
+
+### Allow a phone to approve
+
+A connected phone can see cases but not approve. The app shows a code for its
+own approval key; run `sudo tarasec-server allow CODE` on the server.
+
+The phone signs every decision together with the command it showed, and the key
+never leaves the phone. The root program checks the signature, so the web
+service cannot approve or change anything, even if it is taken over.
+
+- `GET /operations`: mode, cases and open questions, as `tarasec.server_operations.v1`.
+- `POST /operations/key`: `key`, the phone's P-256 public key (base64 SPKI).
+- `POST /operations/decision`: `ask`, `choice` (`run`, `no`, `never`) and `signature`,
+  ECDSA with SHA-256 over the lines `tarasec-decision-v1`, certificate pin, ask id,
+  SHA-256 (hex) of the command with a zero byte after each part, and choice.
+
+What was run is in `journalctl -u tarasec-server-operations`. Command output is
+not kept or sent.
+
 ## Security
 
 - The checks run as root without network input. The web service runs as its own
@@ -93,11 +141,12 @@ error for it under Alerts, but makes no sound.
   The installer does not change the firewall.
 - A pairing code works once, for 10 minutes. Only hashes of codes and tokens are
   stored. The app pins the server's certificate.
-- Phones can only read. There are no remote commands and no replies.
+- Phones can only read, unless you turn on server operations and allow the phone. Even then they can only
+  answer questions about the fixed repairs above.
 - Log lines, addresses and settings are never sent, only states, counts and ages.
 
 `sudo tarasec-server devices` lists phones, and `sudo tarasec-server revoke ID`
-disconnects one. `--remove` uninstalls and keeps configuration and phones.
+disconnects one and ends its approvals. `--remove` uninstalls and keeps configuration and phones.
 
 ## Add a role
 
@@ -134,4 +183,4 @@ Put one JSON file in `misc/managed_server/roles/` (shared) or
 one from it. `detect_unit` finds the service by pattern if exactly one matches.
 There is deliberately no kind that runs a command.
 
-Test: `python3 tests/managed_server_test.py`
+Test: `python3 tests/managed_server_test.py && python3 tests/server_operations_test.py`
