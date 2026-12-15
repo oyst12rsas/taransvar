@@ -84,11 +84,20 @@ be retained remotely (for example on barracuda), configure and verify an export
 and upload workflow before enabling deletion. No remote archive is implied by
 installing this task. Existing backups are the recovery path for deleted rows.
 
-## Optional: archive traffic before deleting it
+## Optional: archive traffic and status logs before deleting them
 
-`misc/tarasec-traffic-archive` copies old `traffic` rows to another server over SFTP,
-restores and checks the copy, and only then deletes the rows here. Copy
-`misc/traffic-archive.conf.example` to `/etc/tarasec-traffic-archive.conf`, set
-`ARCHIVE_TARGET`, then run `sudo bash misc/install_traffic_archive.sh`. The automatic
+`misc/tarasec-traffic-archive` copies old `traffic` rows (default 1 day) and
+`misc/tarasec-statuslog-archive` old `partnerRouterStatusLog` rows (default 7 days)
+to another server over SFTP, restore and check the copy, and only then delete the
+rows here. Copy `misc/traffic-archive.conf.example` to `/etc/tarasec-traffic-archive.conf`
+and `misc/statuslog-archive.conf.example` to `/etc/tarasec-statuslog-archive.conf`, set
+`ARCHIVE_TARGET`, then run `sudo bash misc/install_traffic_archive.sh` and
+`sudo bash misc/install_statuslog_archive.sh`. The two jobs share one lock. The automatic
 cleanup above skips machines that archive. An unfinished batch stops all later runs
-until someone has looked at it. Install and upgrade do not change this job.
+of that job until someone has looked at it.
+
+Upgrade updates an archive job only where its configuration file exists and does not
+say `ENABLED=0`. Jobs copied onto machines before the repo had them named the archive
+server inside the script and refused retention below 7 days (traffic) or 30 days
+(status logs). Upgrade copies that server into `ARCHIVE_TARGET`, and a `RETENTION_DAYS`
+equal to that old minimum becomes the policy above; any other value is kept.
