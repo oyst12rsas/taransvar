@@ -101,3 +101,12 @@ say `ENABLED=0`. Jobs copied onto machines before the repo had them named the ar
 server inside the script and refused retention below 7 days (traffic) or 30 days
 (status logs). Upgrade copies that server into `ARCHIVE_TARGET`, and a `RETENTION_DAYS`
 equal to that old minimum becomes the policy above; any other value is kept.
+
+## Upgrade backups
+
+Every upgrade writes a backup folder under `/var/lib/tarasec/upgrade/backups`
+(changed files, and a database dump when the schema changes). Each upgrade then
+deletes old folders, keeping every folder the upgrade state names (the backups a
+rollback would use), the 10 newest, and everything younger than 7 days. Under disk
+pressure the operations agent also removes older completed database dumps inside
+the kept folders.

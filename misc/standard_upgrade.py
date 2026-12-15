@@ -1232,6 +1232,11 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Managed upgrades apply features without passing the mode step, so the
         # old migration timer is retired here as well.
         retire_migration_timer()
+        # Both upgrade paths pass here; old backups are not left to fill the disk.
+        try:
+            prune_upgrade_backups()
+        except (OSError, ValueError) as error:
+            print('Old upgrade backups were NOT pruned: ' + str(error))
         report = subprocess.run(['bash', str(REPO / 'misc/install_server_ai_report.sh'), '--automatic'])
         if report.returncode:
             print('The server AI report service was NOT updated. Retry: sudo bash misc/install_server_ai_report.sh --automatic')
@@ -1343,6 +1348,37 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         if not armed:
             return {'administrator_ssh': 'unchanged', 'honeypot': 'updated'}
         raise PendingVerification('SSH staged with rollback armed. Verify a NEW login and complete the printed recovery checks; upgrade does not cancel rollback')
+
+
+BACKUP_KEEP_NEWEST = 10
+BACKUP_KEEP_DAYS = 7
+
+
+def prune_upgrade_backups(directory=None, state=None, now=None):
+    """Delete old upgrade backup folders. Kept: every folder the upgrade state
+    names (the backups a rollback would use), the newest BACKUP_KEEP_NEWEST and
+    anything younger than BACKUP_KEEP_DAYS. Runs inside an upgrade, which holds
+    the upgrade lock, so no other upgrade is writing a backup meanwhile."""
+    directory = Path(directory or STATE.parent / 'backups')
+    if not directory.is_dir() or directory.is_symlink():
+        return {'removed': 0, 'freed_bytes': 0}
+    now = time.time() if now is None else now
+    text = json.dumps(load_state() if state is None else state)
+    referenced = {Path(m).name for m in re.findall(r'/backups/([^"/\\]+)', text)}
+    folders = sorted((p for p in directory.iterdir() if p.is_dir() and not p.is_symlink()),
+                     key=lambda p: p.lstat().st_mtime, reverse=True)
+    removed = freed = 0
+    for index, folder in enumerate(folders):
+        if (index < BACKUP_KEEP_NEWEST or folder.name in referenced
+                or now - folder.lstat().st_mtime < BACKUP_KEEP_DAYS * 86400):
+            continue
+        size = sum(f.lstat().st_size for f in folder.rglob('*') if f.is_file() and not f.is_symlink())
+        shutil.rmtree(folder)
+        removed += 1
+        freed += size
+    if removed:
+        print('Removed %d old upgrade backup folder(s), %.0f MiB.' % (removed, freed / 1048576))
+    return {'removed': removed, 'freed_bytes': freed}
 
 
 def retire_migration_timer():
