@@ -64,6 +64,25 @@ manualIssueSubmit($conn,true,$session,array_merge($post,['action'=>'verify','key
 if ($conn->query("SELECT status FROM issue WHERE issueId=$id")->fetch_assoc()['status'] !== 'solved') throw new Exception('Verified resolution not recorded');
 echo "Manual issue authorization, target binding, replay and verification checks passed\n";
 
+// The owner settles a case the AI handed over; only a case with the owner can be settled.
+$case=['key'=>'security_check:owner-case','incarnation'=>str_repeat('d',32),'discovered_at'=>300,'last_seen_at'=>300,'checked_at'=>300,
+    'description'=>'Broad VPN input','status'=>'with_owner','verification'=>'security_check','history'=>[]];
+storeOperationsIssues($conn,'100.68.165.190',['issues'=>[$case]]);
+if ($conn->query("SELECT status FROM issue WHERE issueKey='security_check:owner-case'")->fetch_assoc()['status'] !== 'with_owner') throw new Exception('Owner case status not stored');
+if (operationsStoredIssues($conn,'100.68.165.190',false)[0]['key'] !== 'security_check:owner-case') throw new Exception('Owner case must head the open list');
+try { manualIssueSubmit($conn,true,$session,array_merge($post,['action'=>'settle','key'=>'service:test.service'])); throw new Exception('Settled an issue that is not with the owner'); }
+catch (RuntimeException $expected) {}
+$message=manualIssueSubmit($conn,true,$session,array_merge($post,['action'=>'settle','key'=>'security_check:owner-case','description'=>'Narrowed the VPN input rule by hand.']));
+if (strpos($message,'Settled') !== 0) throw new Exception('Settle message missing');
+$row=$conn->query("SELECT issueId,status FROM issue WHERE issueKey='security_check:owner-case'")->fetch_assoc();
+if ($row['status'] !== 'settle_requested') throw new Exception('Settle request not recorded');
+if ((int)$conn->query("SELECT COUNT(*) n FROM issueReport WHERE issueId=".(int)$row['issueId']." AND kind='owner_settled'")->fetch_assoc()['n'] !== 1) throw new Exception('Settle not in history');
+$case['status']='settled'; $case['checked_at']=microtime(true);
+storeOperationsIssues($conn,'100.68.165.190',['issues'=>[$case]]);
+foreach (operationsStoredIssues($conn,'100.68.165.190',false) as $open)
+    if ($open['key'] === 'security_check:owner-case') throw new Exception('Settled case still in the open list');
+echo "Owner case settle checks passed\n";
+
 $stale=['key'=>$manual['issueKey'],'incarnation'=>substr($manual['issueKey'],7),
     'discovered_at'=>100,'last_seen_at'=>microtime(true)+100,'checked_at'=>microtime(true)+100,
     'description'=>'Stale snapshot','status'=>'pending','verification'=>'manual','history'=>[]];

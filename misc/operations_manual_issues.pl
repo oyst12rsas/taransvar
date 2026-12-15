@@ -18,9 +18,9 @@ sub sync_local_issues {
             next unless ref($item) eq 'HASH' && ($item->{incarnation} // '') =~ /^[a-f0-9]{32}$/
                 && length($item->{key} // '') <= 255;
             my $manual = ($item->{key} // '') =~ /^manual:[a-f0-9]{32}$/;
-            next unless $manual || ($item->{key} // '') =~ /^(service|resource|deployment|reboot):/;
+            next unless $manual || ($item->{key} // '') =~ /^[a-z_]{1,32}:/;
             my $status = $item->{status} // '';
-            next unless $status =~ /^(open|pending|blocked|verification_pending|solved)$/;
+            next unless $status =~ /^(open|pending|blocked|verification_pending|solved|with_owner|settled)$/;
             my $row = $db->selectrow_hashref('SELECT issueId,status,checkedAt FROM issue WHERE nodeIp=? AND issueKey=? FOR UPDATE', undef, $ip, $item->{key});
             # Only the admin form creates manual reports and verifies their closure.
             next if $manual && !$row;
@@ -31,7 +31,10 @@ sub sync_local_issues {
                 $db->do('INSERT INTO issue (nodeIp,issueKey,discoveredAt,lastSeenAt,checkedAt,description,status,commands,verification,blocker,nextActionAt,solvedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', undef,
                     $ip, $item->{key}, $item->{discovered_at}, @values);
                 $row = {issueId=>$db->{mysql_insertid}};
-            } elsif ($item->{checked_at} >= $row->{checkedAt} && !($manual && ($row->{status} eq 'solved' || $status eq 'solved'))) {
+            } elsif ($item->{checked_at} >= $row->{checkedAt} && !($manual && ($row->{status} eq 'solved' || $status eq 'solved'))
+                     # The owner's settle request stays until the agent reports the case settled
+                     # (or a new incarnation of it, after the owner settled the old one).
+                     && !($row->{status} eq 'settle_requested' && $status ne 'settled')) {
                 $db->do('UPDATE issue SET lastSeenAt=?,checkedAt=?,description=?,status=?,commands=?,verification=?,blocker=?,nextActionAt=?,solvedAt=? WHERE issueId=?', undef,
                     @values, $row->{issueId});
             }
@@ -51,7 +54,9 @@ sub sync_local_issues {
         1;
     } or do { my $error=$@; $db->rollback; die $error; };
     my $rows = $db->selectall_arrayref('SELECT issueKey AS issue_key,description,discoveredAt AS discovered_at,status,solvedAt AS solved_at FROM issue WHERE nodeIp=? AND verification="manual" ORDER BY discoveredAt', {Slice=>{}}, $ip);
-    return {issues=>$rows, acknowledgements=>\%ack};
+    # Cases the owner settled in Gatekeeper; the agent settles them and reports "settled".
+    my $settle = $db->selectcol_arrayref('SELECT issueKey FROM issue WHERE nodeIp=? AND status="settle_requested" ORDER BY checkedAt LIMIT 64', undef, $ip);
+    return {issues=>$rows, acknowledgements=>\%ack, settle=>$settle};
 }
 
 unless (caller) {

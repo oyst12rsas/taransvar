@@ -128,5 +128,5 @@ def activate_issue(state, key):
 
 def mark_issue_assessed(state, now):
     item = state.get('issues', {}).get(state.get('active_issue_key'))
-    if item and item['status'] != 'solved':
+    if item and item['status'] not in ('solved', 'with_owner', 'settled'):
         item['last_assessed_at'] = now

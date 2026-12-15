@@ -55,13 +55,21 @@ function renderLocalIssues(bool $newReport = false)
                 print '<ul class="issue-list">';
                 foreach (array_slice($issues, 0, 64) as $issue) {
                     $url = 'index.php?f=issue&amp;key='.rawurlencode($issue['key']);
-                    print '<li><a href="'.$url.'">'.agentStatusEscape($issue['description']).'</a> — '.agentStatusEscape(str_replace('_', ' ', $issue['status'])).'</li>';
+                    $label = array('with_owner' => 'with you: settle it when done', 'settle_requested' => 'settled, being recorded')[$issue['status']] ?? str_replace('_', ' ', $issue['status']);
+                    print '<li><a href="'.$url.'">'.agentStatusEscape($issue['description']).'</a> — '.agentStatusEscape($label).'</li>';
                 }
                 print '</ul>';
             }
         } else {
             if (!$issues) print '<p>Issue not found on this server.</p>';
             else print operationsMaintenanceDetails($agent, true);
+        }
+        foreach (array_slice($issues, 0, 64) as $issue) {
+            if ($selectedKey === null || $issue['status'] !== 'with_owner') continue;
+            print '<details open><summary>This case is with you: settle it when it is done</summary><form method="post" action="index.php?f=issue&amp;key='.rawurlencode($issue['key']).'">';
+            print '<p>The AI could not take it further and will not be asked about it again. Once you settle it, it is closed; if its check finds the problem again, it starts as a new issue.</p>';
+            print '<input type="hidden" name="csrf" value="'.agentStatusEscape($_SESSION['manualIssueCsrf']).'"><input type="hidden" name="key" value="'.agentStatusEscape($issue['key']).'">';
+            print '<label>What was done, or why it can stay as it is<br><textarea name="description" rows="3" cols="70" maxlength="4000" required></textarea></label><br><button name="action" value="settle">Mark as settled</button></form></details>';
         }
         foreach (array_slice($issues, 0, 64) as $issue) {
             if ($selectedKey === null || $issue['verification'] !== 'manual' || $issue['status'] === 'solved') continue;

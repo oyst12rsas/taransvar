@@ -3,7 +3,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from operations_issues import event, report
+from operations_issues import event, report, settle
 
 
 def ingest(state, rows, now):
@@ -41,6 +41,9 @@ def sync(state, now):
         if not isinstance(response, dict) or not isinstance(response.get('issues'), list) or not isinstance(response.get('acknowledgements'), dict):
             raise ValueError('Invalid local issue response')
         ingest(state, response['issues'], now)
+        for key in response.get('settle', []) if isinstance(response.get('settle'), list) else []:
+            if isinstance(key, str) and len(key) <= 255:
+                settle(state, key, now, 'Settled by the owner in Gatekeeper.')
         acknowledgements = state.setdefault('local_issue_ack', {})
         for incarnation, serial in response['acknowledgements'].items():
             if re.fullmatch(r'[a-f0-9]{32}', incarnation) and isinstance(serial, int) and not isinstance(serial, bool) and serial > 0:

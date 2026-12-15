@@ -27,3 +27,13 @@ checkDot(count($dots) === 1 && $dots[0]['severity'] === 'red', 'one red Needs in
 $status['operationsAgent']['issues'] = [$issue('deployment:new', 'open', 60)];
 $dots = array_filter(collectUnitIssues($status, 10, null), fn($i) => $i['label'] === 'Needs intervention');
 checkDot(count($dots) === 0, 'no dot while the agent is still handling everything');
+
+// A case the AI handed to the owner always needs someone, whatever its age or
+// kind, until the owner settles it; a settled case needs nobody.
+$owner = array('issues' => array(
+    array('key' => 'service:tarasec-node-firewall.service', 'description' => 'Firewall service failed', 'status' => 'with_owner',
+          'discovered_at' => $now - 60, 'owner_note' => 'The AI has assessed this 4 times without solving it.'),
+    array('key' => 'security_check:x', 'description' => 'Old finding', 'status' => 'settled', 'discovered_at' => $now - 9 * 86400)));
+$reasons = operationsInterventionNeeded($owner, $now, array('tarasec-node-firewall.service'));
+checkDot(count($reasons) === 1, 'a case with the owner needs intervention, a settled one does not');
+checkDot(strpos($reasons[0], 'with you') !== false && strpos($reasons[0], '4 times') !== false, 'the reason says it is with the owner and why');
