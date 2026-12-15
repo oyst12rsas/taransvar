@@ -47,6 +47,33 @@ function operationsActivityBlockerLabel($blocker)
     return $labels[$blocker] ?? str_replace('_', ' ', (string)$blocker);
 }
 
+// What the agent's open issues need someone to step in for: a failed service, a
+// blocked issue, or anything still unresolved after a day. Issues the agent is still
+// working on are not listed. Services already in the Services dot and resource
+// pressure (disk, memory and load dots) are skipped. Returns plain-text reasons.
+function operationsInterventionNeeded($agent, $now = null, array $notRunning = array())
+{
+    if (!is_array($agent) || !is_array($agent['issues'] ?? null)) return array();
+    $now = $now ?? time();
+    $reasons = array();
+    foreach ($agent['issues'] as $item) {
+        if (!is_array($item)) continue;
+        $state = (string)($item['status'] ?? '');
+        if (!in_array($state, array('open', 'pending', 'blocked', 'verification_pending'), true)) continue;
+        $key = (string)($item['key'] ?? '');
+        if ($key === '' || strncmp($key, 'resource:', 9) === 0) continue;
+        $service = strncmp($key, 'service:', 8) === 0 ? substr($key, 8) : null;
+        if ($service !== null && (in_array($service, $notRunning, true) || in_array(preg_replace('/\.service$/', '', $service), $notRunning, true))) continue;
+        $age = max(0, $now - (float)($item['discovered_at'] ?? $now));
+        if ($service === null && $state !== 'blocked' && $age < 86400) continue;
+        $since = $age >= 86400 ? floor($age / 86400).' days' : ($age >= 3600 ? floor($age / 3600).' hours' : 'under an hour');
+        $reason = (string)($item['description'] ?? $key).' ('.str_replace('_', ' ', $state).' for '.$since.')';
+        if (is_string($item['blocker'] ?? null) && $item['blocker'] !== '') $reason .= ': '.$item['blocker'];
+        $reasons[] = $reason;
+    }
+    return $reasons;
+}
+
 function operationsStatusIssues($agent)
 {
     if (!is_array($agent)) return array('Operations report is unavailable or invalid.');

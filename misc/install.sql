@@ -783,8 +783,14 @@ UPDATE setup SET dbVersion = 107;
 CREATE INDEX IF NOT EXISTS idx_hackreport_incident ON hackReport (ip, sentByIp, hrCategory, lastSeen);
 UPDATE setup SET dbVersion = 108;
 
+#version 109 (261215)
+# Status-log archive and retention select old rows by created. Without this
+# index each batch scans the whole partnerRouterStatusLog table.
+CREATE INDEX IF NOT EXISTS idx_statuslog_created ON partnerRouterStatusLog (created, ip);
+UPDATE setup SET dbVersion = 109;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 109;
+#update setup set dbVersion = 110;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

@@ -102,11 +102,29 @@ sub checkServices {
 		}
 	}
 
+	# Timer-driven one-shot jobs are not in the list above; systemd knows when they fail.
+	my %listed = map { ($_ => 1, "$_.service" => 1) } @errors;
+	foreach my $unit (failedTaraSecUnits()) {
+		next if $listed{$unit}++;
+		print "$unit FAILED\n";
+		push @errors, $unit;
+	}
+
 	if (scalar(@errors)) {
 		return join(",", @errors);
 	} else {
 		return "";
 	}
+}
+sub failedTaraSecUnits {
+	my @units;
+	open(my $fh, '-|', 'systemctl', 'list-units', '--state=failed', '--no-legend', '--plain', 'tarasec-*') or return @units;
+	while (my $line = <$fh>) {
+		my ($unit) = split ' ', $line;
+		push @units, $unit if defined $unit && $unit =~ /^tarasec-[A-Za-z0-9\@_.:-]+$/;
+	}
+	close $fh;
+	return @units;
 }
 sub configuredSshPort {
 	my $nPort = 22;
@@ -699,6 +717,29 @@ sub reportStatus {
 	# The local Gatekeeper always sees SSH control gaps. Outside demo mode they
 	# stay on the unit and are not sent to DB servers.
 	my $cLocalJson = encode_json(\%json);
+	# Keep a small, root-only handoff for the local operations worker. It lets
+	# Ollama assess the same package/logging findings shown in Gatekeeper without
+	# copying the full node report (which may contain unrelated private fields).
+	my $observationDir = "/var/lib/tarasec";
+	if (!-d $observationDir) { mkdir($observationDir, 0750); }
+	my @observationDirStat = stat($observationDir);
+	if (@observationDirStat && $observationDirStat[4] == 0 && !($observationDirStat[2] & 0022)) {
+		my %observation = (
+			checked_at => time(),
+			role => $json{"role"},
+			updates => $json{"updates"},
+			rsyslog => $json{"rsyslog"},
+			globalDb1ip => $cSetup->{"Db1"},
+		);
+		my $observationPath = "$observationDir/operations-observations.json";
+		my $observationTemp = "$observationPath.$$.tmp";
+		if (open(my $fhObservation, ">", $observationTemp)) {
+			print $fhObservation encode_json(\%observation);
+			close($fhObservation);
+			chmod(0600, $observationTemp);
+			rename($observationTemp, $observationPath);
+		}
+	}
 	delete $json{"sshCtl"} unless statusDeploymentMode() eq "demo";
 	my $cJson = encode_json(\%json);
 	print "Status: $cJson\n";

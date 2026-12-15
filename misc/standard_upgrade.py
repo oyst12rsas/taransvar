@@ -1224,6 +1224,17 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
         if cleanup.returncode:
             print('Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic')
+        # Archive jobs set up on this machine follow the repo's scripts and policy too.
+        for job in ('traffic', 'statuslog'):
+            archive = subprocess.run(['bash', str(REPO / f'misc/install_{job}_archive.sh'), '--automatic'])
+            if archive.returncode:
+                print(f'The {job} archive job was NOT updated. Retry: sudo bash misc/install_{job}_archive.sh --automatic')
+        # Managed upgrades apply features without passing the mode step, so the
+        # old migration timer is retired here as well.
+        retire_migration_timer()
+        report = subprocess.run(['bash', str(REPO / 'misc/install_server_ai_report.sh'), '--automatic'])
+        if report.returncode:
+            print('The server AI report service was NOT updated. Retry: sudo bash misc/install_server_ai_report.sh --automatic')
         # The manager SSH timer runs a separate installed copy; refresh it when present.
         if Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php').exists():
             run(['bash', REPO / 'misc/setup_manager_ssh.sh', '--refresh-only'])
@@ -1334,11 +1345,15 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         raise PendingVerification('SSH staged with rollback armed. Verify a NEW login and complete the printed recovery checks; upgrade does not cancel rollback')
 
 
-def disable_production_migration_timer():
-    # Older installations have an independent scheduler that must not bypass
-    # the per-upgrade production confirmation required by the standard command.
+def retire_migration_timer():
+    # Older installations have an independent scheduler that runs upgrade_db.pl
+    # from the checkout it was installed from. Upgrade applies migrations itself,
+    # so that timer only bypasses production confirmation, and in any mode it
+    # fails every five minutes once its checkout is behind the database.
     if Path('/etc/systemd/system/tarasec-db-migrate.timer').exists():
         run(['systemctl', 'disable', '--now', 'tarasec-db-migrate.timer'])
+        subprocess.run(['systemctl', 'reset-failed', 'tarasec-db-migrate.service'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def source_revision():
@@ -1654,8 +1669,8 @@ def main(argv=None):
             state['history'].append({'time': stamp, 'mode': mode, 'previous_mode': old_mode})
         if not args.standalone and mode == 'demo':
             print('Running in demo mode. To switch to production, run: sudo tarasec upgrade --interactive --mode production')
-        if not args.standalone and mode == 'production':
-            disable_production_migration_timer()
+        if not args.standalone:
+            retire_migration_timer()
         state['roles'] = roles
         state['mode'] = mode
         save(state)

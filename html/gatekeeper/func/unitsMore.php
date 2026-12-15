@@ -84,6 +84,24 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
     if (array_key_exists('operationsAgent', $status)) {
         foreach (operationsStatusIssues($status['operationsAgent']) as $message)
             addUnitIssue($issues, 'yellow', 'Operations agent', $message);
+        // Keep the worker's actual tracked findings visible in the same issue
+        // list as legacy status thresholds. Otherwise reports can show warning
+        // indicators while hiding the underlying issue descriptions.
+        $tracked = $status['operationsAgent']['issues'] ?? null;
+        if (is_array($tracked)) {
+            $shown = 0;
+            foreach ($tracked as $item) {
+                if (!is_array($item) || ($item['status'] ?? '') === 'solved') continue;
+                $description = trim((string)($item['description'] ?? ''));
+                if ($description === '') continue;
+                // Red is kept for the single Needs intervention dot below.
+                addUnitIssue($issues, 'yellow', 'Operations issue', $description);
+                if (++$shown >= 12) break;
+            }
+        }
+        $notRunning = array_map('trim', explode(',', (string)($status['srvcNtOk'] ?? '')));
+        $intervention = operationsInterventionNeeded($status['operationsAgent'], null, $notRunning);
+        if ($intervention) addUnitIssue($issues, 'red', 'Needs intervention', implode(' | ', $intervention));
     }
 
     // Reported by crontasks.pl from ssh_controls_status.py. Non-demo units keep
@@ -127,10 +145,33 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
     if (isset($status["updates"])) {
         $u = explode(";", $status["updates"]);
         $total = intval($u[0] ?? 0); $security = intval($u[1] ?? 0);
-        if ($security >= 1) addUnitIssue($issues, "red", "Security updates", $security." security update(s) are waiting.");
-        elseif ($total >= 30) addUnitIssue($issues, "red", "Updates", $total." updates are waiting.");
-        elseif ($total > 15) addUnitIssue($issues, "yellow", "Updates", $total." updates are waiting.");
+        if ($security >= 1) addUnitIssue($issues, "yellow", "Security updates", $security." security update(s) are available; review the pending package changes.");
+        if ($total > 15) addUnitIssue($issues, "yellow", "Updates", $total." updates are available; review the pending package changes.");
     }
+    if (!empty($status['rsyslog']) && ($status['role'] ?? '') !== 'global_db') {
+        $log = $forwarding = $destination = '';
+        foreach (explode(',', (string)$status['rsyslog']) as $part) {
+            $pair = explode(':', $part, 2);
+            if (count($pair) === 2) {
+                if ($pair[0] === 'log') $log = $pair[1];
+                elseif ($pair[0] === 'rsyslog') $forwarding = $pair[1];
+                elseif ($pair[0] === 'setup') $destination = $pair[1];
+            }
+        }
+        $logOk = $log === 'n/a' || $log === '1';
+        if ($forwarding !== 'active' || $destination === '' || !$logOk)
+            addUnitIssue($issues, 'yellow', 'Firewall logging', 'Firewall logging or rsyslog forwarding is not set up; review the logging configuration.');
+        elseif (!str_contains($destination, '100.68.126.0'))
+            addUnitIssue($issues, 'yellow', 'Firewall logging', 'Rsyslog forwarding is configured, but not to the primary DB server (100.68.126.0).');
+    }
+    $missing = [];
+    foreach (array('updates', 'lstUp', 'ld', 'df', 'mem', 'srvcNtOk') as $field)
+        if (!array_key_exists($field, $status)) $missing[] = $field;
+    if (($status['role'] ?? '') !== 'global_db' && !array_key_exists('rsyslog', $status))
+        $missing[] = 'rsyslog';
+    if (!isset($status['unitActivity']['clients'])) $missing[] = 'unitActivity.clients';
+    if ($missing)
+        addUnitIssue($issues, 'yellow', 'Status reporting', 'Status reporter is missing or has unavailable data for: '.implode(', ', $missing).'.');
     if (isset($status["lstUp"])) {
         $v = $status["lstUp"] + 0;
         if ($v >= 60*60*24*30) addUnitIssue($issues, "red", "System update", "Last update was ".round($v/86400)." days ago.");

@@ -3,6 +3,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -47,7 +48,7 @@ def observe(state, category, findings, now=None, complete=True):
         elif item['status'] == 'solved':
             item.update(status='open', solved_at=None, next_action_at=now)
             event(item, 'reopened', now, description)
-        item.update(last_seen_at=now, checked_at=now, verification_checked_at=now)
+        item.update(description=description, last_seen_at=now, checked_at=now, verification_checked_at=now)
     for identity, item in issues.items():
         if complete and identity.startswith(category + ':') and identity.split(':', 1)[1] not in findings and item['status'] != 'solved':
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
@@ -93,6 +94,60 @@ def shadowed_loopback_findings(run):
 
 
 SECURITY_SNAPSHOT = Path('/var/lib/tarasec/agent-status.json')
+STATUS_OBSERVATIONS = Path('/var/lib/tarasec/operations-observations.json')
+
+
+def node_status_findings(now, path=STATUS_OBSERVATIONS, max_age=180):
+    """Parse the root-only minute-reporter handoff into actionable warning issues.
+
+    Each category is None when its evidence is unavailable, so stale/missing
+    telemetry cannot silently close an existing issue.
+    """
+    try:
+        info = path.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 16384:
+            return None
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    checked = data.get('checked_at') if isinstance(data, dict) else None
+    if type(checked) not in (int, float) or not 0 <= now - checked <= max_age:
+        return None
+
+    findings = {'package_update': None, 'firewall_logging': None}
+    updates = data.get('updates')
+    if isinstance(updates, str) and re.fullmatch(r'\d+;\d+', updates):
+        total, security = (int(part) for part in updates.split(';'))
+        if total <= 100000 and security <= total:
+            descriptions = []
+            if total: descriptions.append(f'{total} OS package updates available')
+            if security: descriptions.append(f'{security} are security updates')
+            findings['package_update'] = ({'available': '; '.join(descriptions)}
+                                           if descriptions else {})
+
+    role, status = data.get('role'), data.get('rsyslog')
+    if role == 'global_db':
+        findings['firewall_logging'] = {}
+    elif isinstance(role, str) and isinstance(status, str):
+        parts = {}
+        for item in status.split(','):
+            key, sep, value = item.partition(':')
+            if sep: parts[key] = value
+        log_ok = parts.get('log') in ('1', 'n/a')
+        expected_db = data.get('globalDb1ip')
+        destinations = parts.get('setup', '').replace('^', ',').split(',')
+        destination_ok = isinstance(expected_db, str) and expected_db in destinations
+        forwarding_ok = parts.get('rsyslog') == 'active' and bool(parts.get('setup'))
+        if log_ok and forwarding_ok and destination_ok:
+            findings['firewall_logging'] = {}
+        else:
+            reasons = []
+            if not log_ok: reasons.append('firewall LOG rule is missing')
+            if parts.get('rsyslog') != 'active': reasons.append('rsyslog service is not active')
+            if not parts.get('setup'): reasons.append('no rsyslog forwarding destination is configured')
+            elif not destination_ok: reasons.append('logs are not forwarded to the configured central DB server')
+            findings['firewall_logging'] = {'configuration': 'Logging warning: ' + '; '.join(reasons)}
+    return findings
 
 
 def security_check_findings(now, path=SECURITY_SNAPSHOT, max_age=1800, require_root=True):
@@ -118,6 +173,33 @@ def security_check_findings(now, path=SECURITY_SNAPSHOT, max_age=1800, require_r
             key = re.sub(r'[^a-z0-9]+', '_', text.lower()).strip('_')[:64]
             findings[key] = 'Server manager: ' + text.strip()[:200]
     return findings
+
+
+def firmware_update_findings():
+    """Return fwupd availability as a count-only issue; None means check unavailable.
+
+    Never retain or report fwupd's device identifiers, serials, URLs, or raw JSON.
+    This is an inventory check only; applying firmware is a separate owner decision.
+    """
+    try:
+        result = subprocess.run(['fwupdmgr', 'get-upgrades', '--json'],
+                                capture_output=True, text=True, timeout=45)
+        if result.returncode != 0:
+            return None
+        output = result.stdout
+        if len(output) > 2 * 1024 * 1024:
+            return None
+        data = json.loads(output)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+    devices = data.get('Devices') if isinstance(data, dict) else None
+    if not isinstance(devices, list) or len(devices) > 512:
+        return None
+    available = sum(1 for device in devices
+                    if isinstance(device, dict) and isinstance(device.get('Releases'), list)
+                    and bool(device['Releases']))
+    return ({str(available): f'{available} device firmware upgrade(s) are available'}
+            if available else {})
 
 
 def progress(state, now=None):
@@ -186,6 +268,8 @@ def report(state, acknowledgements=None):
             'deployment': 'Repeat deployment inventory and confirm this component is present and correctly configured.',
             'resource': 'Measure resources again and confirm the configured pressure threshold is clear.',
             'security_check': 'Wait for the next server manager assessment and confirm it no longer reports the finding.',
+            'package_update': 'Repeat the local package inventory and confirm the updates are installed or the policy blocker is recorded.',
+            'firewall_logging': 'Repeat the local firewall and rsyslog check and confirm the required logging path is active.',
             'upgrade_task': 'Wait for the next daily upgrade run and confirm it no longer withholds the task.',
             'issue_catalog': 'Fix the local issue catalog and confirm the next agent run loads it.'}.get(item.get('verification'), 'Repeat the original check.')
         if item.get('verification') == 'manual':

@@ -650,6 +650,14 @@ The overview disk dot and issues page use the automatic disk maintenance thresho
 at that threshold; red begins at 90%. Older reports use the 85% default until the
 worker is updated. Below that threshold disk usage is green.
 
+A red dot means someone needs to step in. The Services dot turns red for a service
+in the configured list that is not running, and for any failed `tarasec-*` systemd
+unit, including timer-driven jobs. The single "Needs intervention" dot (issues page,
+app and units list) is red while the agent has an issue that is a failed service, is
+blocked, or is still unresolved a day after discovery. Its text lists them. Issues
+the agent is still working on, and resource pressure (shown by the disk, memory and
+load dots), do not turn it red.
+
 ## Persistent issue repair lifecycle (schema 100)
 
 `issue` stores the current condition per registered router and deterministic finding
