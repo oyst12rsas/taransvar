@@ -64,6 +64,20 @@ def save(path, value):
         save(path.with_name('report.json'), local_report(value))
 
 
+def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None):
+    """Turn a stalled warning into a visible, actionable operator handoff."""
+    item['status'] = 'blocked'
+    item['blocker'] = str(blocker)[:1000]
+    item['next_action_at'] = None
+    task = task_state if isinstance(task_state, dict) else {}
+    proposed = task.get('next_check')
+    if isinstance(proposed, str) and proposed.strip():
+        item['proposed_action'] = proposed[:1000]
+    issue_event(item, 'operator_escalation', time.time(),
+                {'blocker': item['blocker'], 'proposed_action': item.get('proposed_action'),
+                 'diagnostics': diagnostics if isinstance(diagnostics, list) else []})
+
+
 def trusted(path):
     path = Path(path)
     for item in [path, *path.parents]:
@@ -649,6 +663,8 @@ def main():
                     snapshot['routine_escalation'] = blocker
                 else:
                     focus_item['evidence_escalated'] = True
+                    task = state.get('task_state')
+                    escalate_issue_to_operator(focus_item, blocker, task, collect)
                     # No model call was made: leave the cooldown to other issues,
                     # and rotate to them before this issue comes up again.
                     state['last_model_attempt_at'] = previous_attempt_at
@@ -699,6 +715,8 @@ def main():
                     'prompt_bytes': len(prompt.encode()),
                     'evidence_supplied': sorted(name for name in collect if name in diagnostic_results)})
             decision = model(request_policy, prompt, request_trace)
+            if focus_item:
+                focus_item.pop('model_failures', None)
             record({'model_request_complete': state['model_provider'],
                     'request_id': request_trace['request_id'], 'source_ip': request_trace['source_ip'],
                     'flowise_chat_id': request_trace.get('flowise_chat_id'),
@@ -720,6 +738,9 @@ def main():
                         state['summary'] = ('Routine model escalated; ' + ('no paid model configured: ' if paid is None
                             else 'no rounds left for the paid model: ') + decision['reason'][:3000])
                         state['task_state'] = decision['task_state']
+                        if focus_item:
+                            escalate_issue_to_operator(focus_item, state['summary'],
+                                                       decision.get('task_state'), collect)
                         save(path, state)
                         return
                     active = paid
@@ -936,8 +957,24 @@ def main():
         state['last_failure'] = {'checked_at': time.time(), 'stage': state['error_stage'],
                                  'detail': state['error_detail']}
         state['summary'] = 'Blocked: ' + state['error_detail']
+        failed_issue = state.get('issues', {}).get(state.get('active_issue_key'))
         record({'blocked': type(error).__name__, 'detail': state['error_detail'], 'stage': state['error_stage']})
         save(path, state)
+        if failed_issue and state.get('error_stage') == 'model_request':
+            failed_issue['model_failures'] = failed_issue.get('model_failures', 0) + 1
+            failure = 'AI assessment failed (' + state['error_detail'][:500] + ')'
+            if failed_issue['model_failures'] >= 3:
+                state['status'] = 'needs_escalation'
+                state['summary'] = failure + '; three attempts failed. Operator action is needed.'
+                escalate_issue_to_operator(failed_issue, state['summary'],
+                    state.get('task_state'), collect if 'collect' in locals() else [])
+            else:
+                failed_issue['status'] = 'pending'
+                failed_issue['blocker'] = failure
+                failed_issue['next_action_at'] = time.time() + 900
+                issue_event(failed_issue, 'assessment_retry', time.time(),
+                            {'attempt': failed_issue['model_failures'], 'blocker': failure})
+            save(path, state)
         raise SystemExit('Operations agent blocked: ' + state['error_detail'])
     finally:
         item = state.get('issues', {}).get(evidence_run.get('key'))
