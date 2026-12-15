@@ -568,13 +568,20 @@ def collect(now=None):
 
 # ---- heartbeat to the DB server -------------------------------------------------------------------
 
+# Status fields of full TaraSec servers that a special server never has.
+NOT_APPLICABLE = ("knl", "lnk", "cron", "sshListen", "dmesgOk", "trfcOk", "sqlThrds", "sqlConns", "updates", "lstUp",
+                  "upgrade", "cpu", "cpuWait", "dbScan", "rsyslog", "usr")
+
+
 def db_heartbeat(status):
     """The minute status the DB server stores per server (script/statusReport.php).
 
     Same field names and formats as crontasks.pl on full TaraSec servers, so the
     DB server's load, disk, memory, restart and service dots work unchanged.
-    "role" tells it that tarakernel, taralink and the TaraSec database are not
-    expected here; "checks" carries this server's own checks, one dot each.
+    "na" lists the fields of full TaraSec servers that do not apply here
+    (tarakernel, taralink, the TaraSec database, ...): the DB server shows no
+    dot for them. "checks" carries the roles' own checks, one dot each; the
+    general Server checks are left out, as df/ld/mem/bootReq/srvcNtOk cover them.
     """
     disk = shutil.disk_usage("/")
     info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
@@ -591,8 +598,9 @@ def db_heartbeat(status):
         "mem": f"{mem_total - mem_free}K/{mem_total}K",
         "bootReq": 1 if Path("/run/reboot-required").exists() else 0,
         "srvcNtOk": ",".join(failed[:20]),
+        "na": list(NOT_APPLICABLE),
         "checks": [{"role": role["title"], "title": check["title"], "state": check["state"], "detail": check["detail"]}
-                   for role in status["roles"] for check in role["checks"]][:60],
+                   for role in status["roles"] if role["name"] != SYSTEM["name"] for check in role["checks"]][:60],
     }
 
 

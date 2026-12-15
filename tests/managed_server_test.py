@@ -223,7 +223,10 @@ class DbReport(Base):
         self.assertRegex(beat["mem"], r"^\d+K/\d+K$")
         self.assertEqual(len(beat["ld"].split()), 3)
         self.assertEqual(beat["srvcNtOk"], "fwupd.service")
-        self.assertIn({"role": "Server", "title": "Disk"}, [{k: c[k] for k in ("role", "title")} for c in beat["checks"]])
+        self.assertIn("knl", beat["na"])
+        self.assertNotIn("df", beat["na"])
+        self.assertNotIn("Server", [c["role"] for c in beat["checks"]])     # df/ld/mem/srvcNtOk cover them
+        self.assertIn({"role": "Log archive", "title": "Log receiver"}, [{k: c[k] for k in ("role", "title")} for c in beat["checks"]])
         self.assertTrue(json.loads((ms.STATE / "db_report.json").read_text())["ok"])
 
     def test_refused_or_unreachable_report_does_not_stop_the_checks(self):

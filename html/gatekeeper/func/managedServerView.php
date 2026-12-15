@@ -1,12 +1,21 @@
 <?php
-// Special servers (AI, mail, log archive) run misc/managed_server instead of
-// crontasks.pl. Their heartbeat has role "managed_server" and a list of their
-// own checks. tarakernel, taralink, cron and the TaraSec database are not
-// expected there, so those dots are left out instead of shown as failures.
+// Status fields that do not apply to a server, and a server's own checks.
+//
+// Any server may list the status fields that do not apply to it in "na", for
+// example a special server (misc/managed_server: AI, mail, log archive) that
+// runs no tarakernel, taralink, crontasks.pl or TaraSec database. The DB server
+// then shows no dot and no issue for those fields, instead of red or yellow.
+//
+// "checks" is a list of the server's own checks ({role, title, state, detail}),
+// shown as one dot and, when not ok, one issue each.
 
-function isManagedServerStatus($status)
+// Field names, as keys. "upgrade" stands for the TaraSec upgrade dot.
+function statusNotApplicable($status)
 {
-    return is_array($status) && (($status['role'] ?? '') === 'managed_server');
+    $na = array();
+    foreach (is_array($status['na'] ?? null) ? array_slice($status['na'], 0, 60) : array() as $field)
+        if (is_string($field) && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,31}$/D', $field)) $na[$field] = true;
+    return $na;
 }
 
 // One entry per reported check: color, label and message, as plain text.

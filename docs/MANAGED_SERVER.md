@@ -101,11 +101,13 @@ sudo tarasec-server status        # last line: "DB server report: OK (...)"
    owner's partner, **Add router**, netmask 255.255.255.255, category
    **Administrative**. Until then the DB server answers `unregistered router`,
    and `tarasec-server status` shows that.
-2. The report has `role: managed_server`, the usual `df`, `ld`, `cpuCount`,
-   `mem`, `bootReq` and `srvcNtOk` fields, and `checks`: every check of every
-   role with its state. The DB server shows one dot per check (ok green, warn
-   or unknown yellow, fail red). tarakernel, taralink, cron and TaraSec upgrade
-   dots are left out: they don't apply here.
+2. The report has the usual `df`, `ld`, `cpuCount`, `mem`, `bootReq` and
+   `srvcNtOk` fields, so those dots work as on any server. `na` lists the
+   fields that do not apply here (tarakernel, taralink, cron, SQL, updates,
+   TaraSec upgrade, ...), and the DB server shows no dot and no issue for
+   them. `checks` holds every check of the server's roles, one dot each (ok
+   green, warn or unknown yellow, fail red).
+   Any server can use `na` the same way for a field that does not apply to it.
 3. Sending runs after the checks, at most 15 s. A failed send never stops the
    checks or the phone alerts.
 
