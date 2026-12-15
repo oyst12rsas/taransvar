@@ -142,6 +142,19 @@ function operationsStatusDetails($agent, bool $includeIssues = true)
         'Worker status' => $agent['status'] ?? 'unknown',
         'Last assessment result' => $agent['last_assessment_status'] ?? 'unknown'
     );
+    if (($agent['last_assessment_status'] ?? '') === 'reported') {
+        $summary = trim((string)($agent['summary'] ?? ''));
+        if ($summary !== '') $rows['AI report'] = $summary;
+        $task = is_array($agent['task_state'] ?? null) ? $agent['task_state'] : array();
+        $next = trim((string)($task['next_check'] ?? ''));
+        if ($next !== '') $rows['AI-proposed next step'] = $next;
+        foreach (array('blockers' => 'AI-reported blockers', 'pending' => 'AI-reported pending work') as $field => $label) {
+            $values = array_slice(is_array($task[$field] ?? null) ? $task[$field] : array(), 0, 8);
+            $values = array_values(array_filter($values, 'is_string'));
+            $values = array_values(array_filter(array_map(fn($value) => substr(trim($value), 0, 500), $values), 'strlen'));
+            if ($values) $rows[$label] = implode('; ', $values);
+        }
+    }
     if (is_string($agent['decision_feedback'] ?? null) && $agent['decision_feedback'] !== '')
         $rows['Last decision correction'] = $agent['decision_feedback'];
     foreach (array('worker_heartbeat_at' => 'Worker heartbeat', 'assessment_checked_at' => 'Last AI assessment',
