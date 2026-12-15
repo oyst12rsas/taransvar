@@ -19,7 +19,10 @@ from operations_actions import validate_command, pressure, validate_resource, pe
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
-from operations_issues import observe as observe_issues, progress as issue_progress, report as issue_report, event as issue_event, security_check_findings, shadowed_loopback_findings
+from operations_issues import (observe as observe_issues, progress as issue_progress,
+                               report as issue_report, event as issue_event,
+                               security_check_findings, shadowed_loopback_findings,
+                               firmware_update_findings, node_status_findings)
 import operations_issue_catalog as issue_catalog
 import operations_evidence as evidence_flow
 import operations_report_evidence as report_evidence
@@ -491,6 +494,14 @@ def main():
             state['deployment_findings'] = deployment['findings']
             unknown = any('unknown' in finding for finding in deployment['findings'])
             observe_issues(state, 'deployment', {finding: finding.replace('_', ' ') for finding in deployment['findings']}, now, complete=not unknown)
+            firmware = firmware_update_findings()
+            if firmware is not None:
+                observe_issues(state, 'firmware', firmware, now)
+            node_findings = node_status_findings(now)
+            if node_findings is not None:
+                for category, findings in node_findings.items():
+                    if findings is not None:
+                        observe_issues(state, category, findings, now)
         # Requests are root-local, never accepted from model or retrieved text.
         request_path = directory / 'assessment-request.json'
         requested = not args.tick

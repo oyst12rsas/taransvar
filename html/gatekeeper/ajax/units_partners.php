@@ -25,6 +25,11 @@ function getTitledDot($bOk, $szTitleOk, $szTitleNotOk)
 	return '<span title="'.($bOk?$szTitleOk:$szTitleNotOk).'"><img src="img/'.($bOk?"green":"red").'_dot.png"></span>';
 }
 
+function getWarningDot($title)
+{
+	return '<span title="'.htmlspecialchars($title, ENT_QUOTES, 'UTF-8').'"><img src="img/yellow_dot.png"></span>';
+}
+
 function getDotByInterval($json, $szTag, $nOk, $nError, $szTitleOk, $szTitleWarn, $szTitleError)
 {
 //	$json = json_decode($status, true);
@@ -83,7 +88,7 @@ function getServerStatus($seconds_since, $status, $nId)
 	if (!isset($status) || !strlen($status))
 		return '<a href="http://'.getGatewayIP().'/gatekeeper/index.php?f=demo">Check status on router</a>';
 
-	$bOldScript = 0;
+	$missingStatusFields = array();
 
 
 	//ØT 260720 - enable this...
@@ -158,18 +163,18 @@ function getServerStatus($seconds_since, $status, $nId)
 		$cUpdates["total"] = $cTemp[0];
 		$cUpdates["security"] = $cTemp[1];
 
-		$szServerStatus .= getDotByInterval($cUpdates, "total", 15, 30, 
+		$szServerStatus .= getDotByInterval($cUpdates, "total", 15, PHP_INT_MAX,
 					$cUpdates["total"]." updates available",
 					$cUpdates["total"]." updates available", 
-					$cUpdates["total"]." updates available. You should run sudo apt update");
+					$cUpdates["total"]." updates available. Review the package backlog.");
 
-		$szServerStatus .= getDotByInterval($cUpdates, "security", 0, 1, 
+		$szServerStatus .= getDotByInterval($cUpdates, "security", 0, PHP_INT_MAX,
 					$cUpdates["security"]." security updates available",
 					$cUpdates["security"]." security updates available", 
-					$cUpdates["security"]." security updates available. You should run sudo apt update");
+					$cUpdates["security"]." security updates available. Review the package backlog.");
 	}
 	else
-		$bOldScript = 1;
+		$missingStatusFields[] = 'updates';
 
 	$upgrade = taraSecUpgradeView(is_array($json) ? $json : []);
 	$szServerStatus .= '<span title="'.htmlspecialchars($upgrade['message'], ENT_QUOTES, 'UTF-8').'"><img src="img/'.$upgrade['color'].'_dot.png" alt="TaraSec upgrades"></span>';
@@ -191,7 +196,7 @@ function getServerStatus($seconds_since, $status, $nId)
 					$nDays." days since update. You should run sudo apt update");
 	}
 	else
-		$bOldScript = 1;
+		$missingStatusFields[] = 'lstUp';
 
 	//Load, disk and memory
 	if (isset($json["ld"]))
@@ -207,7 +212,7 @@ function getServerStatus($seconds_since, $status, $nId)
 					"Server load is ".$cMax["max"]." per CPU. This is high and should be checked");
 	}
 	else
-		$bOldScript = 1;
+		$missingStatusFields[] = 'ld';
 
 	// CPU and database activity are minute averages calculated from cumulative
 	// counters, so collecting them does not delay the heartbeat.
@@ -249,7 +254,7 @@ function getServerStatus($seconds_since, $status, $nId)
 		//$szServerStatus .= "<br>Disk: $nUsed of $nTotal ($cRes[1]/$cRes[0])<br>";
 	}
 	else
-		$bOldScript = 1;
+		$missingStatusFields[] = 'df';
 
 	//Memory usage
 	if (isset($json["mem"]))
@@ -272,7 +277,7 @@ function getServerStatus($seconds_since, $status, $nId)
 
 	}
 	else
-		$bOldScript = 1;
+		$missingStatusFields[] = 'mem';
 
 	// Rsyslog forwarding is not applicable to the global DB server, which is
 	// the destination for reports rather than a forwarding node.
@@ -298,20 +303,21 @@ function getServerStatus($seconds_since, $status, $nId)
 			$szMainDbServer = "100.68.126.0";
 	
 			if (strlen($data["setup"] ?? "") && !strstr($data["setup"], $szMainDbServer))
-				$szServerStatus .= getTitledDot(0, "N/A", "rsyslog is set up but not to send to primary DB server: $szMainDbServer");
+				$szServerStatus .= getWarningDot("Rsyslog is configured, but not to primary DB server: $szMainDbServer");
 			else
-				$szServerStatus .= getTitledDot($bOk,
-						($logApplicable ? "Firewall logging and rsyslog forwarding are set up: " : "Rsyslog forwarding is set up; firewall LOG rule is not applicable on this node: ").$data["setup"],
-						($logApplicable ? "Firewall logging or rsyslog forwarding is not set up" : "Rsyslog forwarding is not set up"));
+				$szServerStatus .= $bOk
+					? getTitledDot(true,
+						($logApplicable ? "Firewall logging and rsyslog forwarding are set up: " : "Rsyslog forwarding is set up; firewall LOG rule is not applicable on this node: ").$data["setup"], '')
+					: getWarningDot($logApplicable ? "Firewall logging or rsyslog forwarding is not set up" : "Rsyslog forwarding is not set up");
 		}
 		else
-			$bOldScript = 1;
+			$missingStatusFields[] = 'rsyslog';
 	}
 
 	//Services
 	if (!isset($json["srvcNtOk"])) {
 		//$szServerStatus .= getTitledDot(false, "N/A", "Check of services not implemented. Please upgrade tarasec systems");
-		$bOldScript = 1;
+		$missingStatusFields[] = 'srvcNtOk';
 	} else {
 		$servicesNotOk = array_values(array_filter(
 			array_map('trim', explode(',', $json["srvcNtOk"])),
@@ -334,10 +340,10 @@ function getServerStatus($seconds_since, $status, $nId)
 		//$szServerStatus .= "&nbsp;$nActiveUsers";
 	}
 	else
-		$bOldScript = 1;
+		$missingStatusFields[] = 'unitActivity.clients';
 
-	if ($bOldScript)
-		$szServerStatus .= '<span title="This computer should be upgraded with latest TaraSec software">'.getDot(false).'</span>';			//<img src="img/_dot.png">
+	if ($missingStatusFields)
+		$szServerStatus .= getWarningDot('Status reporter is missing or has unavailable data for: '.implode(', ', $missingStatusFields));
 
 	//if ($nId)
 	return '<a href="index.php?f=unitsMore&id='.$nId.'">'.$szServerStatus.'</a>';
