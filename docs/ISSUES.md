@@ -12,6 +12,10 @@ what happens to it:
 | `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |
 | `send_inhouse_ai` | Sent to the AI this unit is configured to use. |
 
+Entries may set `severity` to `critical`, `warning` or `info` (default `critical`).
+A warning handed to the owner stays yellow; only critical owner handoffs create
+the immediate-intervention indicator.
+
 Keys not listed here get `send_inhouse_ai`. An entry `category:*`
 covers every key in that category without an entry of its own.
 
@@ -169,6 +173,7 @@ an operator with the evidence and the remaining blocker.
 **Firmware updates are available**
 
 - Action: `send_inhouse_ai`
+- Severity: `warning`
 - Raised by: operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)
 - Evidence collected first: `firmware_updates` (escalates after 2 assessments without progress)
 - How to fix: Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.
@@ -179,6 +184,7 @@ an operator with the evidence and the remaining blocker.
 **Operating system package updates are available**
 
 - Action: `send_inhouse_ai`
+- Severity: `warning`
 - Raised by: misc/crontasks.pl: apt-check minute-report handoff
 - Evidence collected first: `package_updates` (escalates after 2 assessments without progress)
 - How to fix: Check the local maintenance policy and recent package-upgrade result first. The finding is a warning, not proof of an active compromise. Use the configured unattended or managed upgrade path when authorized; do not run apt upgrade outside that policy. If the package list or upgrade path is unavailable or failing, escalate with the package counts, last successful update time, and the proposed safe command for the administrator.
@@ -189,6 +195,7 @@ an operator with the evidence and the remaining blocker.
 **Firewall or rsyslog logging needs attention**
 
 - Action: `send_inhouse_ai`
+- Severity: `warning`
 - Raised by: misc/crontasks.pl: firewall LOG and rsyslog forwarding status
 - Evidence collected first: `firewall_logging` (escalates after 2 assessments without progress)
 - How to fix: Inspect the current firewall LOG rule, rsyslog service, configured destinations, and node role. Missing log forwarding is a warning unless accompanied by evidence of an active attack or broken firewall policy. Correct only the logging configuration while preserving traffic rules; if safe repair cannot be verified, escalate with evidence and the exact proposed change.

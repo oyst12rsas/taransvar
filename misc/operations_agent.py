@@ -65,7 +65,8 @@ def save(path, value):
         save(path.with_name('report.json'), local_report(value))
 
 
-def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None):
+def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None,
+                               guidance=None, diagnostic_results=None):
     """Turn a stalled warning into a visible, actionable operator handoff.
 
     The case goes to the owner (with_owner): the AI is not asked about it again,
@@ -73,10 +74,27 @@ def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None)
     """
     task = task_state if isinstance(task_state, dict) else {}
     proposed = task.get('next_check')
+    generic_next_steps = ('Settle it in Gatekeeper', 'Continue repair or verify',
+                          'Repeat the original check')
+    if (not isinstance(proposed, str) or not proposed.strip()
+            or proposed.startswith(generic_next_steps)):
+        proposed = guidance.get('handling') if isinstance(guidance, dict) else None
     if isinstance(proposed, str) and proposed.strip():
-        item['proposed_action'] = proposed[:1000]
+        item['proposed_action'] = proposed[:1800]
+    summaries = {}
+    if isinstance(diagnostics, list) and isinstance(diagnostic_results, dict):
+        for name in diagnostics[:4]:
+            envelope = diagnostic_results.get(name)
+            result = envelope.get('result') if isinstance(envelope, dict) else None
+            if result is None:
+                continue
+            encoded = json.dumps(result, sort_keys=True, ensure_ascii=False)
+            summaries[name] = result if len(encoded) <= 5000 else {'summary': encoded[:5000]}
+    if summaries:
+        item['evidence_summary'] = summaries
     hand_to_owner(item, time.time(), str(blocker)[:1000],
                   {'proposed_action': item.get('proposed_action'),
+                   'evidence': summaries,
                    'diagnostics': diagnostics if isinstance(diagnostics, list) else []})
 
 
@@ -716,7 +734,8 @@ def main():
                 else:
                     focus_item['evidence_escalated'] = True
                     task = state.get('task_state')
-                    escalate_issue_to_operator(focus_item, blocker, task, collect)
+                    escalate_issue_to_operator(focus_item, blocker, task, collect,
+                                               focus_guidance, diagnostic_results)
                     # No model call was made: leave the cooldown to other issues,
                     # and rotate to them before this issue comes up again.
                     state['last_model_attempt_at'] = previous_attempt_at
@@ -792,7 +811,8 @@ def main():
                         state['task_state'] = decision['task_state']
                         if focus_item:
                             escalate_issue_to_operator(focus_item, state['summary'],
-                                                       decision.get('task_state'), collect)
+                                                       decision.get('task_state'), collect,
+                                                       focus_guidance, diagnostic_results)
                         save(path, state)
                         return
                     active = paid
@@ -1019,7 +1039,9 @@ def main():
                 state['status'] = 'needs_escalation'
                 state['summary'] = failure + '; three attempts failed. Operator action is needed.'
                 escalate_issue_to_operator(failed_issue, state['summary'],
-                    state.get('task_state'), collect if 'collect' in locals() else [])
+                    state.get('task_state'), collect if 'collect' in locals() else [],
+                    focus_guidance if 'focus_guidance' in locals() else None,
+                    diagnostic_results if 'diagnostic_results' in locals() else None)
             else:
                 failed_issue['status'] = 'pending'
                 failed_issue['blocker'] = failure

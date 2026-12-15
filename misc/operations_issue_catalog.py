@@ -30,7 +30,7 @@ NAME = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
 ROLE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 ENTRY_FIELDS = {'title', 'action', 'handling', 'verification', 'handler', 'reason',
-                'until', 'escalate_after', 'roles', 'source', 'evidence'}
+                'until', 'escalate_after', 'roles', 'source', 'evidence', 'severity'}
 ROLE_FIELDS = {'action', 'handler', 'reason'}
 HANDLER_FIELDS = {'argv', 'timeout', 'description'}
 DEFAULT_ESCALATE_AFTER = 3
@@ -99,6 +99,8 @@ def check_entry(pattern, entry, handlers):
     for field, limit in (('verification', 500), ('source', 200)):
         if field in entry:
             text(entry[field], limit, where + ': ' + field)
+    if entry.get('severity', 'critical') not in ('critical', 'warning', 'info'):
+        raise ValueError(where + ': severity must be critical, warning, or info')
     check_action(where, entry, handlers)
     if 'until' in entry and (not isinstance(entry['until'], str) or not DATE.fullmatch(entry['until'])):
         raise ValueError(where + ': until must be YYYY-MM-DD')
@@ -223,6 +225,7 @@ def resolve(catalog, key, roles=()):
                 'title': 'Not in the issue catalog', 'handling': '', 'verification': '', 'evidence': []}
     result = {'action': entry['action'], 'entry': pattern, 'origin': entry['origin'],
               'title': entry['title'], 'handling': entry['handling'],
+              'severity': entry.get('severity', 'critical'),
               'verification': entry.get('verification', ''),
               'escalate_after': entry.get('escalate_after', DEFAULT_ESCALATE_AFTER),
               'evidence': list(entry.get('evidence', []))}
@@ -255,6 +258,24 @@ def annotate(state, catalog, roles):
             item.pop('catalog_escalated', None)
         item['action'] = action
         item['catalog_entry'] = result['entry']
+        item['severity'] = result['severity']
+        # Upgrade existing owner handoffs as the catalog evolves. Older worker
+        # versions could hand an issue to Gatekeeper without an action proposal.
+        if item.get('status') == 'with_owner':
+            if not isinstance(item.get('proposed_action'), str) or not item['proposed_action'].strip():
+                item['proposed_action'] = result['handling'][:1800]
+            if not isinstance(item.get('evidence_summary'), dict):
+                cached = state.get('diagnostics', {})
+                summary = {}
+                if isinstance(cached, dict):
+                    for name in result['evidence'][:4]:
+                        envelope = cached.get(name)
+                        value = envelope.get('result') if isinstance(envelope, dict) else None
+                        if value is not None:
+                            encoded = json.dumps(value, sort_keys=True, ensure_ascii=False)
+                            summary[name] = value if len(encoded) <= 5000 else {'summary': encoded[:5000]}
+                if summary:
+                    item['evidence_summary'] = summary
         if action == 'ignore':
             item['ignore_reason'] = result.get('reason')
         else:
@@ -312,6 +333,9 @@ def markdown(catalog):
              '| `ignore` | Shown, but not worked on. Needs a reason. |',
              '| `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |',
              '| `send_inhouse_ai` | Sent to the AI this unit is configured to use. |', '',
+             'Entries may set `severity` to `critical`, `warning` or `info` (default `critical`).',
+             'A warning handed to the owner stays yellow; only critical owner handoffs create',
+             'the immediate-intervention indicator.', '',
              'Keys not listed here get `' + catalog['unknown_action'] + '`. An entry `category:*`',
              'covers every key in that category without an entry of its own.', '',
              '## Local catalog', '',
@@ -353,6 +377,8 @@ def markdown(catalog):
     for pattern, entry in catalog['entries'].items():
         lines += ['### `' + pattern + '`', '', '**' + entry['title'] + '**', '',
                   '- Action: `' + entry['action'] + '`' + (' (' + entry['reason'] + ')' if entry.get('reason') else '')]
+        if entry.get('severity', 'critical') != 'critical':
+            lines.append('- Severity: `' + entry['severity'] + '`')
         for role, override in entry.get('roles', {}).items():
             lines.append('- On `' + role + '`: `' + override['action'] + '`')
         if entry.get('source'):
