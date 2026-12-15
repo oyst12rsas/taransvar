@@ -1233,10 +1233,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # old migration timer is retired here as well.
         retire_migration_timer()
         # Both upgrade paths pass here; old backups are not left to fill the disk.
-        try:
-            prune_upgrade_backups()
-        except (OSError, ValueError) as error:
-            print('Old upgrade backups were NOT pruned: ' + str(error))
+        prune_upgrade_backups_safely(in_progress=backup_folder_of(directory))
         report = subprocess.run(['bash', str(REPO / 'misc/install_server_ai_report.sh'), '--automatic'])
         if report.returncode:
             print('The server AI report service was NOT updated. Retry: sudo bash misc/install_server_ai_report.sh --automatic')
@@ -1352,16 +1349,42 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
 
 BACKUP_KEEP_NEWEST = 10
 BACKUP_KEEP_DAYS = 7
+ROLLBACK_GRACE_SECONDS = 3600
+OPERATIONS_CONFIG = Path('/etc/tarasec/operations-agent.json')
 
 
-def prune_upgrade_backups(directory=None, state=None, now=None):
-    """Delete old upgrade backup folders. Kept: every folder the upgrade state
-    names (the backups a rollback would use), the newest BACKUP_KEEP_NEWEST and
-    anything younger than BACKUP_KEEP_DAYS. Runs inside an upgrade, which holds
-    the upgrade lock, so no other upgrade is writing a backup meanwhile."""
+def backup_disk_level(path):
+    """'red', 'yellow' or 'green' by the same rule as the disk dot: used/total,
+    yellow from the agent's maintenance threshold (default 85%), red from its
+    critical threshold (default 90%)."""
+    config = {}
+    try:
+        config = json.loads(OPERATIONS_CONFIG.read_text()).get('resource_protection') or {}
+    except (OSError, ValueError, AttributeError):
+        pass
+    yellow = float(config.get('disk_used_percent', 85))
+    red = float(config.get('disk_critical_percent', 90))
+    usage = shutil.disk_usage(path)
+    percent = 100.0 * usage.used / usage.total if usage.total else 100.0
+    return 'red' if percent >= red else 'yellow' if percent >= yellow else 'green'
+
+
+def prune_upgrade_backups(directory=None, state=None, now=None, level=None, in_progress=None):
+    """Delete old upgrade backup folders, more strictly as the disk fills.
+    green:  keep every folder the upgrade state names (the backups a rollback
+            would use), the BACKUP_KEEP_NEWEST newest and anything younger
+            than BACKUP_KEEP_DAYS;
+    yellow: keep only the newest folder;
+    red:    keep none.
+    Always kept: a folder holding a restore script written in the last hour,
+    which an armed rollback may still run.
+    `in_progress` is the folder the running upgrade is still writing; it stays
+    until the upgrade has finished, when this runs again without it. Upgrades
+    hold the upgrade lock, so no other upgrade writes a backup meanwhile."""
     directory = Path(directory or STATE.parent / 'backups')
     if not directory.is_dir() or directory.is_symlink():
-        return {'removed': 0, 'freed_bytes': 0}
+        return {'removed': 0, 'freed_bytes': 0, 'level': level}
+    level = level or backup_disk_level(directory)
     now = time.time() if now is None else now
     text = json.dumps(load_state() if state is None else state)
     referenced = {Path(m).name for m in re.findall(r'/backups/([^"/\\]+)', text)}
@@ -1369,16 +1392,44 @@ def prune_upgrade_backups(directory=None, state=None, now=None):
                      key=lambda p: p.lstat().st_mtime, reverse=True)
     removed = freed = 0
     for index, folder in enumerate(folders):
-        if (index < BACKUP_KEEP_NEWEST or folder.name in referenced
-                or now - folder.lstat().st_mtime < BACKUP_KEEP_DAYS * 86400):
+        if in_progress is not None and folder.name == Path(in_progress).name:
+            continue
+        # An armed rollback (SSH policy: ten minutes) runs a restore script from
+        # its backup folder. Whatever the disk, that folder must outlive it.
+        if any(now - f.lstat().st_mtime < ROLLBACK_GRACE_SECONDS
+               for f in folder.rglob('restore-*.sh') if f.is_file() and not f.is_symlink()):
+            continue
+        if level == 'green' and (index < BACKUP_KEEP_NEWEST or folder.name in referenced
+                                 or now - folder.lstat().st_mtime < BACKUP_KEEP_DAYS * 86400):
+            continue
+        if level == 'yellow' and index == 0:
             continue
         size = sum(f.lstat().st_size for f in folder.rglob('*') if f.is_file() and not f.is_symlink())
         shutil.rmtree(folder)
         removed += 1
         freed += size
     if removed:
-        print('Removed %d old upgrade backup folder(s), %.0f MiB.' % (removed, freed / 1048576))
-    return {'removed': removed, 'freed_bytes': freed}
+        print('Removed %d upgrade backup folder(s), %.0f MiB (disk %s).' % (removed, freed / 1048576, level))
+    return {'removed': removed, 'freed_bytes': freed, 'level': level}
+
+
+def backup_folder_of(path):
+    """The top-level backup folder that `path` lies in, or None."""
+    root = (STATE.parent / 'backups').absolute()
+    path = Path(path).absolute()
+    while path.parent != path:
+        if path.parent == root:
+            return path
+        path = path.parent
+    return None
+
+
+def prune_upgrade_backups_safely(in_progress=None):
+    # A cleanup problem must be visible but must not stop or fail the upgrade.
+    try:
+        return prune_upgrade_backups(in_progress=in_progress)
+    except (OSError, ValueError) as error:
+        print('Old upgrade backups were NOT pruned: ' + str(error))
 
 
 def retire_migration_timer():
@@ -1793,6 +1844,9 @@ def main(argv=None):
             if failed: break
         if args.standalone and not failed:
             refresh_managed_controller()
+        if not failed:
+            # Finished: this run's own backup now follows the disk rules too.
+            prune_upgrade_backups_safely()
         print('Upgrade ' + ('stopped; fix the reported prerequisite and rerun.' if failed else 'finished.'))
         if any(r.get('status') == 'partial' for r in state['features'].values()):
             print('Configuration warnings remain; optional components were left unchanged.')
