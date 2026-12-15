@@ -31,12 +31,10 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# The reviewed range includes migration 109, which adds the status-log created
-# index used by the archive and retention jobs. Index creation is guarded by
-# information_schema checks because MySQL/MariaDB versions differ on whether
-# CREATE INDEX supports IF NOT EXISTS. Future versions need review before the
-# unattended migration range is extended.
-my $reviewed_through = 109;
+# The reviewed range includes migration 110, which adds the client source type
+# used to identify DHCP and authenticated hotspot clients in the unit inventory.
+# Schema changes are verified against information_schema before being applied.
+my $reviewed_through = 110;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
@@ -82,6 +80,8 @@ my $ok = eval {
                 if $guard_sql =~ /\b(?:DROP|DELETE|TRUNCATE|RENAME)\b/i;
             if ($target == 103 && $statement =~ /^ALTER TABLE partnerRouter ADD COLUMN ipCategory\b/i) {
                 add_column($dbh, 'partnerRouter', 'ipCategory', $statement, "enum('public','administrative')", 'public');
+            } elsif ($target == 110 && $statement =~ /^ALTER TABLE unit ADD COLUMN unitType\b/i) {
+                add_column($dbh, 'unit', 'unitType', $statement, 'varchar(24)', 'network_unit');
             } elsif (my $index = $reviewed_indexes{$target}) {
                 my ($table, $name, $columns) = @$index;
                 my $expected = 'CREATE INDEX ' . $name . ' ON ' . $table . ' (' . join(', ', @$columns) . ')';
