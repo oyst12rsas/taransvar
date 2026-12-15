@@ -142,6 +142,15 @@ def queue_diagnostic(report_id, topic, diagnostic, base=EVIDENCE_DIR, emit=print
     return ident
 
 
+def _error_text(exc):
+    """The dispatcher's JSON error message, or "" when there is none."""
+    try:
+        body = json.loads(exc.read(4096) or b"{}")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+    return body.get("error", "") if isinstance(body, dict) else ""
+
+
 def submit_results(call, base=EVIDENCE_DIR, emit=print, now=None):
     """Return finished diagnostics to the dispatcher. Returns {report_id: {topics}} accepted."""
     now = time.time() if now is None else now
@@ -166,6 +175,14 @@ def submit_results(call, base=EVIDENCE_DIR, emit=print, now=None):
         try:
             call("/reports/" + report_id + "/evidence", body)
         except HTTPError as exc:
+            if exc.code == 404 and _error_text(exc) == "Report or topic not found":
+                # The dispatcher forgot the report (it keeps them about a day).
+                # Drop the result so it does not block newer ones; the next
+                # report asks for the diagnostic again if it still matters.
+                path.unlink()
+                emit({"diagnostic_dropped": result.get("diagnostic_id"), "report_id": report_id,
+                      "reason": "dispatcher no longer has the report"})
+                continue
             if exc.code in (404, 405):
                 emit({"diagnostic_waiting": result.get("diagnostic_id"), "status": result.get("status"),
                       "reason": "dispatcher has no evidence endpoint yet (HTTP %d)" % exc.code})
