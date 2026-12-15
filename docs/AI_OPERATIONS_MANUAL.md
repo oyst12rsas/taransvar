@@ -508,8 +508,8 @@ On non-gateway nodes it checks the continuous activity observer and `loginctl`
 twice; active interactive sessions or missing session evidence defer reboot. On a
 node explicitly enrolled with the `gateway` role, reboot readiness instead checks
 authenticated hotspot accounting. A client blocks maintenance only after at least
-256 KiB of measured use in a usage minute, and only until two minutes after its
-latest meaningful-usage minute. Wi-Fi association, radio frames, and low-volume phone
+5 MiB of measured use in a usage minute, and only until two minutes after its
+latest meaningful-usage minute. Wi-Fi association, radio frames, and ordinary phone
 background requests do not keep a gateway busy. Central DB traffic, demo activity,
 and local login sessions do not hold a gateway reboot. Missing or unreadable activity
 evidence alone does not classify a client as busy. Automatic upgrades use the same
