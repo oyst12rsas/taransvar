@@ -3,6 +3,7 @@ require_once __DIR__.'/../../script/upgradeNotices.php';
 require_once __DIR__.'/agentStatusView.php';
 require_once __DIR__.'/operationsStatusView.php';
 require_once __DIR__.'/diskStatusView.php';
+require_once __DIR__.'/managedServerView.php';
 //unitsMore.php
 
 
@@ -61,7 +62,9 @@ function unitRolloutBlocker($unitIp, $enrolled = true)
 function collectUnitIssues($status, $secondsSince, $unitIp = null)
 {
     $issues = array();
-    $upgrade = taraSecUpgradeView($status);
+    $na = statusNotApplicable($status);
+    $status = array_diff_key($status, $na);     // no issue for a field the server says does not apply
+    $upgrade = isset($na['upgrade']) ? array('color' => 'green') : taraSecUpgradeView($status);
     if ($upgrade['color'] !== 'green') addUnitIssue($issues, $upgrade['color'], 'TaraSec upgrade', $upgrade['message']);
     $software = is_array($status['software'] ?? null) ? $status['software'] : array();
     $enrolled = !empty($software['managed_upgrade']) || (($software['automatic_upgrade']['enrolled'] ?? null) === true);
@@ -199,6 +202,8 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
         if ($v >= 3) addUnitIssue($issues, "red", "Active users", $v." users are active.");
         elseif ($v > 1) addUnitIssue($issues, "yellow", "Active users", $v." users are active.");
     }
+    foreach (managedServerChecks($status) as $check)
+        if ($check['color'] !== 'green') addUnitIssue($issues, $check['color'], $check['label'], $check['message']);
 
     usort($issues, function($a,$b) { return ($a["severity"] === $b["severity"]) ? 0 : ($a["severity"] === "red" ? -1 : 1); });
     return $issues;

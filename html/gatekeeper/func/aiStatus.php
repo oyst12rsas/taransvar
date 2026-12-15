@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__.'/managedServerView.php';
 
 function aiStatusScalar($value)
 {
@@ -26,15 +27,22 @@ function aiStatusIssues($secondsSince, $status)
         return $issues;
     }
 
+    $na = statusNotApplicable($status);
+    $status = array_diff_key($status, $na);     // fields the server says do not apply
+
     foreach (array('knl' => 'tarakernel', 'lnk' => 'taralink', 'cron' => 'status cron') as $field => $label) {
-        if (!array_key_exists($field, $status)) {
+        if (isset($na[$field])) {
+            continue;
+        } elseif (!array_key_exists($field, $status)) {
             $issues[] = 'WARNING: ' . $label . ' state is not reported';
         } elseif ((string)$status[$field] !== '1') {
             $issues[] = 'ERROR: ' . $label . ' is not running';
         }
     }
 
-	if (!array_key_exists('sshListen', $status)) {
+	if (isset($na['sshListen'])) {
+		// not applicable on this server
+	} elseif (!array_key_exists('sshListen', $status)) {
 		$issues[] = 'WARNING: administrative SSH listener state is not reported';
 	} elseif ((string)$status['sshListen'] !== '1') {
 		$issues[] = 'ERROR: administrative SSH is not listening';
@@ -106,6 +114,12 @@ function aiStatusIssues($secondsSince, $status)
             $issues[] = 'HISTORICAL ERROR (' . $errorAge . ' seconds old, severity ' . $severity . '): ' . $status['err'];
         } else {
             $issues[] = 'REPORTED ERROR (severity ' . $severity . '): ' . $status['err'];
+        }
+    }
+    $words = array('red' => 'ERROR', 'yellow' => 'WARNING');
+    foreach (managedServerChecks($status) as $check) {
+        if ($check['color'] !== 'green') {
+            $issues[] = $words[$check['color']] . ': ' . $check['label'] . ' (' . $check['message'] . ')';
         }
     }
     if (!$issues) {

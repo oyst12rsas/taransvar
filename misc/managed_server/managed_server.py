@@ -7,6 +7,8 @@ paired-phone connection as the AI server's alerts:
 
   collect  root, every minute, no network input: runs the checks of the enabled
            roles, writes status.json and adds an alert when a state changes.
+           With report_to set, it also sends the minute heartbeat to the TaraSec
+           DB server, which shows it as status dots like any other server.
   serve    unprivileged HTTPS service: serves both to paired phones, and the
            pairing page. It cannot run checks or change the root-owned files.
   pair / devices / revoke / allow / operations / status / roles / configure   owner commands.
@@ -245,7 +247,19 @@ def detect_unit(pattern):
     return units[0] if len(units) == 1 else None
 
 
-def configure(name, bind, port, roles, values, unset=()):
+def check_report_to(url):
+    """The DB server's status endpoint, or "" to stop reporting."""
+    if url in ("", "none"):
+        return ""
+    parts = urlsplit(url)
+    if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password
+            or parts.query or parts.fragment or len(url) > 300):
+        raise ConfigError("--report-to must be the DB server's status URL, for example "
+                          "http://DB-SERVER/script/statusReport.php, or none")
+    return url
+
+
+def configure(name, bind, port, roles, values, unset=(), report_to=None):
     old = read_json(ETC / "config.json", {}) or {}
     name = name or old.get("name") or socket.gethostname()
     if not NAME.fullmatch(name):
@@ -289,6 +303,9 @@ def configure(name, bind, port, roles, values, unset=()):
     if required:
         raise ConfigError("set these with --set name=value: " + ", ".join(required))
     config = {"schema": 1, "name": name, "bind": bind, "port": port, "roles": roles, "settings": settings}
+    report_to = old.get("report_to", "") if report_to is None else check_report_to(report_to)
+    if report_to:
+        config["report_to"] = report_to
     if old.get("operations"):
         config["operations"] = old["operations"]
     write_json(ETC / "config.json", config)
@@ -544,7 +561,64 @@ def collect(now=None):
                           "If this was not you, run on the server: sudo tarasec-server devices\n\n" + summary(status), now)
         write_json(STATE / "alerts.json", {**outbox, "checks": memory, "devices": devices})
         write_json(STATE / "status.json", status)
-        return status
+    if config.get("report_to"):
+        report_to_db(config["report_to"], status, now)
+    return status
+
+
+# ---- heartbeat to the DB server -------------------------------------------------------------------
+
+# Status fields of full TaraSec servers that a special server never has.
+NOT_APPLICABLE = ("knl", "lnk", "cron", "sshListen", "dmesgOk", "trfcOk", "sqlThrds", "sqlConns", "updates", "lstUp",
+                  "upgrade", "cpu", "cpuWait", "dbScan", "rsyslog", "usr")
+
+
+def db_heartbeat(status):
+    """The minute status the DB server stores per server (script/statusReport.php).
+
+    Same field names and formats as crontasks.pl on full TaraSec servers, so the
+    DB server's load, disk, memory, restart and service dots work unchanged.
+    "na" lists the fields of full TaraSec servers that do not apply here
+    (tarakernel, taralink, the TaraSec database, ...): the DB server shows no
+    dot for them. "checks" carries the roles' own checks, one dot each; the
+    general Server checks are left out, as df/ld/mem/bootReq/srvcNtOk cover them.
+    """
+    disk = shutil.disk_usage("/")
+    info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    mem_total, mem_free = (int(info[k].split()[0]) for k in ("MemTotal", "MemAvailable"))
+    failed = [line.split()[0] for line in command("systemctl", "list-units", "--failed", "--plain",
+                                                  "--no-legend").splitlines() if line.split()]
+    return {
+        "role": "managed_server",
+        "name": status["name"],
+        "state": status["state"],
+        "df": f"{disk.total // 1024}K {disk.used // 1024}K {disk.free // 1024}K",
+        "ld": " ".join(f"{value:.2f}" for value in os.getloadavg()),
+        "cpuCount": os.cpu_count() or 1,
+        "mem": f"{mem_total - mem_free}K/{mem_total}K",
+        "bootReq": 1 if Path("/run/reboot-required").exists() else 0,
+        "srvcNtOk": ",".join(failed[:20]),
+        "na": list(NOT_APPLICABLE),
+        "checks": [{"role": role["title"], "title": check["title"], "state": check["state"], "detail": check["detail"]}
+                   for role in status["roles"] if role["name"] != SYSTEM["name"] for check in role["checks"]][:60],
+    }
+
+
+def report_to_db(url, status, now):
+    """Send the heartbeat. A failure is recorded and shown by "status"; it never stops the checks."""
+    try:
+        request = urllib.request.Request(url, data=json.dumps(db_heartbeat(status)).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            answer = response.read(200).decode("utf-8", "replace").strip()
+        result = {"at": int(now), "ok": answer == "ok", "detail": answer[:100] or "empty answer"}
+    except urllib.error.HTTPError as error:
+        answer = error.read(200).decode("utf-8", "replace").strip()
+        result = {"at": int(now), "ok": False, "detail": f"HTTP {error.code}: {answer[:100]}"}
+    except (OSError, ValueError) as error:
+        result = {"at": int(now), "ok": False, "detail": f"{type(error).__name__}: {str(error)[:100]}"}
+    write_json(STATE / "db_report.json", result)
+    return result
 
 
 # ---- web service ---------------------------------------------------------------------------------
@@ -971,6 +1045,12 @@ def command_status(args):
         print(f"{status['name']}: {status['state'].upper()}"
               + (f" - STALE, {status['age_seconds']} s old" if status["stale"] else ""))
         print(summary(status))
+        config = read_json(ETC / "config.json", {}) or {}
+        if config.get("report_to"):
+            report = read_json(STATE / "db_report.json") or {}
+            age = int(time.time()) - int(report.get("at", 0))
+            print(f"DB server report: " + (("OK" if report.get("ok") else "FAILED") + f" ({report.get('detail')}, {age} s ago)"
+                                           if report else "not sent yet"))
 
 
 def command_roles(args):
@@ -985,7 +1065,7 @@ def command_roles(args):
 
 
 def command_configure(args):
-    config = configure(args.name, args.bind, args.port, args.role, args.set, args.unset)
+    config = configure(args.name, args.bind, args.port, args.role, args.set, args.unset, args.report_to)
     print(f"{config['name']}: {', '.join(config['roles'])} on {', '.join(config['bind'])} port {config['port']}")
 
 
@@ -1001,7 +1081,7 @@ def main():
     sub.add_parser("operations", help="show or set the mode of server operations").add_argument(
         "mode", nargs="?", choices=("off", "inspect", "approve"))
     p = sub.add_parser("configure", help="used by setup_managed_server.sh")
-    for option in ("--name", "--port"):
+    for option in ("--name", "--port", "--report-to"):
         p.add_argument(option)
     for option in ("--bind", "--role", "--set", "--unset"):
         p.add_argument(option, action="append", default=[])

@@ -16,6 +16,9 @@ Usage: sudo bash misc/setup_managed_server.sh --role ROLE [--role ROLE ...] [opt
   --bind ADDRESS       private address to listen on: NetBird, local network or hotspot. Repeat for
                        several (default: this server's NetBird address)
   --port PORT          default 8450
+  --report-to URL      send the minute status to the TaraSec DB server, shown there as status dots:
+                       http://DB-SERVER/script/statusReport.php (none stops it). The DB server must
+                       list this server's address as a router (Administrative).
   --set ROLE.KEY=VALUE change a setting of a role
   --unset ROLE.KEY     go back to the default
   --remove             stop and remove the service; keeps configuration and paired phones
@@ -27,7 +30,7 @@ args=(); bind=false; remove=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --list-roles) TARASEC_SERVER_LIB="$root/managed_server" exec python3 -I "$root/managed_server/managed_server.py" roles ;;
-        --role|--name|--port|--set|--unset|--bind)
+        --role|--name|--port|--set|--unset|--bind|--report-to)
             [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 2; }
             [[ $1 != --bind ]] || bind=true
             args+=("$1=$2"); shift 2 ;;

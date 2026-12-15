@@ -11,6 +11,7 @@
   "checks": [
     {"id": "service", "title": "Dispatcher", "kind": "unit", "unit": "{dispatcher_unit}"},
     {"id": "answers", "title": "Dispatcher answers", "kind": "http", "url": "{dispatcher_url}", "expect": [200, 401, 404]},
-    {"id": "model_server", "title": "Model server", "kind": "http", "url": "{model_url}/api/version"}
+    {"id": "model_server", "title": "Model server", "kind": "http", "url": "{model_url}/api/version"},
+    {"id": "failed_requests", "title": "AI requests handled wrongly", "kind": "journal", "unit": "{dispatcher_unit}", "pattern": "HTTP/1\\.[01]\" 5[0-9][0-9] |\"POST /reports/[0-9a-f]{32}/evidence HTTP/1\\.[01]\" 4(04|09) ", "minutes": 60, "warn": 1, "fail": 1}
   ]
 }

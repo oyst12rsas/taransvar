@@ -3,6 +3,7 @@ require_once __DIR__.'/../../script/upgradeNotices.php';
 require_once __DIR__.'/../func/unitActivity.php';
 require_once __DIR__.'/../func/agentStatusView.php';
 require_once __DIR__.'/../func/diskStatusView.php';
+require_once __DIR__.'/../func/managedServerView.php';
 require_once __DIR__.'/../func/operationsStatusView.php';
 error_reporting( E_ALL );
 ini_set('display_errors', '1');
@@ -106,15 +107,26 @@ function getServerStatus($seconds_since, $status, $nId)
 
 	$json = json_decode($status, true);
 	$isGlobalDbServer = (($json["role"] ?? "") === "global_db");
+	$na = statusNotApplicable($json);	// fields this server says do not apply: no dot for them
 
+
+	if (!isset($na["knl"])) {
 	$szServerStatus .= check($json, "knl", "tarakernel is running", "tarakernel is NOT running");
+	}
 
+	if (!isset($na["lnk"])) {
 	$szServerStatus .= check($json, "lnk", "taralink is running", "taralink is NOT running");
+	}
 
+	if (!isset($na["cron"])) {
 	$szServerStatus .= check($json, "cron", "crontask.pl (perl task) is running", "crontask.pl (perl task) is NOT running");
+	}
 
+	if (!isset($na["sshListen"])) {
 	$szServerStatus .= check($json, "sshListen", "Administrative SSH is listening", "Administrative SSH is NOT listening");
+	}
 
+	if (!isset($na["dmesgOk"])) {
 	$nSeconds = $json["dmesg"] ?? null;
 	if (isset($json["dmesgOk"])) {
 		$dmesgAge = ($nSeconds === null ? "no kernel event recorded" : "last kernel event ".$nSeconds." seconds ago");
@@ -128,7 +140,9 @@ function getServerStatus($seconds_since, $status, $nId)
 					"dmesg collection is running",
 					"dmesg collection worker is NOT running");
 	}
+	}
 
+	if (!isset($na["trfcOk"])) {
 	$nSeconds = $json["trfc"] ?? null;
 	if (isset($json["trfcOk"])) {
 		$trafficAge = ($nSeconds === null ? "no traffic record yet" : "last traffic record ".$nSeconds." seconds ago");
@@ -140,23 +154,31 @@ function getServerStatus($seconds_since, $status, $nId)
 					"Traffic reporting pipeline is running",
 					"Traffic reporting pipeline is NOT running");
 	}
+	}
 
+	if (!isset($na["sqlThrds"])) {
 	// Running SQL work and total open connections are different signals.
 	$szServerStatus .= getDotByInterval($json, "sqlThrds", 12, 25,
 					"Normal number of actively running SQL threads",
 					"A bit too many SQL threads are actively running",
 					"Too many SQL threads are actively running");
+	}
+	if (!isset($na["sqlConns"])) {
 	if (isset($json["sqlConns"]))
 		$szServerStatus .= getDotByInterval($json, "sqlConns", 75, 120,
 					"Normal number of open SQL connections",
 					"Many SQL connections are open, including sleeping connections",
 					"Too many SQL connections are open");
+	}
 
+	if (!isset($na["bootReq"])) {
 	//Boot required and updates
 	$cTemp = array();
 	$cTemp["bootOk"] = (isset($json["bootReq"]) && ($json["bootReq"]==1) ? 0:1);
 	$szServerStatus .= check($cTemp, "bootOk", "boot is not required", "the system requires a boot after upgrading");
+	}
 
+	if (!isset($na["updates"])) {
 	if (isset($json["updates"]))
 	{
 		$cTemp = explode(";",$json["updates"]);
@@ -176,17 +198,23 @@ function getServerStatus($seconds_since, $status, $nId)
 	}
 	else
 		$missingStatusFields[] = 'updates';
+	}
 
+	if (!isset($na["upgrade"])) {
 	$upgrade = taraSecUpgradeView(is_array($json) ? $json : []);
 	$szServerStatus .= '<span title="'.htmlspecialchars($upgrade['message'], ENT_QUOTES, 'UTF-8').'"><img src="img/'.$upgrade['color'].'_dot.png" alt="TaraSec upgrades"></span>';
+	}
 
 	// Keep the two status-dot rows balanced: update counts finish the first row.
 	$szServerStatus .= "<br>";
+	if (!isset($na["aiAgent"])) {
 	if (array_key_exists('aiAgent', $json)) {
 		$agentView = agentStatusView($json['aiAgent']);
 		$szServerStatus .= '<span title="'.agentStatusEscape('Server manager: '.$agentView['label'].'. '.$agentView['reason']).'"><img src="img/'.$agentView['color'].'_dot.png" alt="Server manager: '.agentStatusEscape($agentView['label']).'"></span>';
 	}
+	}
 
+	if (!isset($na["lstUp"])) {
 	if (isset($json["lstUp"]))
 	{
 		//Last update run
@@ -198,7 +226,9 @@ function getServerStatus($seconds_since, $status, $nId)
 	}
 	else
 		$missingStatusFields[] = 'lstUp';
+	}
 
+	if (!isset($na["ld"])) {
 	//Load, disk and memory
 	if (isset($json["ld"]))
 	{
@@ -214,9 +244,11 @@ function getServerStatus($seconds_since, $status, $nId)
 	}
 	else
 		$missingStatusFields[] = 'ld';
+	}
 
 	// CPU and database activity are minute averages calculated from cumulative
 	// counters, so collecting them does not delay the heartbeat.
+	if (!isset($na["cpu"])) {
 	if (isset($json["cpu"])) {
 		$szServerStatus .= getDotByInterval($json, "cpu", 70, 90,
 					"CPU usage is ".$json["cpu"]."%. This is normal",
@@ -225,6 +257,8 @@ function getServerStatus($seconds_since, $status, $nId)
 	} else {
 		$szServerStatus .= getTitledDot(false, "N/A", "CPU usage has not been reported by this node");
 	}
+	}
+	if (!isset($na["cpuWait"])) {
 	if (isset($json["cpuWait"])) {
 		$szServerStatus .= getDotByInterval($json, "cpuWait", 10, 25,
 					"CPU I/O wait is ".$json["cpuWait"]."%. This is normal",
@@ -233,6 +267,8 @@ function getServerStatus($seconds_since, $status, $nId)
 	} else {
 		$szServerStatus .= getTitledDot(false, "N/A", "CPU I/O wait has not been reported by this node");
 	}
+	}
+	if (!isset($na["dbScan"])) {
 	if (isset($json["dbScan"])) {
 		$szServerStatus .= getDotByInterval($json, "dbScan", 100, 1000,
 					"This unit's DB session scans ".$json["dbScan"]." rows/second. This is normal",
@@ -241,7 +277,9 @@ function getServerStatus($seconds_since, $status, $nId)
 	} else {
 		$szServerStatus .= getTitledDot(false, "N/A", "This unit's DB session scan rate has not been reported");
 	}
+	}
 
+	if (!isset($na["df"])) {
 	if (isset($json["df"]))
 	{
 
@@ -256,18 +294,20 @@ function getServerStatus($seconds_since, $status, $nId)
 	}
 	else
 		$missingStatusFields[] = 'df';
+	}
 
+	if (!isset($na["mem"])) {
 	//Memory usage
 	if (isset($json["mem"]))
 	{
+		// crontasks.pl sends "used/total" (free -h columns 3 and 2).
 		$cRes = explode("/", $json["mem"]);
-		$szUsage = $cRes[0]." of ".$cRes[1]." is free";
+		$szUsage = $cRes[0]." of ".$cRes[1]." in use";
 		//$szMem = str_replace("Gi","000000", $json["mem"]);	//E.g: "mem":"7.2Gi/30Gi"
 		//$szMem = str_replace("Mi","000", $szMem);	//If given in M, also change..
 		//$cRes = explode("/", $json["mem"]);
-		$nFree = sizeToKB($cRes[0]);
-		$nTotal = sizeToKB($cRes[1]);
-		$nUsed = $nTotal - $nFree;
+		$nUsed = sizeToKB($cRes[0]);
+		$nTotal = max(1, sizeToKB($cRes[1] ?? ''));
 		$nPercentUsed = round(($nUsed / $nTotal) * 100);
 		$cMax = array();
 		$cMax["max"] = $nPercentUsed;
@@ -279,7 +319,9 @@ function getServerStatus($seconds_since, $status, $nId)
 	}
 	else
 		$missingStatusFields[] = 'mem';
+	}
 
+	if (!isset($na["rsyslog"])) {
 	// Rsyslog forwarding is not applicable to the global DB server, which is
 	// the destination for reports rather than a forwarding node.
 	if ($isGlobalDbServer)
@@ -314,7 +356,9 @@ function getServerStatus($seconds_since, $status, $nId)
 		else
 			$missingStatusFields[] = 'rsyslog';
 	}
+	}
 
+	if (!isset($na["srvcNtOk"])) {
 	//Services
 	if (!isset($json["srvcNtOk"])) {
 		//$szServerStatus .= getTitledDot(false, "N/A", "Check of services not implemented. Please upgrade tarasec systems");
@@ -328,6 +372,7 @@ function getServerStatus($seconds_since, $status, $nId)
 				"All specified services are running",
 				"Services not running: ".implode(',', $servicesNotOk));
 	}
+	}
 
 	//Maintenance issues that need someone to step in
 	if (isset($json["operationsAgent"]["issues"])) {
@@ -337,6 +382,7 @@ function getServerStatus($seconds_since, $status, $nId)
 			htmlspecialchars("Needs intervention: ".implode(' | ', $intervention), ENT_QUOTES, 'UTF-8'));
 	}
 
+	if (!isset($na["usr"])) {
 	//Active users
 	if (isset($json["unitActivity"]["clients"]))
 	{
@@ -350,6 +396,10 @@ function getServerStatus($seconds_since, $status, $nId)
 	}
 	else
 		$missingStatusFields[] = 'unitActivity.clients';
+	}
+
+	// A special server's own checks (AI, mail, ...), one dot each.
+	$szServerStatus .= managedServerDots($json);
 
 	if ($missingStatusFields)
 		$szServerStatus .= getWarningDot('Status reporter is missing or has unavailable data for: '.implode(', ', $missingStatusFields));
