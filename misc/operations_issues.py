@@ -11,11 +11,83 @@ from pathlib import Path
 
 HISTORY_LIMIT = 200
 AI_ACTION = 'send_inhouse_ai'
+# Every case ends solved or with the owner (a human). "with_owner": the AI could
+# not take it further, so it is the owner's; the AI is not asked about it again.
+# "settled": the owner marked it settled. If its check finds the problem again,
+# that is a new issue with a new incarnation and its own history.
+OWNER_STATES = ('with_owner', 'settled')
+CLOSED_STATES = ('solved', 'settled')
+AI_ROUND_LIMIT = 4          # assessments of one issue before it goes to the owner
+AI_REPORT_LIMIT = 2         # "report" answers while the issue is still detected
+NO_MODEL_CALL = ('model_budget_deferred', 'escalation_budget_deferred')
+# Outcomes of a finished assessment of the selected issue; other statuses are not a round.
+ASSESSED = ('reported', 'needs_escalation', 'model_stalled', 'blocked', 'command_failed', 'procedure_failed',
+            'resource_failed', 'command_executed', 'procedure_ok', 'resource_ok', 'command_blocked_by_owner',
+            'command_approval_unavailable', 'awaiting_approval', 'deferred_activity_or_unknown')
+WAITING_FOR_RESULT = ('command_executed', 'procedure_ok', 'resource_ok', 'awaiting_approval',
+                      'deferred_activity_or_unknown', 'command_running')
 
 
 def ai_eligible(item):
-    """Issues the issue catalog leaves to the AI; issues from before the catalog count too."""
-    return item.get('action', AI_ACTION) == AI_ACTION
+    """Issues the issue catalog leaves to the AI; issues from before the catalog count too.
+
+    Issues with the owner, or settled by the owner, are never the AI's.
+    """
+    return item.get('action', AI_ACTION) == AI_ACTION and item.get('status') not in OWNER_STATES
+
+
+def new_issue(identity, description, now, category, note=None):
+    item = dict(key=identity, description=description, discovered_at=now,
+                status='open', next_action_at=now, commands=[], verification=category,
+                history=[], sequence=0, incarnation=uuid.uuid4().hex)
+    event(item, 'discovered', now, note or description)
+    return item
+
+
+def hand_to_owner(item, now, reason):
+    """The AI is done with this case: it is the owner's until the owner settles it."""
+    reason = str(reason or 'The AI could not take this further.')[:600]
+    item.update(status='with_owner', handed_at=now, owner_note=reason, blocker=reason,
+                next_action_at=None, detected=item.get('detected', True))
+    event(item, 'handed_to_owner', now, {'reason': reason})
+
+
+def settle(state, key, now=None, note=''):
+    """The owner marks an issue settled. Returns False when there is no open issue with that key."""
+    now = time.time() if now is None else now
+    item = state.get('issues', {}).get(key)
+    if not isinstance(item, dict) or item.get('status') in CLOSED_STATES:
+        return False
+    item.update(status='settled', settled_at=now, next_action_at=None, blocker=None, checked_at=now)
+    event(item, 'owner_settled', now, {'note': str(note or 'Settled by the owner.')[:600]})
+    if state.get('active_issue_key') == key:
+        state.pop('active_issue_key', None)
+    return True
+
+
+def owner_cases(state):
+    """Issues waiting for the owner, oldest first."""
+    return sorted((item for item in state.get('issues', {}).values() if item.get('status') == 'with_owner'),
+                  key=lambda item: (item.get('handed_at', 0), item['key']))
+
+
+def handoff_reason(item, status, feedback=None):
+    """Why the selected issue now goes to the owner, or None while the AI may continue.
+
+    Fixed text only (plus the worker's own fixed feedback): model text never leaves the node.
+    """
+    if status == 'needs_escalation':
+        return 'The AI escalated and no other AI is configured to take it' + (': ' + str(feedback)[:300] if feedback else '.')
+    if status not in ASSESSED:
+        return None
+    item['ai_rounds'] = item.get('ai_rounds', 0) + 1
+    if status == 'reported':
+        item['ai_reports'] = item.get('ai_reports', 0) + 1
+        if item['ai_reports'] >= AI_REPORT_LIMIT:
+            return 'The AI has reported on this ' + str(item['ai_reports']) + ' times and it is still there.'
+    if item['ai_rounds'] >= AI_ROUND_LIMIT and status not in WAITING_FOR_RESULT:
+        return 'The AI has assessed this ' + str(item['ai_rounds']) + ' times without solving it.'
+    return None
 
 
 def event(issue, kind, now, detail):
@@ -40,17 +112,29 @@ def observe(state, category, findings, now=None, complete=True):
         identity = category + ':' + key
         item = issues.get(identity)
         if item is None:
-            item = dict(key=identity, description=description, discovered_at=now,
-                        status='open', next_action_at=now, commands=[], verification=category,
-                        history=[], sequence=0, incarnation=uuid.uuid4().hex)
-            issues[identity] = item
-            event(item, 'discovered', now, description)
+            item = issues[identity] = new_issue(identity, description, now, category)
+        elif item['status'] == 'settled':
+            # Settled by the owner and found again: a new issue, with its own history.
+            item = issues[identity] = new_issue(identity, description, now, category,
+                                                'Found again after the owner settled it: ' + description)
         elif item['status'] == 'solved':
             item.update(status='open', solved_at=None, next_action_at=now)
             event(item, 'reopened', now, description)
+        elif item['status'] == 'with_owner' and item.get('detected') is False:
+            event(item, 'detected_again', now, description)
+        if item['status'] == 'with_owner':
+            item['detected'] = True
         item.update(description=description, last_seen_at=now, checked_at=now, verification_checked_at=now)
     for identity, item in issues.items():
-        if complete and identity.startswith(category + ':') and identity.split(':', 1)[1] not in findings and item['status'] != 'solved':
+        if not complete or not identity.startswith(category + ':') or identity.split(':', 1)[1] in findings:
+            continue
+        if item['status'] == 'with_owner':
+            # Only the owner closes a case they have: note that the check no longer finds it.
+            if item.get('detected', True):
+                item.update(detected=False, checked_at=now, verification_checked_at=now)
+                event(item, 'no_longer_detected', now, 'Fresh ' + category + ' check no longer detects the issue; the owner can settle it.')
+            continue
+        if item['status'] not in CLOSED_STATES:
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
                         blocker=None)
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
@@ -233,6 +317,14 @@ def progress(state, now=None):
             continue
         selected = state.get('active_issue_key') in (None, item['key'])
         item['progress_fingerprint'] = digest
+        if selected and state.get('active_issue_key') == item['key']:
+            reason = handoff_reason(item, status, state.get('decision_feedback'))
+            if reason:
+                # The AI's last reasoning stays local (operations_agent.py --cases).
+                item['ai_last_reason'] = str(state.get('summary') or '')[:1000]
+                event(item, 'progress', now, detail)
+                hand_to_owner(item, now, reason)
+                continue
         if not selected:
             # Another issue's assessment is not an attempt or a retry delay here.
             event(item, 'progress', now, dict(worker_status=status, action='other_issue'))
@@ -262,7 +354,7 @@ def report(state, acknowledgements=None):
         acknowledgements = {}
     result = []
     for item in state.get('issues', {}).values():
-        public = {k: v for k, v in item.items() if k not in ('commands', 'progress_fingerprint', 'history')}
+        public = {k: v for k, v in item.items() if k not in ('commands', 'progress_fingerprint', 'history', 'ai_last_reason')}
         ack = acknowledgements.get(item.get('incarnation'), 0)
         if isinstance(ack, str) and ack.isascii() and ack.isdigit() and len(ack) <= 20:
             ack = int(ack)
@@ -273,7 +365,9 @@ def report(state, acknowledgements=None):
             'pending': 'Still unresolved; awaiting the next permitted repair or check.',
             'blocked': 'Progress is blocked; the recorded reason must be addressed.',
             'verification_pending': 'An action returned success; recovery has not yet been verified.',
-            'solved': 'A fresh check no longer detected this condition.'}.get(item['status'], 'Unknown lifecycle state.')
+            'solved': 'A fresh check no longer detected this condition.',
+            'with_owner': 'The AI could not take this further; it is with the owner until the owner settles it.',
+            'settled': 'The owner settled it. If its check finds the problem again, that is a new issue.'}.get(item['status'], 'Unknown lifecycle state.')
         public['verification_needed'] = {
             'service': 'Recheck ' + item['key'].split(':', 1)[1] + ' and confirm it is no longer failed.',
             'reboot': 'Complete an authorized reboot and pass the post-boot checks.',
@@ -284,7 +378,10 @@ def report(state, acknowledgements=None):
             'firewall_logging': 'Repeat the local firewall and rsyslog check and confirm the required logging path is active.',
             'upgrade_task': 'Wait for the next daily upgrade run and confirm it no longer withholds the task.',
             'issue_catalog': 'Fix the local issue catalog and confirm the next agent run loads it.'}.get(item.get('verification'), 'Repeat the original check.')
-        if item.get('verification') == 'manual':
+        if item['status'] == 'with_owner':
+            public['verification_needed'] = ('Settle it in Gatekeeper (Issues) or with operations_agent.py --settle '
+                                             + item['key'] + ' when it is done.')
+        elif item.get('verification') == 'manual':
             public['verification_needed'] = 'A server administrator must repeat the reported check and record the observed result in Gatekeeper → Report an issue.'
         if item.get('verification') == 'reboot':
             public['maintenance_blockers'] = state.get('reboot', {}).get('blockers', [])
@@ -292,4 +389,4 @@ def report(state, acknowledgements=None):
         public['last_attempt'] = next((e['detail'] for e in reversed(item.get('history', [])) if e['kind'] == 'progress'), None)
         public['command_executable'] = item.get('commands', [None])[0] if item.get('commands') else None
         result.append(public)
-    return sorted(result, key=lambda x: (not bool(x['history']), x['status'] == 'solved', x['discovered_at']))[:64]
+    return sorted(result, key=lambda x: (not bool(x['history']), x['status'] in CLOSED_STATES, x['discovered_at']))[:64]

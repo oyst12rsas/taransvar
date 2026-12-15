@@ -705,6 +705,34 @@ Gatekeeper unit details show status, discovery, blockers, next action and the mo
 recent 16 centrally received lifecycle events. Complete history can be queried
 from `issueReport` ordered by `reportId`.
 
+### Every case ends solved or with the owner
+
+Owner rule: a node never keeps asking the AI about the same issue. An issue the
+AI cannot finish goes to the owner, the AI is not asked about it again, and only
+the owner closes it.
+
+- **With the owner (`with_owner`).** The selected issue goes to the owner when
+  the AI escalates and no paid tier is configured (`needs_escalation`), when the
+  AI answers `report` a second time while the issue is still detected, or after
+  4 finished assessments without a fix. Ticks without a model answer
+  (cooldown, budget) are not counted, and nothing is handed over while a
+  command result or an approval is awaited. The handover note is fixed text
+  (why it was handed over); the AI's last reasoning stays on the node and is
+  shown by `operations_agent.py --cases`.
+- **What the owner sees.** The red "Needs intervention" dot and the app's issue
+  list show every case with the owner, whatever its age, until it is settled.
+  Gatekeeper's Issues page lists them first.
+- **While with the owner** the AI, local handlers and the scheduler leave the
+  issue alone. Fresh checks still run: when they stop finding the problem, the
+  issue records `no_longer_detected` but stays with the owner.
+- **Settled (`settled`).** The owner settles a case in Gatekeeper (Issues →
+  the issue → "Mark as settled", with a note) or on the node with
+  `sudo operations_agent.py --settle KEY --note "what was done"`. Gatekeeper
+  stores a `settle_requested` row; the local bridge hands it to the agent on its
+  next run, and the agent reports `settled`.
+- **Found again after settling** is a new issue: a new incarnation with its own
+  history and a fresh AI budget, not a reopening of the settled one.
+
 ### Issue catalog: ignore, handle locally or send to the AI
 
 `misc/operations_issue_catalog.json` gives each issue key an action: `ignore`
@@ -856,7 +884,7 @@ configured under `escalation` in `/etc/tarasec/operations-agent.json`
 budget is the `model_schedule` inside `escalation`. The paid tier cannot
 escalate again. Without an `escalation` block the issue becomes
 `needs_escalation`; with the budget spent it becomes
-`escalation_budget_deferred`. Both are retried after an hour and shown to the
-operator. `model_schedule.max_calls_per_day: 0` at top level still disables
+`escalation_budget_deferred`. A `needs_escalation` issue goes to the owner
+(below); a budget-deferred one is retried after an hour. `model_schedule.max_calls_per_day: 0` at top level still disables
 all model calls.
 

@@ -60,8 +60,15 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
     foreach ($agent['issues'] as $item) {
         if (!is_array($item)) continue;
         $state = (string)($item['status'] ?? '');
-        if (!in_array($state, array('open', 'pending', 'blocked', 'verification_pending'), true)) continue;
         $key = (string)($item['key'] ?? '');
+        if ($state === 'with_owner') {
+            // Handed to the owner by the AI: always needs someone, until settled.
+            $note = is_string($item['owner_note'] ?? null) && $item['owner_note'] !== '' ? $item['owner_note']
+                : (is_string($item['blocker'] ?? null) ? $item['blocker'] : '');
+            $reasons[] = (string)($item['description'] ?? $key).' (with you; settle it on the Issues page when done)'.($note !== '' ? ': '.$note : '');
+            continue;
+        }
+        if (!in_array($state, array('open', 'pending', 'blocked', 'verification_pending'), true)) continue;
         if ($key === '' || strncmp($key, 'resource:', 9) === 0) continue;
         $service = strncmp($key, 'service:', 8) === 0 ? substr($key, 8) : null;
         if ($service !== null && (in_array($service, $notRunning, true) || in_array(preg_replace('/\.service$/', '', $service), $notRunning, true))) continue;
@@ -254,9 +261,9 @@ function operationsStoredIssues($conn, string $ip, bool $includeSolved = true, i
     // Additive rollout: old databases continue to show the ordinary status page.
     $version = $conn->query('SELECT dbVersion FROM setup LIMIT 1')->fetch_assoc();
     if ((int)($version['dbVersion'] ?? 0) < 100) return [];
-    $filter = $includeSolved ? '' : ' AND status<>"solved"';
+    $filter = $includeSolved ? '' : ' AND status NOT IN ("solved","settled")';
     if ($issueKey !== null) $filter .= ' AND issueKey=?';
-    $stmt = $conn->prepare('SELECT * FROM issue WHERE nodeIp=INET_ATON(?)'.$filter.' ORDER BY status="solved", discoveredAt, issueId LIMIT 65 OFFSET ?');
+    $stmt = $conn->prepare('SELECT * FROM issue WHERE nodeIp=INET_ATON(?)'.$filter.' ORDER BY status IN ("solved","settled"), status<>"with_owner", discoveredAt, issueId LIMIT 65 OFFSET ?');
     $offset = max(0, $offset);
     if ($issueKey === null) $stmt->bind_param('si', $ip, $offset);
     else $stmt->bind_param('ssi', $ip, $issueKey, $offset); $stmt->execute(); $rows=$stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();

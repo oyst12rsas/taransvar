@@ -1,0 +1,109 @@
+"""Every case ends solved or with the owner; only the owner settles it, and found again it is a new issue."""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
+from operations_issues import observe, progress, report, settle, owner_cases, ai_eligible, AI_ROUND_LIMIT
+from operations_schedule import choose_issue
+from operations_manual import sync
+import operations_manual
+
+KEY = 'service:tarasec-node-firewall.service'
+
+
+def assess(state, status, now, summary='MODEL TEXT about the firewall'):
+    """One finished assessment of KEY with this outcome."""
+    state.update(status=status, active_issue_key=KEY, last_model_attempt_at=now, summary=summary)
+    state.pop('decision_feedback', None)
+    progress(state, now)
+
+
+class OwnerCaseTests(unittest.TestCase):
+    def setUp(self):
+        self.state = {}
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=10)
+        self.item = lambda: self.state['issues'][KEY]
+
+    def test_escalation_with_no_other_ai_goes_to_the_owner_at_once(self):
+        assess(self.state, 'needs_escalation', 100)
+        self.assertEqual(self.item()['status'], 'with_owner')
+        self.assertFalse(ai_eligible(self.item()))
+        self.assertIsNone(choose_issue(self.state, 10 ** 9, requested=True))
+
+    def test_second_report_while_still_detected_goes_to_the_owner(self):
+        assess(self.state, 'reported', 100)
+        self.assertNotEqual(self.item()['status'], 'with_owner')
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=200)
+        assess(self.state, 'reported', 300)
+        self.assertEqual(self.item()['status'], 'with_owner')
+        self.assertIn('reported on this 2 times', self.item()['owner_note'])
+
+    def test_rounds_without_progress_go_to_the_owner(self):
+        for number in range(AI_ROUND_LIMIT):
+            self.assertNotEqual(self.item()['status'], 'with_owner', number)
+            assess(self.state, 'model_stalled', 100 + number)
+        self.assertEqual(self.item()['status'], 'with_owner')
+
+    def test_ticks_without_an_assessment_are_not_rounds(self):
+        for number in range(10):
+            assess(self.state, 'request_cooldown', 100 + number)
+            assess(self.state, 'model_budget_deferred', 200 + number)
+        self.assertNotEqual(self.item()['status'], 'with_owner')
+        self.assertNotIn('ai_rounds', self.item())
+
+    def test_waiting_for_a_command_result_is_not_handed_over(self):
+        for number in range(AI_ROUND_LIMIT + 2):
+            assess(self.state, 'command_executed', 100 + number)
+        self.assertNotEqual(self.item()['status'], 'with_owner')
+
+    def test_only_the_owner_closes_it_and_found_again_it_is_new(self):
+        assess(self.state, 'needs_escalation', 100)
+        first = self.item()['incarnation']
+        observe(self.state, 'service', {}, now=200)                        # check no longer finds it
+        self.assertEqual(self.item()['status'], 'with_owner')
+        self.assertFalse(self.item()['detected'])
+        self.assertEqual(self.item()['history'][-1]['kind'], 'no_longer_detected')
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=300)
+        self.assertEqual((self.item()['status'], self.item()['detected'], self.item()['incarnation']), ('with_owner', True, first))
+        self.assertEqual([c['key'] for c in owner_cases(self.state)], [KEY])
+        self.assertTrue(settle(self.state, KEY, 400, 'Replaced the firewall unit'))
+        self.assertFalse(settle(self.state, KEY, 401))                       # already settled
+        self.assertEqual(owner_cases(self.state), [])
+        observe(self.state, 'service', {}, now=500)
+        self.assertEqual(self.item()['status'], 'settled')
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=600)
+        item = self.item()
+        self.assertEqual(item['status'], 'open')
+        self.assertNotEqual(item['incarnation'], first)
+        self.assertEqual([e['kind'] for e in item['history']], ['discovered'])
+        self.assertNotIn('ai_rounds', item)
+        self.assertTrue(ai_eligible(item))
+
+    def test_model_text_stays_on_the_node(self):
+        assess(self.state, 'needs_escalation', 100, summary='SECRET MODEL TEXT')
+        self.assertEqual(self.item()['ai_last_reason'], 'SECRET MODEL TEXT')
+        self.assertNotIn('SECRET', json.dumps(report(self.state, {})))
+        public = report(self.state, {})[0]
+        self.assertIn('with the owner', public['status_explanation'])
+        self.assertIn('--settle ' + KEY, public['verification_needed'])
+
+    def test_gatekeeper_settle_request_reaches_the_agent(self):
+        assess(self.state, 'needs_escalation', 100)
+
+        class Bridge:
+            returncode, stderr = 0, ''
+            stdout = json.dumps({'issues': [], 'acknowledgements': {}, 'settle': [KEY, 'service:unknown']})
+        original = operations_manual.subprocess.run
+        operations_manual.subprocess.run = lambda *a, **k: Bridge()
+        try:
+            sync(self.state, 200)
+        finally:
+            operations_manual.subprocess.run = original
+        self.assertEqual(self.item()['status'], 'settled')
+        self.assertEqual(self.item()['history'][-1]['kind'], 'owner_settled')
+
+
+if __name__ == '__main__':
+    unittest.main()

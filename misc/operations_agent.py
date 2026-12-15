@@ -19,6 +19,7 @@ from operations_actions import validate_command, pressure, validate_resource, pe
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
+from operations_issues import settle as settle_issue, owner_cases
 from operations_issues import (observe as observe_issues, progress as issue_progress,
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
@@ -225,14 +226,29 @@ def recent_diagnostics(state, now, boot):
             and 0 <= now - result['checked_at'] <= 300}
 
 
-def remaining_diagnostics(results, round_number):
+# Disk and log checks answer disk questions. Offered for other issues, the routine
+# model asked for them on every issue (a failed firewall service, an SSH key task),
+# round after round, and never got closer to the issue itself.
+DISK_DIAGNOSTICS = frozenset({'storage_summary', 'large_logs', 'logging_policy'})
+
+
+def disk_relevant(focus_key, snapshot):
+    pressure = (snapshot or {}).get('resource_pressure') or {}
+    return (not focus_key or str(focus_key).startswith('resource:') or bool(pressure.get('triggered'))
+            or 'disk' in str(focus_key) or 'log' in str(focus_key))
+
+
+def remaining_diagnostics(results, round_number, focus_key=None, snapshot=None):
+    disk = disk_relevant(focus_key, snapshot)
     return {name: description for name, description in CATALOG.items()
-            if name not in results} if round_number < 3 else {}
+            if name not in results and (disk or name not in DISK_DIAGNOSTICS)} if round_number < 3 else {}
 
 
-def diagnostic_feedback(name, results, round_number):
+def diagnostic_feedback(name, results, round_number, focus_key=None, snapshot=None):
     if not isinstance(name, str) or name not in CATALOG:
         return 'Unknown diagnostic name; choose an exact name from the remaining catalog.'
+    if name in DISK_DIAGNOSTICS and not disk_relevant(focus_key, snapshot):
+        return 'This disk/log diagnostic does not apply to the focus issue; choose a diagnostic for the focus issue or report.'
     if name in results:
         return 'Diagnostic already completed; use its supplied result. Do not request it again.'
     if round_number >= 3:
@@ -270,6 +286,36 @@ def owner_reconcile(directory):
         state['last_action_result'] = {'action': 'command', 'argv': pending.get('argv'),
                                        'interrupted': True, 'reconciled': 'owner'}
         save(path, state)
+    return 0
+
+
+def owner_cases_command(directory, settle_key=None, note=''):
+    """List the cases waiting for the owner, or settle one. Root only, under the worker lock."""
+    path = directory / 'state.json'
+    with (directory / 'lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if settle_key is not None:
+            if not settle_issue(state, settle_key, time.time(), note or 'Settled by the owner on the server.'):
+                print('No open issue ' + settle_key + '. See: operations_agent.py --cases')
+                return 1
+            append_audit(directory, {'owner_settled': settle_key})
+            save(path, state)
+            print('Settled ' + settle_key + '. If its check finds the problem again, it starts as a new issue.')
+            return 0
+        cases = owner_cases(state)
+        if not cases:
+            print('No cases are waiting for you.')
+        for item in cases:
+            seen = 'still detected' if item.get('detected', True) else 'no longer detected'
+            when = time.strftime('%Y-%m-%d %H:%M', time.gmtime(item.get('handed_at', 0)))
+            print(item['key'] + '  (with you since ' + when + ' UTC, ' + seen + ')')
+            print('    ' + str(item.get('description', ''))[:200])
+            print('    ' + str(item.get('owner_note', ''))[:400])
+            if item.get('ai_last_reason'):
+                print('    AI: ' + str(item['ai_last_reason'])[:600])
+        if cases:
+            print('When it is done: operations_agent.py --settle KEY [--note TEXT]')
     return 0
 
 
@@ -383,6 +429,9 @@ def main():
                         help='Owner confirms an interrupted command was checked; clears its marker')
     parser.add_argument('--operator-reboot', action='store_true',
                         help='Operator explicitly requests reboot, bypassing only idle/quiet checks')
+    parser.add_argument('--cases', action='store_true', help='List the cases waiting for the owner')
+    parser.add_argument('--settle', metavar='KEY', help='Owner marks a case settled; found again, it is a new issue')
+    parser.add_argument('--note', default='', help='With --settle: what was done')
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit('Run as root')
@@ -392,6 +441,8 @@ def main():
         parser.error('--operator-reboot cannot be combined with --tick or --reconcile')
     if args.reconcile:
         raise SystemExit(owner_reconcile(Path('/var/lib/tarasec-operations')))
+    if args.cases or args.settle:
+        raise SystemExit(owner_cases_command(Path('/var/lib/tarasec-operations'), args.settle, args.note))
     policy = effective_policy(json.loads(trusted(args.config).read_text()))
     directory = Path('/var/lib/tarasec-operations')
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -676,9 +727,9 @@ def main():
             save(path, state)
             prompt = build_prompt(active, snapshot, diagnostic_results,
                 state.get('task_state', {}), available,
-                remaining_diagnostics(diagnostic_results, round_number))
+                remaining_diagnostics(diagnostic_results, round_number, snapshot['focus_issue_key'], snapshot))
             request_policy = dict(active, _remaining_diagnostics=list(
-                remaining_diagnostics(diagnostic_results, round_number)),
+                remaining_diagnostics(diagnostic_results, round_number, snapshot['focus_issue_key'], snapshot)),
                 _eligible_procedures=list(available),
                 _available_tools=list(gateway_tools(policy, diagnostic_results, snapshot)))
             escalated = active is not policy
@@ -764,7 +815,7 @@ def main():
             if decision.get('action') != 'diagnostic':
                 break
             name = decision.get('diagnostic')
-            feedback = diagnostic_feedback(name, diagnostic_results, round_number)
+            feedback = diagnostic_feedback(name, diagnostic_results, round_number, snapshot['focus_issue_key'], snapshot)
             if feedback:
                 record({'model_correction': feedback})
                 snapshot['worker_feedback'] = feedback

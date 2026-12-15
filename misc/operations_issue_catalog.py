@@ -269,7 +269,7 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
     "verification pending": the issue closes when a fresh check stops seeing it.
     """
     due = [item for key, item in state.get('issues', {}).items()
-           if item.get('status') != 'solved' and item.get('action') == 'handle_locally'
+           if item.get('status') not in ('solved', 'with_owner', 'settled') and item.get('action') == 'handle_locally'
            and isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
     if not due:
