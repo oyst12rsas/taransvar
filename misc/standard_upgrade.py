@@ -1229,6 +1229,9 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
             archive = subprocess.run(['bash', str(REPO / f'misc/install_{job}_archive.sh'), '--automatic'])
             if archive.returncode:
                 print(f'The {job} archive job was NOT updated. Retry: sudo bash misc/install_{job}_archive.sh --automatic')
+        # Managed upgrades apply features without passing the mode step, so the
+        # old migration timer is retired here as well.
+        retire_migration_timer()
         report = subprocess.run(['bash', str(REPO / 'misc/install_server_ai_report.sh'), '--automatic'])
         if report.returncode:
             print('The server AI report service was NOT updated. Retry: sudo bash misc/install_server_ai_report.sh --automatic')
