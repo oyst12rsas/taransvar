@@ -10,6 +10,7 @@ $conn->query('DROP TABLE IF EXISTS issueReport'); $conn->query('DROP TABLE IF EX
 $conn->query('DROP TABLE IF EXISTS managerRequest'); $conn->query('CREATE TABLE managerRequest (requestId INT PRIMARY KEY, expires TIMESTAMP NULL, emailVerifiedTime TIMESTAMP NULL, gatewayApprovedTime TIMESTAMP NULL, credentialHash VARCHAR(255) NULL, rejectedTime TIMESTAMP NULL)'); // Migration 107 updates this existing table.
 $conn->query('DROP TABLE IF EXISTS hackReport'); $conn->query('CREATE TABLE hackReport (reportId INT PRIMARY KEY, ip INT UNSIGNED, sentByIp INT UNSIGNED, hrCategory VARCHAR(40), lastSeen TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)'); // Migration 108 indexes this existing table.
 $conn->query('DROP TABLE IF EXISTS partnerRouterStatusLog'); $conn->query('CREATE TABLE partnerRouterStatusLog (ip INT UNSIGNED NOT NULL, created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, status TEXT NULL, PRIMARY KEY (ip, created))'); // Migration 109 indexes this existing table.
+$conn->query('DROP TABLE IF EXISTS unit'); $conn->query('CREATE TABLE unit (unitId INT PRIMARY KEY, mac VARCHAR(17) NULL, lastSeen TIMESTAMP NULL)'); $conn->query("INSERT INTO unit (unitId, mac) VALUES (1, NULL), (2, 'aa:bb:cc:dd:ee:ff')"); // Migration 110 adds unitType to this existing table.
 $conn->query('DROP TABLE IF EXISTS partnerRouter'); $conn->query('CREATE TABLE partnerRouter (routerId INT PRIMARY KEY, ip INT UNSIGNED, nettmask INT UNSIGNED)'); // Migration 103 alters this existing table.
 $conn->query('CREATE TABLE setup (dbVersion INT, globalDb1ip INT UNSIGNED, adminIP INT UNSIGNED, isGlobalDbServer BIT(1) NOT NULL DEFAULT b\'0\', hotspot BIT(1) NOT NULL DEFAULT b\'1\')'); $conn->query('INSERT INTO setup (dbVersion) VALUES (99)'); // hotspot: created before v100 on real units; migration 106 changes its default.
 $item=['key'=>'service:test.service','incarnation'=>str_repeat('a',32),'discovered_at'=>100,'last_seen_at'=>100,'checked_at'=>100,'description'=>'Failed <script>','status'=>'open','verification'=>'service','next_action_at'=>100,'history'=>[['event_id'=>1,'at'=>100,'kind'=>'discovered','detail'=>'Failed']]];
@@ -19,6 +20,8 @@ $block=explode('#********',explode('#version 100',$sql,2)[1],2)[0];
 $block=preg_replace('/^.*\(261013\).*$/m','',$block);
 foreach (explode(';',$block) as $statement) if (trim($statement)) $conn->query($statement);
 $conn->begin_transaction(); $ack=storeOperationsIssues($conn,'100.68.165.190',['issues'=>[$item]]); $conn->commit();
+$types=[]; foreach ($conn->query('SELECT unitId, unitType FROM unit ORDER BY unitId') as $r) $types[]=$r['unitType'];
+if ($types !== ['network_unit','dhcp_client']) throw new Exception('Migration 110 misclassified units: '.implode(',',$types));
 if (($ack[$item['incarnation']] ?? 0) !== 1) throw new Exception('Missing receipt');
 storeOperationsIssues($conn,'100.68.165.190',['issues'=>[$item]]);
 if ((int)$conn->query('SELECT COUNT(*) AS n FROM issueReport')->fetch_assoc()['n'] !== 1) throw new Exception('Duplicate event');
