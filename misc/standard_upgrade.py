@@ -938,7 +938,25 @@ def operations_central_database(root=Path('/')):
                      capture_output=True, text=True, timeout=15)
         value = result.stdout.strip()
         return True if value == '1' else False if value == '0' else None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def local_hotspot_enabled(root=Path('/')):
+    """The hotspot flag controls endpoint inventory workers, not VPN routing."""
+    try:
+        if not (root / 'var/lib/mysql/taransvar').is_dir(): return False
+        managed = root / 'etc/tarasec/managed-upgrade.json'
+        roles = json.loads(managed.read_text()).get('roles', [])
+        if not isinstance(roles, list) or 'gateway' not in roles: return False
+        client = shutil.which('mariadb') or shutil.which('mysql')
+        if not client: return None
+        result = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
+                      'SELECT CAST(hotspot AS UNSIGNED) FROM setup LIMIT 1'],
+                     capture_output=True, text=True, timeout=15)
+        value = result.stdout.strip()
+        return True if value == '1' else False if value == '0' else None
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
 
 
@@ -1291,6 +1309,10 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Hotspot gateways register and report to the central server on 8091.
         if operations_central_database() is True:
             run(['python3', REPO / 'misc/install_hotspot_listener.py'])
+        if local_hotspot_enabled() is True:
+            # Keep DHCP-observed hotspot devices in the same unit inventory
+            # that records registered VPN peers.
+            run(['bash', REPO / 'misc/setup_node_app_services.sh'])
     elif name == 'operations':
         backup(Path('/usr/local/lib/tarasec-operations'), directory)
         backup(Path('/etc/tarasec/operations-agent.json'), directory)
