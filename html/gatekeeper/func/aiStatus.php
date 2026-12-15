@@ -26,6 +26,22 @@ function aiStatusIssues($secondsSince, $status)
         return $issues;
     }
 
+    if (($status['role'] ?? '') === 'managed_server') {
+        // Special server (misc/managed_server): its own checks replace the TaraSec fields.
+        $words = array('fail' => 'ERROR', 'warn' => 'WARNING', 'unknown' => 'WARNING');
+        foreach (is_array($status['checks'] ?? null) ? array_slice($status['checks'], 0, 60) : array() as $check) {
+            $state = is_array($check) ? (string)($check['state'] ?? 'unknown') : 'unknown';
+            if ($state !== 'ok' && is_array($check)) {
+                $issues[] = ($words[$state] ?? 'WARNING') . ': ' . aiStatusScalar($check['role'] ?? '') . ': '
+                    . aiStatusScalar($check['title'] ?? '') . ' (' . aiStatusScalar($check['detail'] ?? '') . ')';
+            }
+        }
+        if (!$issues) {
+            $issues[] = 'OK: every check of this special server passes';
+        }
+        return $issues;
+    }
+
     foreach (array('knl' => 'tarakernel', 'lnk' => 'taralink', 'cron' => 'status cron') as $field => $label) {
         if (!array_key_exists($field, $status)) {
             $issues[] = 'WARNING: ' . $label . ' state is not reported';

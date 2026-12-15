@@ -3,6 +3,7 @@ require_once __DIR__.'/../../script/upgradeNotices.php';
 require_once __DIR__.'/agentStatusView.php';
 require_once __DIR__.'/operationsStatusView.php';
 require_once __DIR__.'/diskStatusView.php';
+require_once __DIR__.'/managedServerView.php';
 //unitsMore.php
 
 
@@ -61,6 +62,16 @@ function unitRolloutBlocker($unitIp, $enrolled = true)
 function collectUnitIssues($status, $secondsSince, $unitIp = null)
 {
     $issues = array();
+    if (isManagedServerStatus($status)) {
+        // A special server: no TaraSec software, so only its report age and its own checks.
+        if ($secondsSince > 200)
+            addUnitIssue($issues, "red", "Status reporting", "No status received for ".$secondsSince." seconds.");
+        elseif ($secondsSince > 130)
+            addUnitIssue($issues, "yellow", "Status reporting", "Last status was ".$secondsSince." seconds ago.");
+        foreach (managedServerChecks($status) as $check)
+            if ($check['color'] !== 'green') addUnitIssue($issues, $check['color'], $check['label'], $check['message']);
+        return $issues;
+    }
     $upgrade = taraSecUpgradeView($status);
     if ($upgrade['color'] !== 'green') addUnitIssue($issues, $upgrade['color'], 'TaraSec upgrade', $upgrade['message']);
     $software = is_array($status['software'] ?? null) ? $status['software'] : array();

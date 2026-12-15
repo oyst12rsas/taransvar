@@ -87,6 +87,34 @@ out, and the installer names them.
 A server that is off or unreachable cannot send an alert. The app then shows an
 error for it under Alerts, but makes no sound.
 
+## Status dots on the DB server
+
+Full TaraSec servers send a status report to the DB server every minute, and
+Gatekeeper and the app show it as dots. A special server can do the same:
+
+```
+sudo bash misc/setup_managed_server.sh --report-to http://DB-SERVER/script/statusReport.php
+sudo tarasec-server status        # last line: "DB server report: OK (...)"
+```
+
+1. On the DB server, add this server's address as a router: Gatekeeper, the
+   owner's partner, **Add router**, netmask 255.255.255.255, category
+   **Administrative**. Until then the DB server answers `unregistered router`,
+   and `tarasec-server status` shows that.
+2. The report has `role: managed_server`, the usual `df`, `ld`, `cpuCount`,
+   `mem`, `bootReq` and `srvcNtOk` fields, and `checks`: every check of every
+   role with its state. The DB server shows one dot per check (ok green, warn
+   or unknown yellow, fail red). tarakernel, taralink, cron and TaraSec upgrade
+   dots are left out: they don't apply here.
+3. Sending runs after the checks, at most 15 s. A failed send never stops the
+   checks or the phone alerts.
+
+**Failed AI requests are red.** On an AI server, the check "AI requests handled
+wrongly" fails after one 5xx answer from the dispatcher in the last 60 minutes,
+or after one diagnostic result the dispatcher refused (404 or 409 on
+`/reports/<id>/evidence`). Each one is a request a node or the DB server did
+not get answered and has to be found and fixed.
+
 ## Server operations
 
 Off until you turn it on:

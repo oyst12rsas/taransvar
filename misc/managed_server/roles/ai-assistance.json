@@ -11,8 +11,8 @@
   },
   "checks": [
     {"id": "operations_last", "title": "Operations: last answer", "kind": "journal_last", "unit": "{dispatcher_unit}", "pattern": "\"POST {operations_path} HTTP/1\\.[01]\" 200", "warn": 30, "fail": 120},
-    {"id": "operations_failed", "title": "Operations: failed calls", "kind": "journal", "unit": "{dispatcher_unit}", "pattern": "\"POST {operations_path} HTTP/1\\.[01]\" 5[0-9][0-9]", "minutes": 60, "warn": 5, "fail": 30},
+    {"id": "operations_failed", "title": "Operations: failed calls", "kind": "journal", "unit": "{dispatcher_unit}", "pattern": "\"POST {operations_path} HTTP/1\\.[01]\" 5[0-9][0-9]", "minutes": 60, "warn": 1, "fail": 1},
     {"id": "threat_last", "title": "Threat: last answer", "kind": "journal_last", "unit": "{dispatcher_unit}", "pattern": "\"POST {threat_path} HTTP/1\\.[01]\" 200", "warn": 30, "fail": 120},
-    {"id": "threat_failed", "title": "Threat: failed calls", "kind": "journal", "unit": "{dispatcher_unit}", "pattern": "\"POST {threat_path} HTTP/1\\.[01]\" 5[0-9][0-9]", "minutes": 60, "warn": 5, "fail": 30}
+    {"id": "threat_failed", "title": "Threat: failed calls", "kind": "journal", "unit": "{dispatcher_unit}", "pattern": "\"POST {threat_path} HTTP/1\\.[01]\" 5[0-9][0-9]", "minutes": 60, "warn": 1, "fail": 1}
   ]
 }

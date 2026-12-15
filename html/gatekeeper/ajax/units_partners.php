@@ -3,6 +3,7 @@ require_once __DIR__.'/../../script/upgradeNotices.php';
 require_once __DIR__.'/../func/unitActivity.php';
 require_once __DIR__.'/../func/agentStatusView.php';
 require_once __DIR__.'/../func/diskStatusView.php';
+require_once __DIR__.'/../func/managedServerView.php';
 error_reporting( E_ALL );
 ini_set('display_errors', '1');
 ini_set('display_startup_errors', 1); 
@@ -100,6 +101,8 @@ function getServerStatus($seconds_since, $status, $nId)
 
 	$json = json_decode($status, true);
 	$isGlobalDbServer = (($json["role"] ?? "") === "global_db");
+	if (isManagedServerStatus($json))
+		return $szServerStatus.managedServerDots($json);	// its own checks already cover disk, memory, load and services
 
 	$szServerStatus .= check($json, "knl", "tarakernel is running", "tarakernel is NOT running");
 

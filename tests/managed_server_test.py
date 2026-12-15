@@ -172,6 +172,90 @@ class Alerts(Base):
         self.assertEqual(status["roles"][0]["state"], "unknown")
 
 
+class DbReport(Base):
+    """The minute heartbeat to the DB server (script/statusReport.php)."""
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        import http.server
+
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                test.sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                body = test.answer[1].encode()
+                self.send_response(test.answer[0])
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.answer = (200, "ok")
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_address[1]}/script/statusReport.php"
+        self.patch("SYSTEM", {"name": "system", "title": "Server", "checks": [
+            {"id": "disk", "title": "Disk", "kind": "disk", "path": "/"}]})
+
+    def test_report_to_is_checked_and_kept(self):
+        self.config()
+        for bad in ("ftp://x/y", "http://user:pw@x/y", "http:///y", "http://x/y?a=1"):
+            with self.assertRaises(ms.ConfigError, msg=bad):
+                ms.configure(None, ["10.0.0.1"], None, [], [], report_to=bad)
+        self.assertEqual(ms.configure(None, ["10.0.0.1"], None, [], [], report_to=self.url)["report_to"], self.url)
+        self.assertEqual(ms.configure(None, None, None, [], [])["report_to"], self.url)
+        self.assertNotIn("report_to", ms.configure(None, None, None, [], [], report_to="none"))
+
+    def test_heartbeat_has_the_crontasks_fields_and_every_check(self):
+        value = self.config()
+        value["report_to"] = self.url
+        (ms.ETC / "config.json").write_text(json.dumps(value))
+        with mock.patch.object(ms, "command", return_value="fwupd.service loaded failed failed x\n"):
+            ms.collect()
+        beat = self.sent[0]
+        self.assertEqual(beat["role"], "managed_server")
+        self.assertRegex(beat["df"], r"^\d+K \d+K \d+K$")
+        self.assertRegex(beat["mem"], r"^\d+K/\d+K$")
+        self.assertEqual(len(beat["ld"].split()), 3)
+        self.assertEqual(beat["srvcNtOk"], "fwupd.service")
+        self.assertIn({"role": "Server", "title": "Disk"}, [{k: c[k] for k in ("role", "title")} for c in beat["checks"]])
+        self.assertTrue(json.loads((ms.STATE / "db_report.json").read_text())["ok"])
+
+    def test_refused_or_unreachable_report_does_not_stop_the_checks(self):
+        value = self.config()
+        value["report_to"] = self.url
+        (ms.ETC / "config.json").write_text(json.dumps(value))
+        self.answer = (403, "unregistered router")
+        ms.collect()
+        report = json.loads((ms.STATE / "db_report.json").read_text())
+        self.assertEqual((report["ok"], report["detail"]), (False, "HTTP 403: unregistered router"))
+        value["report_to"] = "http://127.0.0.1:9/x"
+        (ms.ETC / "config.json").write_text(json.dumps(value))
+        self.assertTrue((ms.STATE / "status.json").exists() and ms.collect()["roles"])
+        self.assertFalse(json.loads((ms.STATE / "db_report.json").read_text())["ok"])
+
+    def test_failed_ai_requests_are_red_at_once(self):
+        role = ms.load_role("ai-dispatcher")
+        check = next(c for c in role["checks"] if c["id"] == "failed_requests")
+        lines = ('1.2.3.4 - - [x] "GET / HTTP/1.1" 401 -\n'
+                 '1.2.3.4 - - [x] "POST /assessment/prediction HTTP/1.1" 200 -\n')
+        with mock.patch.object(ms, "command", return_value=lines):
+            self.assertEqual(ms.check_journal({**check, "unit": "d"})[0], "ok")
+        for bad in ('1.2.3.4 - - [x] "POST /assessment/prediction HTTP/1.1" 503 -',
+                    '1.2.3.4 - - [x] "POST /reports/' + "a" * 32 + '/evidence HTTP/1.1" 404 -'):
+            with mock.patch.object(ms, "command", return_value=lines + bad + "\n"):
+                self.assertEqual(ms.check_journal({**check, "unit": "d"})[0], "fail", bad)
+        for name in ("ai-global-threat", "ai-assistance"):
+            for c in ms.load_role(name)["checks"]:
+                if c["id"].endswith("_failed"):
+                    self.assertEqual(c["fail"], 1, c["id"])
+
+
 @unittest.skipUnless(shutil.which("openssl"), "openssl needed")
 class Web(Base):
     def setUp(self):
