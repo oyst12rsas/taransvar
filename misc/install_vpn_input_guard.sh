@@ -8,7 +8,9 @@
 # (/etc/tarasec-deployment-mode), no in production or when the mode is not set.
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run as root" >&2; exit 1; }
-repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Files sit next to this script: misc/ in the repository, perl/ in a deployed runtime.
+self="$here/install_vpn_input_guard.sh"
 conf="${TARASEC_FIREWALL_CONFIG:-/etc/tarasecfw.conf}"
 mode_file="${TARASEC_DEPLOYMENT_MODE_FILE:-/etc/tarasec-deployment-mode}"
 case "${1:-}" in
@@ -32,13 +34,16 @@ automatic_fixes() {
 if (( automatic )) && [[ $(automatic_fixes) != yes ]]; then
     echo "Automatic firewall fixes are off on this machine (AUTO_FIREWALL_FIXES in $conf;" \
          "not set: on for demo, off otherwise). Install the NetBird input guard by hand:" \
-         "sudo bash $repo_root/misc/install_vpn_input_guard.sh"
+         "sudo bash $self"
     exit 0
 fi
+for f in tarasec-vpn-input-guard.sh systemd/tarasec-vpn-input-guard.service systemd/tarasec-vpn-input-guard.timer; do
+    [[ -r "$here/$f" ]] || { echo "Missing $here/$f" >&2; exit 1; }
+done
 [[ -n ${TARASEC_GUARD_DRY_RUN:-} ]] && { echo "would install"; exit 0; }
-install -o root -g root -m 0755 "$repo_root/misc/tarasec-vpn-input-guard.sh" /usr/local/sbin/tarasec-vpn-input-guard
-install -o root -g root -m 0644 "$repo_root/misc/systemd/tarasec-vpn-input-guard.service" /etc/systemd/system/
-install -o root -g root -m 0644 "$repo_root/misc/systemd/tarasec-vpn-input-guard.timer" /etc/systemd/system/
+install -o root -g root -m 0755 "$here/tarasec-vpn-input-guard.sh" /usr/local/sbin/tarasec-vpn-input-guard
+install -o root -g root -m 0644 "$here/systemd/tarasec-vpn-input-guard.service" /etc/systemd/system/
+install -o root -g root -m 0644 "$here/systemd/tarasec-vpn-input-guard.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now tarasec-vpn-input-guard.timer
 /usr/local/sbin/tarasec-vpn-input-guard

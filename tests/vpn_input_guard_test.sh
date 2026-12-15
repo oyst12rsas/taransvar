@@ -28,7 +28,7 @@ export FAKE_DIR="$t" PATH="$t/bin:$PATH" TARASEC_ETC_ROOT="$t/etc" TARASEC_GUARD
     TARASEC_FIREWALL_CONFIG="$t/fw.conf" TARASEC_MANAGER_CONFIG="$t/none"
 guard() { bash "$root/misc/tarasec-vpn-input-guard.sh" >/dev/null; }
 accepts() { awk -F'\t' '$1=="TARASEC_VPN_INPUT" && /ACCEPT/ && /dport/ {print}' "$t/$1.rules" \
-    | grep -oE -- '-p (tcp|udp) --dport [0-9-]+' | awk '{print $2 "/" $4}' | sort -t/ -k1,1 -k2n | paste -sd' '; }
+    | grep -oE -- '-p (tcp|udp) --dport [0-9:]+' | awk '{print $2 "/" $4}' | sort -t/ -k1,1 -k2n | paste -sd' '; }
 fresh() { rm -f "$t"/*.rules; for f in iptables ip6tables; do
     printf 'INPUT\t-p tcp -m tcp --dport 4810 -j TARASEC_SSH_GOOGLE\nINPUT\t-i wt0 -j ACCEPT\nINPUT\t-i lo -j ACCEPT\n' >"$t/$f.rules"; done; }
 
@@ -48,6 +48,22 @@ is 'same ports for IPv6' "$(accepts ip6tables)" "$(accepts iptables)"
 printf 'SSH_PORT=4810\nUDP_PORTS=9999\n' >"$t/fw.conf"
 fresh; guard
 is 'an explicit UDP_PORTS replaces the default' "$(accepts iptables | grep -o 'udp/[0-9]*' | paste -sd' ')" 'udp/9999'
+
+# A port range used to crash the guard (valid_port replaced BASH_REMATCH under set -u)
+# and was passed to iptables as lo-hi; iptables needs lo:hi.
+printf 'SSH_PORT=4810\nTCP_PORTS=6000-6010\nSSH_HONEYPOT=on\nSSH_HONEYPOT_PORTS=22,2222-2224\n' >"$t/fw.conf"
+fresh
+if bash "$root/misc/tarasec-vpn-input-guard.sh" >/dev/null 2>"$t/err"; then
+    echo "ok - port ranges do not crash the guard"
+else
+    echo "FAIL - port ranges crash the guard: $(cat "$t/err")"; exit 1
+fi
+is 'port ranges use the iptables lo:hi form' "$(accepts iptables | grep -oE 'tcp/[0-9]+:[0-9]+' | paste -sd' ')" 'tcp/2222:2224 tcp/6000:6010'
+is 'broad acceptance removed with ranges configured' "$(grep -c $'^INPUT\t-i wt0 -j ACCEPT$' "$t/ip6tables.rules" || true)" 0
+printf 'SSH_PORT=4810\nTCP_PORTS=7000-6000\n' >"$t/fw.conf"
+fresh
+is 'a reversed range is refused' "$(bash "$root/misc/tarasec-vpn-input-guard.sh" 2>&1 >/dev/null | grep -c 'Invalid tcp port range' || true)" 1
+printf 'SSH_PORT=4810\n' >"$t/fw.conf"
 
 fresh; guard & guard & guard; wait
 is 'runs at the same time do not interleave the chain' \
