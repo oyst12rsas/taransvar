@@ -51,3 +51,19 @@ is 'an explicit UDP_PORTS replaces the default' "$(accepts iptables | grep -o 'u
 
 fresh; guard; guard
 is 'running again changes nothing' "$(grep -c $'^INPUT\t-i wt0 -j TARASEC_VPN_INPUT$' "$t/iptables.rules")" 1
+
+# Upgrade (--automatic) installs the guard only where automatic firewall fixes are allowed.
+decide() { TARASEC_GUARD_DRY_RUN=1 TARASEC_DEPLOYMENT_MODE_FILE="$t/mode" \
+    bash "$root/misc/install_vpn_input_guard.sh" "$@" | grep -c 'would install' || true; }
+rm -f "$t/mode"; printf 'SSH_PORT=4810\n' >"$t/fw.conf"
+is 'mode not set, setting not set: no automatic fix' "$(decide --automatic)" 0
+echo production >"$t/mode"
+is 'production, setting not set: no automatic fix' "$(decide --automatic)" 0
+echo demo >"$t/mode"
+is 'demo, setting not set: automatic fix' "$(decide --automatic)" 1
+printf 'AUTO_FIREWALL_FIXES=no\n' >>"$t/fw.conf"
+is 'demo with AUTO_FIREWALL_FIXES=no: no automatic fix' "$(decide --automatic)" 0
+echo production >"$t/mode"; printf 'SSH_PORT=4810\nAUTO_FIREWALL_FIXES="yes"\n' >"$t/fw.conf"
+is 'production with AUTO_FIREWALL_FIXES=yes: automatic fix' "$(decide --automatic)" 1
+printf 'SSH_PORT=4810\nAUTO_FIREWALL_FIXES=no\n' >"$t/fw.conf"
+is 'by hand, the owner installs regardless' "$(decide)" 1

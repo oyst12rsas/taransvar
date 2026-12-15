@@ -41,10 +41,22 @@ their own ports: the central syslog receiver
 hotspot registration listener (`apache2/conf-enabled/tarasec-hotspot-registration.conf`)
 TCP 8091. Everything else from the VPN is dropped.
 
-Upgrade installs the guard on every machine with `/etc/tarasecfw.conf`. A
-machine that serves something else over the VPN adds it to `TCP_PORTS` or
-`UDP_PORTS` first. To keep a machine's VPN input open, set `VPN_INPUT_GUARD=off`
-in `/etc/tarasecfw.conf`; the broad-acceptance finding then stays visible.
+### Automatic firewall fixes
+
+Upgrade changes a machine's firewall on its own only where `/etc/tarasecfw.conf`
+allows it:
+
+```sh
+AUTO_FIREWALL_FIXES=yes   # or no
+```
+
+When it is not set, the deployment mode decides (`/etc/tarasec-deployment-mode`):
+**yes** on demo machines, **no** in production or when the mode is not set. With
+`yes`, upgrade installs the guard; with `no`, upgrade leaves the firewall alone and
+prints the command to install the guard by hand, and the broad-acceptance finding
+stays visible. Running `sudo bash misc/install_vpn_input_guard.sh` (or
+`firewall.sh`) by hand installs it regardless. A machine that serves something
+else over the VPN adds it to `TCP_PORTS` or `UDP_PORTS` first.
 
 `IS_GATEWAY=1` retains the existing gateway firewall path, which has
 different NAT and forwarding behavior. Do not use the gateway path on a node.

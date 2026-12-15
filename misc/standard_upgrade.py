@@ -1284,8 +1284,9 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # The NetBird input guard (#555) only came with a firewall.sh run, so
         # machines set up before it kept accepting everything from the VPN.
         # Runs after the hotspot listener, whose port the guard then allows.
+        # --automatic: only where AUTO_FIREWALL_FIXES allows it (default: demo yes).
         if Path('/etc/tarasecfw.conf').exists():
-            guard = subprocess.run(['bash', str(REPO / 'misc/install_vpn_input_guard.sh')])
+            guard = subprocess.run(['bash', str(REPO / 'misc/install_vpn_input_guard.sh'), '--automatic'])
             if guard.returncode:
                 print('The NetBird input guard was NOT installed. Retry: sudo bash misc/install_vpn_input_guard.sh')
     elif name == 'operations':
