@@ -115,7 +115,9 @@ sudo tarasec-server status        # last line: "DB server report: OK (...)"
 wrongly" fails after one 5xx answer from the dispatcher in the last 60 minutes,
 or after one diagnostic result the dispatcher refused (404 or 409 on
 `/reports/<id>/evidence`). Each one is a request a node or the DB server did
-not get answered and has to be found and fixed.
+not get answered and has to be found and fixed. The detail says out of how many AI
+requests, for example "1 of 125 in the last 60 min" (a `journal` check's
+optional `of` pattern counts the total).
 
 ## Server operations
 

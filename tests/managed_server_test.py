@@ -252,7 +252,7 @@ class DbReport(Base):
         for bad in ('1.2.3.4 - - [x] "POST /assessment/prediction HTTP/1.1" 503 -',
                     '1.2.3.4 - - [x] "POST /reports/' + "a" * 32 + '/evidence HTTP/1.1" 404 -'):
             with mock.patch.object(ms, "command", return_value=lines + bad + "\n"):
-                self.assertEqual(ms.check_journal({**check, "unit": "d"})[0], "fail", bad)
+                self.assertEqual(ms.check_journal({**check, "unit": "d"}), ("fail", "1 of 2 in the last 60 min"), bad)
         for name in ("ai-global-threat", "ai-assistance"):
             for c in ms.load_role(name)["checks"]:
                 if c["id"].endswith("_failed"):
