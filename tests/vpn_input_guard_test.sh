@@ -65,6 +65,20 @@ fresh
 is 'a reversed range is refused' "$(bash "$root/misc/tarasec-vpn-input-guard.sh" 2>&1 >/dev/null | grep -c 'Invalid tcp port range' || true)" 1
 printf 'SSH_PORT=4810\n' >"$t/fw.conf"
 
+# A long INPUT listing after the wt0 accept: an awk that exits at the first match
+# cut "-S" off mid-output, and pipefail then aborted the guard.
+fresh
+for f in iptables ip6tables; do
+    for i in $(seq 1 3000); do printf 'INPUT\t-p ipv6-icmp -m icmp6 --icmpv6-type 128 -m comment --comment pad%s -j ACCEPT\n' "$i"; done >>"$t/$f.rules"
+done
+if bash "$root/misc/tarasec-vpn-input-guard.sh" >/dev/null 2>"$t/err"; then
+    echo "ok - a long INPUT listing does not abort the guard"
+else
+    echo "FAIL - a long INPUT listing aborts the guard: $(head -c 300 "$t/err")"; exit 1
+fi
+is 'guard placed before the wt0 accept it replaces' "$(awk -F'\t' '$1=="INPUT"{print $2}' "$t/ip6tables.rules" | sed -n 2p)" '-i wt0 -j TARASEC_VPN_INPUT'
+is 'broad acceptance removed with a long listing' "$(grep -c $'^INPUT\t-i wt0 -j ACCEPT$' "$t/ip6tables.rules" || true)" 0
+
 fresh; guard & guard & guard; wait
 is 'runs at the same time do not interleave the chain' \
     "$(awk -F'\t' '$1=="TARASEC_VPN_INPUT"{print $2}' "$t/iptables.rules" | sort | uniq -d | wc -l)" 0
