@@ -124,10 +124,12 @@ for family in iptables ip6tables; do
     # Place the guard after the existing SSH-window jump and before any
     # interface-wide accept. It is scoped only to the NetBird interface.
     if ! "$family" -C INPUT -i "$WAN_INTERFACE" -j "$CHAIN" 2>/dev/null; then
+        # awk reads the whole listing: an early exit can cut "-S" off mid-output,
+        # and with pipefail that aborts the guard on machines with long rule lists.
         position=$("$family" -S INPUT | awk -v iface="$WAN_INTERFACE" '
-            $0 == "-A INPUT -i " iface " -j ACCEPT" { print NR - 1; exit }
-            $0 == "-A INPUT -i " iface " -j DROP" { print NR - 1; exit }
-            END { if (NR < 2) print 1 }')
+            !position && ($0 == "-A INPUT -i " iface " -j ACCEPT" ||
+                $0 == "-A INPUT -i " iface " -j DROP") { position = NR - 1 }
+            END { if (position) print position; else if (NR < 2) print 1 }')
         [[ "$position" =~ ^[0-9]+$ ]] || position=2
         (( position < 2 )) && position=2
         "$family" -I INPUT "$position" -i "$WAN_INTERFACE" -j "$CHAIN"

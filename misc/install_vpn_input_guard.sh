@@ -45,6 +45,8 @@ install -o root -g root -m 0755 "$here/tarasec-vpn-input-guard.sh" /usr/local/sb
 install -o root -g root -m 0644 "$here/systemd/tarasec-vpn-input-guard.service" /etc/systemd/system/
 install -o root -g root -m 0644 "$here/systemd/tarasec-vpn-input-guard.timer" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now tarasec-vpn-input-guard.timer
+# Apply once before starting the one-minute timer: a guard that fails here
+# stops the install instead of failing again every minute.
 /usr/local/sbin/tarasec-vpn-input-guard
+systemctl enable --now tarasec-vpn-input-guard.timer
 echo "NetBird input guard is installed and active."
