@@ -382,7 +382,9 @@ function getServerStatus($seconds_since, $status, $nId)
 			htmlspecialchars("Needs intervention: ".implode(' | ', $intervention), ENT_QUOTES, 'UTF-8'));
 	}
 
-	if (!isset($na["usr"])) {
+	// Gateway maintenance uses authenticated hotspot accounting; the generic
+	// routed-flow counter is not a required status field for gateway nodes.
+	if (!isset($na["usr"]) && ($json["role"] ?? "") !== "gateway") {
 	//Active users
 	if (isset($json["unitActivity"]["clients"]))
 	{
