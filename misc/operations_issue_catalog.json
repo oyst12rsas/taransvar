@@ -77,7 +77,7 @@
     "firmware:*": {
       "title": "Firmware updates are available",
       "action": "send_inhouse_ai",
-      "source": "operations_issues.py: fwupdmgr get-upgrades --json",
+      "source": "operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)",
       "handling": "Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.",
       "verification": "Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update."
     },

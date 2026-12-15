@@ -164,6 +164,33 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
 
+### `firmware:*`
+
+**Firmware updates are available**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)
+- How to fix: Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.
+- Solved when: Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update.
+
+### `package_update:*`
+
+**Operating system package updates are available**
+
+- Action: `send_inhouse_ai`
+- Raised by: misc/crontasks.pl: apt-check minute-report handoff
+- How to fix: Check the local maintenance policy and recent package-upgrade result first. The finding is a warning, not proof of an active compromise. Use the configured unattended or managed upgrade path when authorized; do not run apt upgrade outside that policy. If the package list or upgrade path is unavailable or failing, escalate with the package counts, last successful update time, and the proposed safe command for the administrator.
+- Solved when: A fresh package check reports no pending updates, or the remaining updates and the policy blocker are recorded for the administrator.
+
+### `firewall_logging:*`
+
+**Firewall or rsyslog logging needs attention**
+
+- Action: `send_inhouse_ai`
+- Raised by: misc/crontasks.pl: firewall LOG and rsyslog forwarding status
+- How to fix: Inspect the current firewall LOG rule, rsyslog service, configured destinations, and node role. Missing log forwarding is a warning unless accompanied by evidence of an active attack or broken firewall policy. Correct only the logging configuration while preserving traffic rules; if safe repair cannot be verified, escalate with evidence and the exact proposed change.
+- Solved when: A fresh status report confirms required firewall logging and forwarding to the configured central DB server.
+
 ### `deployment:*`
 
 **Deployment inventory finding**
