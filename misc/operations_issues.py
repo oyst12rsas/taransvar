@@ -269,8 +269,8 @@ def report(state, acknowledgements=None):
         ack = ack if isinstance(ack, int) and not isinstance(ack, bool) else 0
         public['history'] = [e for e in item.get('history', []) if e['event_id'] > ack][:16]
         public['status_explanation'] = {
-            'open': 'Discovered; no repair result has been recorded.',
-            'pending': 'Still unresolved; awaiting the next permitted repair or check.',
+            'open': 'New warning; queued for automatic assessment and handling.',
+            'pending': 'Automatic handling is queued; the worker will retry or verify it.',
             'blocked': 'Progress is blocked; the recorded reason must be addressed.',
             'verification_pending': 'An action returned success; recovery has not yet been verified.',
             'solved': 'A fresh check no longer detected this condition.'}.get(item['status'], 'Unknown lifecycle state.')
