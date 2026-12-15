@@ -74,7 +74,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
     apache2 "$DB_SERVER_PKG" "$DB_CLIENT_PKG" \
     php libapache2-mod-php php-mysql php-curl \
     cron \
-    libdbi-perl libdbd-mysql-perl \
+    libdbi-perl libdbd-mysql-perl tshark \
     freeradius freeradius-mysql
 
 if apt-cache show ipfm >/dev/null 2>&1; then
@@ -84,7 +84,7 @@ else
     echo "IPFM is not available on this OS; legacy IPFM accounting will be skipped."
 fi
 
-required_commands=(curl git perl python3 nmcli iw rfkill ip systemctl apache2 mysql)
+required_commands=(curl git perl python3 nmcli iw rfkill ip systemctl apache2 mysql tshark)
 missing=0
 for cmd in "${required_commands[@]}"; do
     if command -v "$cmd" >/dev/null 2>&1; then
@@ -419,6 +419,11 @@ if [ ! -x /usr/local/sbin/tarasec-hotspot-accounting ] || \
     exit 1
 fi
 echo "Hotspot traffic accounting is installed, active, and enabled at boot."
+
+# Install the node inventory workers after the local database and hotspot are
+# ready. The watcher discovers openNDS's actual interface and starts DHCP
+# capture, so endpoint identities enter the canonical unit table on fresh hosts.
+bash "$REPO_ROOT/misc/setup_node_app_services.sh"
 
 if [ "$CREATE_TEST_ACCOUNT" -eq 1 ]; then
     TEST_USERNAME="hotspot-test"

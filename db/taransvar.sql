@@ -719,6 +719,7 @@ CREATE TABLE `unit` (
   `vci` varchar(100) DEFAULT NULL,
   `hostname` varchar(200) DEFAULT NULL,
   `lastSeen` timestamp NULL DEFAULT NULL,
+  `unitType` varchar(24) NOT NULL DEFAULT 'network_unit',
   `created` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`unitId`)
 ) ENGINE=InnoDB AUTO_INCREMENT=18 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

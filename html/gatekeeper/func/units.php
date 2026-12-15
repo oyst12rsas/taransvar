@@ -149,7 +149,7 @@ function units()
 	}
 
 	print '<h2>Active units (observed in the last 15 minutes):</h2>
-	<table id="unitsTbl"><tr><th>Hostname</th><th>DHCP Client ID</th><th>Vendor</th><th>Nickname</th><th>Mac</th><th>Last seen</th><th>Last IP</th><th>Ports</th></tr>';
+	<table id="unitsTbl"><tr><th>Hostname</th><th>Type</th><th>DHCP Client ID</th><th>Vendor</th><th>Nickname</th><th>Mac</th><th>Last seen</th><th>Last IP</th><th>Ports</th></tr>';
 	print "</table>";
 	print '<div id="updateTime">Not yet updated</div>';
 

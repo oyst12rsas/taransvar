@@ -876,7 +876,7 @@ sub check_dhcpEvent {
 
 			if ((!defined $unit->{'hostname'} || $unit->{'hostname'} eq "") && $row->{'hostname'} ne "") {
 				if (!$updateHostname) {
-					$updateHostname = $conn->prepare("update unit set hostname = ?, lastSeen = now() where unitId = ?");
+					$updateHostname = $conn->prepare("update unit set unitType = 'dhcp_client', hostname = ?, lastSeen = now() where unitId = ?");
 				}
 				$updateHostname->execute($row->{'hostname'}, $unit->{'unitId'}) or die "execution failed: $sth->errstr()";
 				$bUnitUpdated = 1;
@@ -887,7 +887,7 @@ sub check_dhcpEvent {
 
 			if (!$unit->{'ipAddress'} && $row->{'yourIp'} > 0) {
 				if (!$updateIp) {
-					$updateIp = $conn->prepare("update unit set ipAddress = ?, lastSeen = now() where unitId = ?");
+					$updateIp = $conn->prepare("update unit set unitType = 'dhcp_client', ipAddress = ?, lastSeen = now() where unitId = ?");
 				}
 
 				$updateIp->execute($row->{'yourIp'}, $unit->{'unitId'}) or die "execution failed: $sth->errstr()";
@@ -902,14 +902,14 @@ sub check_dhcpEvent {
 			if (!$bUnitUpdated) {
 				#unit->lastSeen is not yet updated... do so.
 				if (!$updateUnit) {
-					$updateUnit = $conn->prepare("update unit set lastSeen = now() where unitId = ?");
+					$updateUnit = $conn->prepare("update unit set unitType = 'dhcp_client', lastSeen = now() where unitId = ?");
 				}
 				$updateUnit->execute($unit->{'unitId'}) or die "execution failed: $sth->errstr()";
 			}
 
 		} else {
 			if (!$insert) {
-				$insert = $conn->prepare("insert into unit (mac, ipAddress, hostname, lastSeen, dhcpClientId) value (UNHEX(?), inet_aton(?), ?, now(), b'0000000')");
+				$insert = $conn->prepare("insert into unit (unitType, mac, ipAddress, hostname, lastSeen, dhcpClientId) value ('dhcp_client', UNHEX(?), inet_aton(?), ?, now(), b'0000000')");
 			}
 			$insert->execute(uc($mac), $row->{'yourIp'}, $row->{'hostname'}) or die "execution failed: $sth->errstr()";
 		}

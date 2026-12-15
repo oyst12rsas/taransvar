@@ -789,8 +789,16 @@ UPDATE setup SET dbVersion = 108;
 CREATE INDEX idx_statuslog_created ON partnerRouterStatusLog (created, ip);
 UPDATE setup SET dbVersion = 109;
 
+#version 110 (261215)
+# Keep DHCP and authenticated hotspot clients classified in the canonical
+# client inventory. VPN routers remain in partnerRouter.
+ALTER TABLE unit
+  ADD COLUMN unitType varchar(24) NOT NULL DEFAULT 'network_unit' AFTER lastSeen;
+UPDATE unit SET unitType=IF(mac IS NULL, 'network_unit', 'dhcp_client');
+UPDATE setup SET dbVersion = 110;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 110;
+#update setup set dbVersion = 111;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
