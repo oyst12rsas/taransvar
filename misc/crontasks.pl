@@ -699,6 +699,29 @@ sub reportStatus {
 	# The local Gatekeeper always sees SSH control gaps. Outside demo mode they
 	# stay on the unit and are not sent to DB servers.
 	my $cLocalJson = encode_json(\%json);
+	# Keep a small, root-only handoff for the local operations worker. It lets
+	# Ollama assess the same package/logging findings shown in Gatekeeper without
+	# copying the full node report (which may contain unrelated private fields).
+	my $observationDir = "/var/lib/tarasec";
+	if (!-d $observationDir) { mkdir($observationDir, 0750); }
+	my @observationDirStat = stat($observationDir);
+	if (@observationDirStat && $observationDirStat[4] == 0 && !($observationDirStat[2] & 0022)) {
+		my %observation = (
+			checked_at => time(),
+			role => $json{"role"},
+			updates => $json{"updates"},
+			rsyslog => $json{"rsyslog"},
+			globalDb1ip => $cSetup->{"Db1"},
+		);
+		my $observationPath = "$observationDir/operations-observations.json";
+		my $observationTemp = "$observationPath.$$.tmp";
+		if (open(my $fhObservation, ">", $observationTemp)) {
+			print $fhObservation encode_json(\%observation);
+			close($fhObservation);
+			chmod(0600, $observationTemp);
+			rename($observationTemp, $observationPath);
+		}
+	}
 	delete $json{"sshCtl"} unless statusDeploymentMode() eq "demo";
 	my $cJson = encode_json(\%json);
 	print "Status: $cJson\n";
