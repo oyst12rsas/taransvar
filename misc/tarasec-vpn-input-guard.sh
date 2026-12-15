@@ -4,6 +4,10 @@ set -euo pipefail
 CONF="${TARASEC_FIREWALL_CONFIG:-/etc/tarasecfw.conf}"
 MANAGER_CONF="${TARASEC_MANAGER_CONFIG:-/etc/tarasec-server-manager.conf}"
 [[ $EUID -eq 0 ]] || { echo "Run as root" >&2; exit 1; }
+# One run at a time: the installer runs the guard while its new timer may start
+# it too, and two runs flushing and refilling the chain interleave their rules.
+exec 9>"${TARASEC_GUARD_LOCK:-/run/tarasec-vpn-input-guard.lock}"
+flock -w 30 9 || { echo "Another guard run is still active" >&2; exit 1; }
 [[ -r "$CONF" ]] || { echo "Missing $CONF" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$CONF"
