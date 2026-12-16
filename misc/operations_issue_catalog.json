@@ -89,6 +89,14 @@
       "handling": "Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).",
       "verification": "The next daily upgrade run no longer withholds the task."
     },
+    "ssh_policy:closed_honeypot": {
+      "title": "Optional honeypot for closed Google SSH windows",
+      "action": "send_to_owner",
+      "severity": "warning",
+      "source": "operations_issues.py: local SSH and honeypot policy",
+      "handling": "Choose Yes for guided setup, No to keep the current behaviour, or use the manual AI prompt in local Gatekeeper Issues. A reply never changes firewall rules. See docs/SSH_PORT_MIGRATION.md.",
+      "verification": "A local decision to decline is remembered. An explicit SSH_CLOSED_HONEYPOT setting resolves the question. Test routing separately."
+    },
     "firmware:*": {
       "title": "Firmware updates are available",
       "action": "send_to_owner",

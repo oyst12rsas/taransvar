@@ -56,6 +56,8 @@ function renderLocalIssues(bool $newReport = false)
                 foreach (array_slice($issues, 0, 64) as $issue) {
                     $url = 'index.php?f=issue&amp;key='.rawurlencode($issue['key']);
                     $label = array('with_owner' => 'with you: settle it when done', 'settle_requested' => 'settled, being recorded')[$issue['status']] ?? str_replace('_', ' ', $issue['status']);
+                    if ($issue['key'] === 'ssh_policy:closed_honeypot' && $issue['status'] === 'with_owner')
+                        $label = 'optional decision';
                     print '<li><a href="'.$url.'">'.agentStatusEscape($issue['description']).'</a> — '.agentStatusEscape($label).'</li>';
                 }
                 print '</ul>';
@@ -66,6 +68,10 @@ function renderLocalIssues(bool $newReport = false)
         }
         foreach (array_slice($issues, 0, 64) as $issue) {
             if ($selectedKey === null || $issue['status'] !== 'with_owner') continue;
+            if ($issue['key'] === 'ssh_policy:closed_honeypot') {
+                renderClosedSshChoice($issue, $_SESSION['manualIssueCsrf']);
+                continue;
+            }
             print '<details open><summary>This case is with you: settle it when it is done</summary><form method="post" action="index.php?f=issue&amp;key='.rawurlencode($issue['key']).'">';
             print '<p>The AI could not take it further and will not be asked about it again. Once you settle it, it is closed; if its check finds the problem again, it starts as a new issue.</p>';
             print '<input type="hidden" name="csrf" value="'.agentStatusEscape($_SESSION['manualIssueCsrf']).'"><input type="hidden" name="key" value="'.agentStatusEscape($issue['key']).'">';
@@ -81,4 +87,28 @@ function renderLocalIssues(bool $newReport = false)
         if ($selectedKey === null && $more) print '<p><a href="'.$listUrl.'&amp;page='.($page+1).'">Next issues</a></p>';
     } catch (Throwable $e) { print '<p>'.agentStatusEscape($e->getMessage()).'</p>'; }
     $conn->close();
+}
+
+function renderClosedSshChoice(array $issue, string $csrf): void
+{
+    $answer = '';
+    foreach (array_reverse($issue['history']) as $event) {
+        if ($event['kind'] === 'discovered' || $event['kind'] === 'reopened') break;
+        if (in_array($event['kind'], ['decoy_yes', 'decoy_ai'], true)) {
+            $answer = $event['kind'];
+            break;
+        }
+    }
+    print '<h2>Optional SSH routing</h2><p>When the Google window is closed, new connections could reach the honeypot instead of being refused. These choices never change SSH or firewall rules.</p>';
+    print '<form method="post" action="index.php?f=issue&amp;key=ssh_policy%3Aclosed_honeypot">';
+    print '<input type="hidden" name="csrf" value="'.agentStatusEscape($csrf).'"><input type="hidden" name="key" value="ssh_policy:closed_honeypot">';
+    print '<button name="action" value="decoy_yes">Yes, show setup</button> <button name="action" value="decoy_no">No, keep current behaviour</button> <button name="action" value="decoy_ai">Handle manually with AI</button></form>';
+    if ($answer === 'decoy_yes') {
+        print '<h3>Set up redirection on this server</h3><p>Keep your current session open. Verify independent console access and a new Google-approved login first. From a current, trusted TaraSec checkout, follow <code>docs/SSH_PORT_MIGRATION.md</code>.</p>';
+        print '<p>Run <code>sudo python3 misc/ssh_port_setup.py</code> interactively. Enter the existing management port explicitly and retain your intended decoy ports. Blank answers can change ports or expand the range. Choose automatic rollback.</p>';
+        print '<p>Open a fresh Google window and confirm from a new real SSH session within ten minutes as instructed. After expiry verify the honeypot without entering real credentials. An explicit policy setting resolves this question on the next check.</p>';
+    } elseif ($answer === 'decoy_ai') {
+        print '<h3>Copy this request to your AI assistant</h3><p>No data has been sent. Keep credentials and tokens private.</p>';
+        print '<textarea readonly rows="6" cols="75">Help me review closed-window SSH honeypot routing on this TaraSec server. Start with read-only checks. Preserve my existing SSH port, decoy range and Google approval requirements. Explain console recovery, automatic rollback and how to test closed and approved connections safely. Wait for my confirmation before making changes.</textarea>';
+    }
 }

@@ -133,3 +133,19 @@ $conn->query('UPDATE setup SET networkStatus=NULL');
 ob_start(); issues(); $html=ob_get_clean();
 if (strpos($html,'Worker: unknown') !== false || strpos($html,'Worker status is unavailable') === false) throw new Exception('Missing snapshot fabricated unknown worker state');
 echo "Worker metadata and manual discovery evidence checks passed\n";
+
+$choice = array_merge($case, ['key'=>'ssh_policy:closed_honeypot', 'verification'=>'ssh_policy',
+    'status'=>'with_owner', 'description'=>'Offer optional SSH routing?', 'incarnation'=>str_repeat('e',32)]);
+storeOperationsIssues($conn,'100.68.165.190',['issues'=>[$choice]]);
+if (operationsInterventionNeeded(['issues'=>[$choice]])) throw new Exception('Stored routing question must never be red');
+$_GET=['key'=>$choice['key']];
+foreach (['decoy_yes'=>'ssh_port_setup.py', 'decoy_ai'=>'Copy this request', 'decoy_no'=>'keep the existing'] as $action=>$expected) {
+    $_SERVER['REQUEST_METHOD']='POST';
+    $_POST=['csrf'=>$_SESSION['manualIssueCsrf'], 'key'=>$choice['key'], 'action'=>$action];
+    ob_start(); issue(); $html=ob_get_clean();
+    if (stripos($html,$expected) === false) throw new Exception('Missing routing choice result '.$action);
+    $row=$conn->query("SELECT status FROM issue WHERE issueKey='ssh_policy:closed_honeypot'")->fetch_assoc();
+    if ($row['status'] !== ($action === 'decoy_no' ? 'settle_requested' : 'with_owner'))
+        throw new Exception('Unverified setup was settled or decline was lost');
+}
+echo "Optional SSH routing decision checks passed\n";

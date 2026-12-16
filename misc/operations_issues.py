@@ -325,6 +325,55 @@ def observe(state, category, findings, now=None, complete=True):
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
 
 
+SSH_DECOY_CHOICE = 'ssh_policy:closed_honeypot'
+
+
+def check_ssh_decoy_choice(state, now, trusted):
+    """Ask once about an unset preference. Never execute or publish config text."""
+    item = state.get('issues', {}).get(SSH_DECOY_CHOICE)
+    if item and item['status'] == 'settled':
+        return  # A No is a durable preference, not a recurring failure.
+
+    def read_flags(path, names):
+        source = trusted(Path(path))
+        if source.stat().st_size > 262144:
+            raise ValueError('Oversize policy')
+        result = {}
+        for line in source.read_text().splitlines():
+            key, sep, raw = line.partition('=')
+            key = key.strip()
+            if sep and key in names:
+                result[key] = raw.split('#', 1)[0].strip().strip("'\"").lower()
+        return result
+
+    try:
+        cfg = read_flags('/etc/tarasecfw.conf', {'SSH_HONEYPOT', 'SSH_CLOSED_HONEYPOT',
+                         'SSH_PORT', 'SSH_HONEYPOT_PORT', 'ALLOW_SSH'})
+        policy = read_flags('/etc/tarasec-server-manager.conf', {'SSH_GOOGLE_REOPEN_ENABLED'})
+        port = int(cfg.get('SSH_PORT', '22'))
+        backend = int(cfg.get('SSH_HONEYPOT_PORT', '22'))
+    except (OSError, ValueError):
+        return  # Missing or unreadable policy is not a decision.
+    enabled = ('yes', 'on', '1', 'true')
+    eligible = (cfg.get('SSH_HONEYPOT') in enabled and cfg.get('ALLOW_SSH', '1') == '1'
+                and policy.get('SSH_GOOGLE_REOPEN_ENABLED') in enabled
+                and 1 <= port <= 65535 and 1 <= backend <= 65535 and port != backend
+                and 'SSH_CLOSED_HONEYPOT' not in cfg)
+    if not eligible:
+        if item and item['status'] not in CLOSED_STATES:
+            item.update(status='solved', solved_at=now, checked_at=now, detected=False,
+                        next_action_at=None, blocker=None)
+            event(item, 'verified_solved', now, 'The optional SSH routing question no longer applies.')
+        return
+    if item and item['status'] == 'with_owner':
+        return
+    observe(state, 'ssh_policy', {'closed_honeypot':
+            'Send new SSH connections to the honeypot while the Google window is closed?'}, now)
+    item = state['issues'][SSH_DECOY_CHOICE]
+    item.update(severity='warning', action='send_to_owner')
+    hand_to_owner(item, now, 'Optional routing choice. Current SSH access stays unchanged.')
+
+
 def shadowed_loopback_findings(run):
     """Addresses on lo that lie inside a network another interface is attached to.
 
@@ -574,6 +623,9 @@ def report(state, acknowledgements=None):
                                              + item['key'] + ' after the repair.')
         elif item.get('verification') == 'manual':
             public['verification_needed'] = 'A server administrator must repeat the reported check and record the observed result in Gatekeeper → Report an issue.'
+        if item['key'] == SSH_DECOY_CHOICE and item['status'] == 'with_owner':
+            public['status_explanation'] = 'Optional SSH routing decision for this server.'
+            public['verification_needed'] = 'Choose Yes or No in local Gatekeeper Issues, or ask AI for manual guidance.'
         if item.get('verification') == 'reboot':
             public['maintenance_blockers'] = state.get('reboot', {}).get('blockers', [])
             public['maintenance_status'] = state.get('reboot', {}).get('status')

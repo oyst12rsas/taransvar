@@ -62,6 +62,7 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
         $key = (string)($item['key'] ?? '');
         // A finding classified as a warning remains yellow whether it is open,
         // stalled or handed to the owner. Red is reserved for critical cases.
+        if ($key === 'ssh_policy:closed_honeypot') continue; // Stored issue rows lack severity.
         if (in_array(($item['severity'] ?? 'critical'), array('warning', 'info'), true)) continue;
         if ($state === 'with_owner') {
             $note = is_string($item['owner_note'] ?? null) && $item['owner_note'] !== '' ? $item['owner_note']
@@ -287,4 +288,3 @@ function operationsStoredIssues($conn, string $ip, bool $includeSolved = true, i
     }
     return $items;
 }
-

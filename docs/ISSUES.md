@@ -193,6 +193,16 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
 
+### `ssh_policy:closed_honeypot`
+
+**Optional honeypot for closed Google SSH windows**
+
+- Action: `send_to_owner`
+- Severity: `warning`
+- Raised by: operations_issues.py: local SSH and honeypot policy
+- How to fix: Choose Yes for guided setup, No to keep the current behaviour, or use the manual AI prompt in local Gatekeeper Issues. A reply never changes firewall rules. See docs/SSH_PORT_MIGRATION.md.
+- Solved when: A local decision to decline is remembered. An explicit SSH_CLOSED_HONEYPOT setting resolves the question. Test routing separately.
+
 ### `firmware:*`
 
 **Firmware updates are available**
