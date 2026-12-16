@@ -58,6 +58,9 @@ def read_notice(path, now):
 def maintain(state, policy, now, run, trusted, quiet, persist, record):
     if MANAGED.is_file():
         state['upgrade'] = {'status': 'managed_daily', 'reason': 'Standing daily policy and central staged rollout control upgrades'}
+        # A managed unit no longer follows DB upgrade notices; retire issues raised from
+        # them before enrollment (owner cases are marked no longer detected).
+        observe(state, 'upgrade', {}, now)
         try:
             withheld = withheld_tasks(trusted(MANAGED_STATE), now)
         except (OSError, ValueError, TypeError, AttributeError):

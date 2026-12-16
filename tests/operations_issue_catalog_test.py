@@ -265,5 +265,22 @@ class WithheldUpgradeTaskTests(unittest.TestCase):
             self.assertEqual(self.state['issues']['upgrade_task:tarakernel']['status'], 'open', result)
 
 
+    def test_managed_unit_retires_notice_issues_from_before_enrollment(self):
+        from operations_issues import observe, hand_to_owner
+        observe(self.state, 'upgrade', {'upgrade-coordination-v1': 'Install upgrade coordination',
+                                        'ssh-honeypot-refresh-v5': 'Refresh an existing honeypot'}, 500)
+        hand_to_owner(self.state['issues']['upgrade:ssh-honeypot-refresh-v5'], 600, 'test')
+        self.maintain(2000)
+        self.assertEqual(self.state['issues']['upgrade:upgrade-coordination-v1']['status'], 'solved')
+        owner = self.state['issues']['upgrade:ssh-honeypot-refresh-v5']
+        self.assertEqual(owner['status'], 'with_owner')
+        self.assertIs(owner['detected'], False, 'the owner case shows it can be settled')
+
+    def test_managed_unit_retires_notice_issues_without_a_fresh_result(self):
+        from operations_issues import observe
+        observe(self.state, 'upgrade', {'upgrade-coordination-v1': 'Install upgrade coordination'}, 500)
+        self.maintain(2000, checked_at=2000 - upgrade.MANAGED_MAX_AGE - 1)
+        self.assertEqual(self.state['issues']['upgrade:upgrade-coordination-v1']['status'], 'solved')
+
 if __name__ == '__main__':
     unittest.main()
