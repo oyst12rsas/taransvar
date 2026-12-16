@@ -1647,6 +1647,8 @@ def main(argv=None):
     parser.add_argument('--review-declined', action='store_true')
     parser.add_argument('--configure-ssh-window', action='store_true',
                         help='Enable Google-controlled SSH access only, from the console')
+    parser.add_argument('--configure-ssh-auth', action='store_true',
+                        help='Require both SSH key and account password only; rollback armed until a new login is confirmed')
     parser.add_argument('--configure-operations', action='store_true', help='Resume model/activity setup and activation of the existing operations agent only')
     parser.add_argument('--configure-activity', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
@@ -1654,8 +1656,29 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.standalone and any((args.enable_daily, args.assign_roles, args.mode,
                                 args.configure_activity, args.configure_operations,
-                                args.configure_ssh_window, args.interactive)):
+                                args.configure_ssh_window, args.configure_ssh_auth, args.interactive)):
         parser.error('--standalone is a local owner-run upgrade')
+    if args.configure_ssh_auth:
+        # Managed units withhold ssh-auth (requires_local_testing) and refuse --interactive,
+        # so this is the owner's only way to apply it there.
+        if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
+                args.mode, args.roles, args.review_declined, args.configure_operations,
+                args.configure_activity, args.configure_ssh_window, args.status, args.plan)):
+            parser.error('--configure-ssh-auth must be used on its own')
+        if os.geteuid() != 0 or not sys.stdin.isatty():
+            parser.error('Run --configure-ssh-auth with sudo in an interactive terminal')
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        with (STATE.parent / 'upgrade.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+            try:
+                answer = apply_feature('ssh-auth', STATE.parent / 'backups' / stamp)
+            except FeaturePostponed as error:
+                print(error)
+                return 1
+        print('SSH now requires both key and account password.' if (answer or {}).get('changed')
+              else 'SSH already requires both key and account password; no change needed.')
+        return 0
     if args.configure_ssh_window:
         if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
                 args.mode, args.roles, args.review_declined, args.configure_operations,

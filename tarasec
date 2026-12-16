@@ -12,6 +12,13 @@ if [[ -f $managed_policy && ${1:-} == upgrade && $# -eq 1 ]]; then
     [[ -f $installed/managed_upgrade.py ]] || { echo "Managed controller missing in $installed; run the daily upgrade first." >&2; exit 1; }
     exec python3 "$installed/managed_upgrade.py" manual
 fi
+# ssh-auth is withheld from managed upgrades; the owner applies it from the installed
+# controller too, since the source checkout may predate --configure-ssh-auth.
+if [[ -f $managed_policy && ${1:-} == upgrade && ${2:-} == --configure-ssh-auth && $# -eq 2 ]]; then
+    [[ $EUID -eq 0 ]] || { echo 'Run with sudo on the server being upgraded.' >&2; exit 1; }
+    [[ -f $installed/standard_upgrade.py ]] || { echo "Upgrade controller missing in $installed; run the daily upgrade first." >&2; exit 1; }
+    exec python3 "$installed/standard_upgrade.py" upgrade --configure-ssh-auth
+fi
 # The managed upgrade installs this launcher next to the controller; other commands
 # still run from the unit's source checkout.
 if [[ $root == "$installed" && -f $managed_policy ]]; then
