@@ -1,5 +1,12 @@
 # Node firewall logging with NetBird
 
+In `/etc/tarasecfw.conf`, `WAN_INTERFACE` is a legacy name for the NetBird
+interface (normally `wt0`), not the computer's Internet uplink. The hotspot
+installer detects the real Internet uplink from the default route and keeps
+that route on the physical/network-managed interface. Do not change
+`WAN_INTERFACE` to the Wi-Fi or Ethernet Internet interface: TaraSec uses it
+for NetBird access, gateway routes and the scoped VPN firewall guard.
+
 Set `IS_GATEWAY=0` explicitly in `/etc/tarasecfw.conf` on nodes. The
 configured `WAN_INTERFACE` defaults to `wt0`. Node mode in
 `misc/firewall.sh` requires an existing NetBird ACL and final DROP on that
