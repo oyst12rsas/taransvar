@@ -16,7 +16,7 @@ CATALOG = {
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
     'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
     'firmware_updates': 'Read available firmware names and versions without device identifiers or serial numbers. Never install firmware.',
-    'firewall_logging': 'Read the IPv4 LOG rule, rsyslog service state and sanitized forwarding destinations. No firewall or logging changes.',
+    'firewall_logging': 'Read IPv4/IPv6 filter LOG rules in all chains, rsyslog service state and sanitized forwarding destinations. No firewall or logging changes.',
 }
 
 
@@ -186,7 +186,8 @@ def firmware_updates(run):
 
 def firewall_logging(run, conf=Path('/etc/rsyslog.d')):
     """Inspect logging without exposing credentials or changing traffic rules."""
-    rules = run(['/usr/sbin/iptables', '-S', 'INPUT'], 10)
+    ipv4 = run(['/usr/sbin/iptables', '-S'], 10)
+    ipv6 = run(['/usr/sbin/ip6tables', '-S'], 10)
     service = run(['/usr/bin/systemctl', 'show', 'rsyslog', '--no-pager',
                    '--property=LoadState,ActiveState,SubState,Result'], 10)
     destinations = []
@@ -200,15 +201,17 @@ def firewall_logging(run, conf=Path('/etc/rsyslog.d')):
                     destinations.append(match.group(1))
     except OSError:
         pass
-    output = rules.get('output', '')
-    log_rules = [line[:500] for line in output.splitlines()
-                 if line.startswith('-A INPUT ') and ' -j LOG' in line]
+    def log_rules(result):
+        output = result.get('output', '')
+        return [line[:500] for line in output.splitlines() if ' -j LOG' in line][:64]
+
     properties = {}
     for line in service.get('output', '').splitlines():
         key, _, value = line.partition('=')
         if key in ('LoadState', 'ActiveState', 'SubState', 'Result'):
             properties[key] = value
-    return {'ipv4_input_exit_code': rules.get('exit_code'), 'ipv4_log_rules': log_rules,
+    return {'ipv4_filter_exit_code': ipv4.get('exit_code'), 'ipv4_log_rules': log_rules(ipv4),
+            'ipv6_filter_exit_code': ipv6.get('exit_code'), 'ipv6_log_rules': log_rules(ipv6),
             'rsyslog': properties, 'forwarding_destinations': sorted(set(destinations)),
             'note': 'Read-only inspection; firewall traffic rules were not changed.'}
 
