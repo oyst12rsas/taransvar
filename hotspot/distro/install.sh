@@ -73,6 +73,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
     network-manager iw rfkill iproute2 \
     apache2 "$DB_SERVER_PKG" "$DB_CLIENT_PKG" \
     php libapache2-mod-php php-mysql php-curl \
+    rsyslog \
     cron \
     libdbi-perl libdbd-mysql-perl tshark \
     freeradius freeradius-mysql
@@ -304,6 +305,22 @@ MAX_BURSTS=20
 NODE_NAME="$(hostname)"
 EOF
     chmod 0644 /etc/tarasecfw.conf
+fi
+
+# Forward TaraSec firewall and honeypot records to the configured central DB.
+# The helper owns only /etc/rsyslog.d/30-tarasec-forward.conf and validates the
+# complete rsyslog configuration before restarting the service.
+DB_SERVER="$(bash -c 'source /etc/tarasecfw.conf; printf "%s" "${DBSERVER:-}"')"
+IS_GLOBAL_DB_SERVER="$(mysql -N -s taransvar -e "SELECT CAST(isGlobalDbServer AS UNSIGNED) FROM setup LIMIT 1;")"
+if [ "$IS_GLOBAL_DB_SERVER" != "1" ]; then
+    if ! python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$DB_SERVER" 2>/dev/null; then
+        echo "ERROR: /etc/tarasecfw.conf must set DBSERVER to the central DB server IPv4 address." >&2
+        exit 1
+    fi
+    echo "Configuring rsyslog forwarding to the central DB server..."
+    bash "$REPO_ROOT/misc/setup_backoffice_ai.sh" sensor "$DB_SERVER"
+else
+    echo "This unit is the central DB server; skipping outbound rsyslog forwarding."
 fi
 
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
