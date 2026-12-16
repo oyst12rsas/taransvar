@@ -232,6 +232,32 @@ def event(issue, kind, now, detail):
     del history[:-HISTORY_LIMIT]
 
 
+# A timer-run unit can fail one run (a network blip) and succeed the next.
+# Only a failure that lasts this long becomes an issue or wakes the model.
+SERVICE_FAILURE_GRACE_SECONDS = 300
+
+
+def lasting_failures(state, failed, now, grace=SERVICE_FAILURE_GRACE_SECONDS):
+    """Units failed in every fresh snapshot for at least `grace` seconds.
+
+    `failed` is the complete list from one successful snapshot. A unit that is
+    no longer failed is forgotten, so a later failure starts a new count.
+    """
+    previous = state.get('service_failed_since')
+    previous = previous if isinstance(previous, dict) else {}
+    since = {}
+    for name in failed:
+        first = previous.get(name)
+        since[name] = first if isinstance(first, (int, float)) and first <= now else now
+    state['service_failed_since'] = since
+    issues = state.get('issues') if isinstance(state.get('issues'), dict) else {}
+
+    def tracked(name):  # an open case keeps its evidence; no solved/reopened churn
+        item = issues.get('service:' + name)
+        return isinstance(item, dict) and item.get('status') not in CLOSED_STATES
+    return sorted(name for name, first in since.items() if now - first >= grace or tracked(name))
+
+
 def observe(state, category, findings, now=None, complete=True):
     """Only call with a fresh, successful check; absent evidence is not recovery."""
     now = time.time() if now is None else now

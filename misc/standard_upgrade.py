@@ -636,6 +636,29 @@ def existing_honeypot_setup(cfg):
         return False
 
 
+def unit_active(unit):
+    return subprocess.run(['systemctl', 'is-active', '--quiet', unit], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+
+
+def node_coordinator_active():
+    """The node coordinator runs the approval jobs itself and disables their standalone timers."""
+    return unit_active('tarasec-node-coordinator.service')
+
+
+def approval_scheduling_active():
+    """SSH approvals and approval-worker runs are scheduled, by the coordinator or by their timers."""
+    return node_coordinator_active() or all(
+        unit_active(timer) for timer in ('tarasec-agent-approvals.timer', 'tarasec-ssh-approval-poll.timer'))
+
+
+def ssh_window_enabled(root=Path('/')):
+    """The owner has turned on Google-authorized SSH reopening on this node (tested locally first)."""
+    policy = settings(root / 'etc/tarasec-server-manager.conf')
+    return (policy.get('SSH_GOOGLE_REOPEN_ENABLED', '').lower() in ('yes', 'on', 'true', '1')
+            and (root / 'etc/tarasec/agent-enrollment.json').is_file())
+
+
 def ssh_window_current(root=Path('/')):
     """Read-only deployment check; never reconcile or open/close an SSH lease."""
     policy = settings(root / 'etc/tarasec-server-manager.conf')
@@ -648,8 +671,8 @@ def ssh_window_current(root=Path('/')):
                 return False
         port = settings(root / 'etc/tarasecfw.conf').get('SSH_PORT', '22')
         if not port.isdigit() or not 1 <= int(port) <= 65535: return False
-        for timer in ('tarasec-agent-approvals.timer', 'tarasec-ssh-approval-poll.timer'):
-            run(['systemctl', 'is-active', '--quiet', timer], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        if not approval_scheduling_active():
+            return False
         for tool in ('iptables', 'ip6tables'):
             run([tool, '-w', '5', '-C', 'INPUT', '-p', 'tcp', '--dport', port,
                  '-m', 'conntrack', '--ctstate', 'NEW', '-j', 'TARASEC_SSH_GOOGLE'],

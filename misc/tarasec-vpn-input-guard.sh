@@ -21,6 +21,8 @@ ALLOW_SSH="${ALLOW_SSH:-1}"
 SSH_HONEYPOT="${SSH_HONEYPOT:-off}"
 SSH_HONEYPOT_PORTS="${SSH_HONEYPOT_PORTS:-${SSH_HONEYPOT_PORT:-22}}"
 SSH_HONEYPOT_DEMO_PORT="${SSH_HONEYPOT_DEMO_PORT:-0}"
+# The honeypot's listening port; ssh_honeypot_route.py redirects decoy ports to it.
+SSH_HONEYPOT_BACKEND="${SSH_HONEYPOT_PORT:-22}"
 TCP_PORTS="${TCP_PORTS:-}"
 # Same default as firewall.sh: taralink (5551, 5552) and syslog (514) arrive over the VPN.
 UDP_PORTS="${UDP_PORTS:-5551,5552,514}"
@@ -111,6 +113,11 @@ for family in iptables ip6tables; do
     case "${SSH_HONEYPOT,,}" in
         1|yes|true|on)
             add_port_rules "$family" tcp "$SSH_HONEYPOT_PORTS"
+            # Decoy ports (and the closed SSH port) are redirected in nat PREROUTING,
+            # so this filter chain sees the honeypot's own listening port. Accept only
+            # redirected connections to it; a direct connection is still denied here.
+            valid_port "$SSH_HONEYPOT_BACKEND" || { echo "Invalid honeypot backend port" >&2; exit 1; }
+            "$family" -A "$CHAIN" -p tcp --dport "$((10#$SSH_HONEYPOT_BACKEND))" -m conntrack --ctstate DNAT -j ACCEPT
             if [[ "$SSH_HONEYPOT_DEMO_PORT" != 0 ]]; then
                 valid_port "$SSH_HONEYPOT_DEMO_PORT" || { echo "Invalid honeypot demo port" >&2; exit 1; }
                 "$family" -A "$CHAIN" -p tcp --dport "$SSH_HONEYPOT_DEMO_PORT" -j ACCEPT
