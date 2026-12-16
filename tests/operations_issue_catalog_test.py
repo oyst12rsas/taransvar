@@ -64,9 +64,11 @@ class ShippedCatalogTests(unittest.TestCase):
         # being_tested tasks are ignored; work only a person may do (by-hand tasks, firmware,
         # updates the nightly run left behind) goes to the owner; everything else to the AI.
         actions = {p: e['action'] for p, e in self.catalog['entries'].items()}
-        self.assertEqual({p for p, a in actions.items() if a == 'ignore'}, {'upgrade_task:operations'})
+        # Optional by-hand tasks (the timed SSH window, the kernel module loaded at reboot) are ignored too.
+        self.assertEqual({p for p, a in actions.items() if a == 'ignore'},
+                         {'upgrade_task:operations', 'upgrade_task:ssh-window', 'upgrade_task:tarakernel'})
         self.assertEqual({p for p, a in actions.items() if a == 'send_to_owner'},
-                         {'upgrade_task:*', 'upgrade_task:ssh-key', 'upgrade_task:ssh-auth', 'upgrade_task:ssh-window',
+                         {'upgrade_task:*', 'upgrade_task:ssh-key', 'upgrade_task:ssh-auth',
                           'firmware:*', 'package_update:*'})
         self.assertEqual(self.catalog['entries']['package_update:*']['handled_by'], 'nightly_upgrade')
         self.assertEqual(self.catalog['unknown_action'], 'send_inhouse_ai')

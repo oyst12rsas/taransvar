@@ -60,6 +60,8 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
         if (!is_array($item)) continue;
         $state = (string)($item['status'] ?? '');
         $key = (string)($item['key'] ?? '');
+        // Nothing to do on this unit (catalog action "ignore"): listed, never red.
+        if (($item['action'] ?? '') === 'ignore') continue;
         if ($state === 'with_owner') {
             // Non-urgent warnings stay yellow even when owner review is needed.
             if (in_array(($item['severity'] ?? 'critical'), array('warning', 'info'), true)) continue;

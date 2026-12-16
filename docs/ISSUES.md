@@ -135,7 +135,7 @@ an operator with the evidence and the remaining blocker.
 
 **Kernel module needs local testing**
 
-- Action: `send_inhouse_ai`
+- Action: `ignore` (The new kernel module is built and verified; it is loaded at the next reboot or by an owner-run upgrade.)
 - Raised by: managed_upgrade.py: release.json managed_tasks.tarakernel
 - How to fix: Nightly upgrades continue to withhold tarakernel for local testing. An explicit owner-run `sudo tarasec upgrade` selects its reviewed DKMS adapter, which prepares and verifies the currently running and newest installed kernels without replacing the loaded module or rebooting. If DKMS, build tools, or matching headers are missing, resolve that prerequisite and rerun the manual upgrade. The nightly task remains withheld until a separately reviewed release changes its state.
 - Solved when: The manual upgrade receipt reports tarakernel completed, and the reboot readiness inspector no longer reports target-kernel module/DKMS blockers.
@@ -164,14 +164,14 @@ an operator with the evidence and the remaining blocker.
 
 - Action: `send_to_owner`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-auth
-- How to fix: Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).
+- How to fix: Require both the administrator key and the account password: install the key first, then run `sudo tarasec upgrade --configure-ssh-auth` with a second session open, and confirm a new login that asks for both (docs/STANDARD_UPGRADE.md, docs/SSH_OPERATOR_CONTROLS.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
 
 ### `upgrade_task:ssh-window`
 
 **Timed SSH window needs local testing**
 
-- Action: `send_to_owner`
+- Action: `ignore` (Optional: the timed Google SSH window is only turned on by the owner from the console (docs/google-ssh.md). Without it, SSH stays as configured.)
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-window
 - How to fix: Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
