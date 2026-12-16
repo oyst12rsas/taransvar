@@ -282,8 +282,9 @@ if [ ! -e /etc/tarasecfw.conf ] || ! grep -Evq '^[[:space:]]*(#|$|AGENT_PUBLIC_N
 # TaraSec local firewall and demo policy
 DBSERVER="100.68.126.0"
 IS_GATEWAY=1
-WAN_INTERFACE="wt0"
-NETBIRD_CIDR="100.68.0.0/16"
+WAN_INTERFACE="$WAN_IF"
+CONTROL_INTERFACE="wt0"
+CONTROL_CIDR="100.68.0.0/16"
 
 # Set to 1 only on nodes that explicitly accept short-lived demo sessions.
 # This is a capability flag; it does not classify ordinary evidence as demo.
@@ -294,7 +295,7 @@ DEMO_NODE=0
 # permanent production partner records. Keep names in the same order.
 DEMO_NODES=""
 DEMO_NODE_NAMES=""
-HOTSPOT_ALLOWED_NETBIRD_TCP_PORTS="80,443"
+HOTSPOT_ALLOWED_CONTROL_TCP_PORTS="80,443"
 
 ALLOW_WEB=1
 ALLOW_SSH=1

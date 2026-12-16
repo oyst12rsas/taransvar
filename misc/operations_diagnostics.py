@@ -124,18 +124,23 @@ def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
                     'truncated': len(output) > 8000}
         except OSError:
             return {'exit_code': 127, 'output': 'Diagnostic executable unavailable.', 'truncated': False}
-    interface, ssh_port = 'wt0', '22'
+    interface, legacy_interface, ssh_port = 'wt0', None, '22'
     try:
         for line in conf.read_text(errors='replace').splitlines():
             key, _, value = line.strip().partition('=')
             value = value.strip().strip('"\'')
-            if key == 'WAN_INTERFACE' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', value):
-                interface = value
+            if key in ('CONTROL_INTERFACE', 'WAN_INTERFACE') and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', value):
+                if key == 'CONTROL_INTERFACE':
+                    interface = value
+                elif key == 'WAN_INTERFACE':
+                    legacy_interface = value
             elif key == 'SSH_PORT' and re.fullmatch(r'[0-9]{1,5}', value):
                 ssh_port = value
     except OSError:
         pass
-    return {'vpn_interface': interface, 'ssh_port': ssh_port,
+    if interface == 'wt0' and legacy_interface and re.fullmatch(r'(?:wt[0-9]+|netbird[0-9]*)', legacy_interface):
+        interface = legacy_interface
+    return {'control_interface': interface, 'vpn_interface': interface, 'ssh_port': ssh_port,
             'ipv4_input': collect(['/usr/sbin/iptables', '-L', 'INPUT', '-v', '-n', '-x', '--line-numbers']),
             'ipv6_input': collect(['/usr/sbin/ip6tables', '-L', 'INPUT', '-v', '-n', '-x', '--line-numbers']),
             'ipv4_rules': collect(['/usr/sbin/iptables', '-S', 'INPUT']),

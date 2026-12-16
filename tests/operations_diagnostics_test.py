@@ -38,9 +38,9 @@ class DiagnosticsTest(unittest.TestCase):
     def test_firewall_logging_finds_rate_limited_rules_in_scoped_chains(self):
         def runner(argv, timeout):
             if argv == ['/usr/sbin/iptables', '-S']:
-                return {'exit_code': 0, 'output': '-N TARASEC_VPN_INPUT\n-A TARASEC_VPN_INPUT -m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix TARASEC_VPN_DENIED: \n'}
+                return {'exit_code': 0, 'output': '-N TARASEC_VPN_INPUT\n-A TARASEC_VPN_INPUT -m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix TARASEC_CONTROL_DENIED: \n'}
             if argv == ['/usr/sbin/ip6tables', '-S']:
-                return {'exit_code': 0, 'output': '-N TARASEC_VPN_INPUT\n-A TARASEC_VPN_INPUT -m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix TARASEC_VPN_DENIED: \n'}
+                return {'exit_code': 0, 'output': '-N TARASEC_VPN_INPUT\n-A TARASEC_VPN_INPUT -m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix TARASEC_CONTROL_DENIED: \n'}
             if argv[0] == '/usr/bin/systemctl':
                 return {'exit_code': 0, 'output': 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n'}
             self.fail('Unexpected diagnostic command: ' + str(argv))

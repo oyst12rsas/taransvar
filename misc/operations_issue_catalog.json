@@ -199,18 +199,18 @@
       "verification": "The next server manager assessment no longer reports the finding."
     },
     "security_check:broad_vpn_input_acceptance": {
-      "title": "All IPv4 traffic from the VPN interface is accepted",
+      "title": "All IPv4 traffic from the control interface is accepted",
       "action": "send_inhouse_ai",
       "evidence": [
         "firewall_input"
       ],
       "escalate_after": 2,
       "source": "agent_approval_worker.py: health()",
-      "handling": "The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.",
+      "handling": "The rule -A INPUT -i <CONTROL_INTERFACE> -j ACCEPT lets every control-network peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.",
       "verification": "The next server manager assessment no longer reports the finding."
     },
     "security_check:broad_vpn_ipv6_input_acceptance": {
-      "title": "All IPv6 traffic from the VPN interface is accepted",
+      "title": "All IPv6 traffic from the control interface is accepted",
       "action": "send_inhouse_ai",
       "evidence": [
         "firewall_input"

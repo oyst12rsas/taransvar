@@ -35,7 +35,7 @@ if [ "$mode" = gateway ]; then
 
 	echo "=== Configured demo endpoints ==="
 	if [ -r /etc/tarasecfw.conf ]; then
-		grep -E '^(DEMO_NODES|DEMO_NODE_NAMES|HOTSPOT_INTERFACE|WAN_INTERFACE)=' /etc/tarasecfw.conf || true
+		grep -E '^(DEMO_NODES|DEMO_NODE_NAMES|HOTSPOT_INTERFACE|WAN_INTERFACE|CONTROL_INTERFACE|CONTROL_CIDR|HOTSPOT_ALLOWED_CONTROL_NODES|HOTSPOT_ALLOWED_CONTROL_TCP_PORTS)=' /etc/tarasecfw.conf || true
 	else
 		echo "ERROR: /etc/tarasecfw.conf is missing"
 	fi

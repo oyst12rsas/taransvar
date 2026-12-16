@@ -313,17 +313,17 @@ an operator with the evidence and the remaining blocker.
 
 ### `security_check:broad_vpn_input_acceptance`
 
-**All IPv4 traffic from the VPN interface is accepted**
+**All IPv4 traffic from the control interface is accepted**
 
 - Action: `send_inhouse_ai`
 - Raised by: agent_approval_worker.py: health()
 - Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
-- How to fix: The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.
+- How to fix: The rule -A INPUT -i <CONTROL_INTERFACE> -j ACCEPT lets every control-network peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.
 - Solved when: The next server manager assessment no longer reports the finding.
 
 ### `security_check:broad_vpn_ipv6_input_acceptance`
 
-**All IPv6 traffic from the VPN interface is accepted**
+**All IPv6 traffic from the control interface is accepted**
 
 - Action: `send_inhouse_ai`
 - Raised by: agent_approval_worker.py: health()

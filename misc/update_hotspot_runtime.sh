@@ -218,8 +218,10 @@ update_identity_walled_garden
 if [ -r /etc/tarasecfw.conf ]; then
     # shellcheck disable=SC1091
     source /etc/tarasecfw.conf
+    source "$REPO_ROOT/misc/firewall_interfaces.sh"
+    tarasec_resolve_firewall_interfaces
     if [ "${IS_GATEWAY:-0}" = "1" ] && command -v ip >/dev/null 2>&1 && \
-       ip link show "${WAN_INTERFACE:-wt0}" >/dev/null 2>&1; then
+       ip link show "$CONTROL_INTERFACE" >/dev/null 2>&1; then
         bash "$REPO_ROOT/misc/install_vpn_input_guard.sh"
     fi
 fi

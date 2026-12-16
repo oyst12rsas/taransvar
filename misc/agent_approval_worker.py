@@ -420,7 +420,7 @@ def health(evidence):
             concerns.append("Honeypot listener missing")
     if "authenticationmethods any" in auth and "passwordauthentication yes" in auth:
         concerns.append("Password alone may authenticate")
-    interface = fields.get("WAN_INTERFACE", "wt0")
+    interface = fields.get("CONTROL_INTERFACE") or fields.get("WAN_INTERFACE", "wt0")
     all_vpn = "-A INPUT -i " + interface + " -j ACCEPT"
     if all_vpn in rules:
         concerns.append("Broad VPN INPUT acceptance")
