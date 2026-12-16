@@ -20,6 +20,7 @@ from operations_prompt import build_prompt, prompt_issues, validate_decision, pr
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
 from operations_issues import settle as settle_issue, owner_cases, hand_to_owner, plan_tick as plan_issues
+from operations_issues import lasting_failures as lasting_service_failures
 from operations_issues import (observe as observe_issues, progress as issue_progress,
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
@@ -562,7 +563,11 @@ def main():
                            if ' failed ' in line and line.strip().lstrip('●').strip().split()
                            and line.strip().lstrip('●').strip().split()[0].endswith('.service')]
         if snapshot['services']['exit_code'] == 0:
+            # A single failed run that the next run fixes is not an issue.
+            failed_services = lasting_service_failures(state, failed_services, now)
             observe_issues(state, 'service', {name: 'Service failed: ' + name for name in failed_services}, now)
+        else:
+            failed_services = []
         observe_issues(state, 'resource', {'pressure': 'Configured resource threshold exceeded'}
                        if snapshot['resource_pressure']['triggered'] else {}, now)
         # Server manager findings (e.g. broad VPN INPUT acceptance) become tracked issues.
