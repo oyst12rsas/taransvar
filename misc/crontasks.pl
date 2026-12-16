@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 14008)
-Total output lines: 1469
-
 #crontasks
 #cron is the linux system for scheduled tasks. To schedule tasks, issue:  
 #sudo crontab -u root -e
@@ -601,7 +598,228 @@ sub reportStatus {
 	# Report a compact command/state breakdown without query text or credentials.
 	$szSQL = "SELECT COMMAND, COALESCE(NULLIF(STATE,''),'no state') AS threadState, COUNT(*) AS threadCount " .
 		"FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND COMMAND <> 'Sleep' " .
-		"GROUP BY COMMAND, COALESCE(NULLIF(STATE,''),'no state') ORDER BY threadC…2008 tokens truncated…		#my $szUrl = "http://$ip/script/statusReport.php?json=".urlencode($cJson);
+		"GROUP BY COMMAND, COALESCE(NULLIF(STATE,''),'no state') ORDER BY threadCount DESC LIMIT 8";
+	$sth = $dbh->prepare($szSQL);
+	$sth->execute() or die "execution failed: $sth->errstr()";
+	my @cSqlActive;
+	while (my $rec = $sth->fetchrow_hashref()) {
+		push @cSqlActive, $rec->{"COMMAND"}.":".$rec->{"threadState"}."=".$rec->{"threadCount"};
+	}
+	$sth->finish();
+	$json{"sqlActive"} = join(",", @cSqlActive);
+
+	#Check if boot is required, updates available and time of last automatic update
+	$json{"bootReq"} = -e "/var/run/reboot-required" ? 1 : 0;
+
+	# apt-check is relatively expensive. Refresh it hourly and reuse the cached
+	# result in each minute heartbeat.
+	my $szAptCacheFile = "/tmp/tarasec-apt-check.cache";
+	my $updates = "";
+	if (-f $szAptCacheFile && time - (stat($szAptCacheFile))[9] < 3600) {
+		if (open(my $fhAptRead, "<", $szAptCacheFile)) {
+			$updates = <$fhAptRead> // "";
+			close($fhAptRead);
+		}
+	} else {
+		$updates = `/usr/lib/update-notifier/apt-check 2>&1`;
+		chomp $updates;
+		if (open(my $fhAptWrite, ">", "${szAptCacheFile}.$$")) {
+			print $fhAptWrite $updates;
+			close($fhAptWrite);
+			rename("${szAptCacheFile}.$$", $szAptCacheFile);
+		}
+	}
+	chomp $updates;
+	$json{"updates"} = $updates;
+
+	#$json{"updates"} = `/usr/lib/update-notifier/apt-check`;
+	
+	#$json{"lastUpdate"} = `stat -c %y /var/lib/apt/periodic/update-success-stamp`;
+	my $file = "/var/lib/apt/periodic/update-success-stamp";
+	if (-e $file) {
+		my $seconds_since = time - (stat($file))[9];		
+		$json{"lstUp"} = $seconds_since;
+	} else {
+		$json{"lstUp"} = -1;
+	}
+
+	#Check running services 
+	$json{"srvcNtOk"} = checkServices($isGlobalDbServer);
+
+	# The global DB server receives application reports directly. It is not a
+	# packet-forwarding node and therefore has no rsyslog forwarding target.
+	if ($isGlobalDbServer) {
+		$json{"rsyslog"} = "log:n/a,rsyslog:n/a,setup:";
+	} else {
+		#Check log forwarding.
+		# Inspect the complete filter tables. The firewall now logs from scoped
+		# custom chains, and may have distinct IPv4 and IPv6 rules; parsing only
+		# the formatted IPv4 listing can report a false missing-LOG warning.
+		my $szIptablesLog = `sudo -n iptables-save -t filter 2>/dev/null`;
+		my $szIp6tablesLog = `sudo -n ip6tables-save -t filter 2>/dev/null`;
+		my $bLog4 = $szIptablesLog =~ /^-A \S+ .*?-j LOG .*?--log-prefix "TARASEC_/m ? 1 : 0;
+		my $bLog6 = $szIp6tablesLog =~ /^-A \S+ .*?-j LOG .*?--log-prefix "TARASEC_/m ? 1 : 0;
+		
+		my $szStatus = "";
+	
+		if ($isGateway)
+		{
+			# Gatekeeper requires both filter families on dual-stack gateways.
+			$szStatus = "log:".($bLog4 && $bLog6 ? 1 : 0).",log4:$bLog4,log6:$bLog6";
+		}
+		else
+		{
+			# Ordinary nodes forward logs but do not require a gateway LOG rule.
+	   		$szStatus = "log:n/a";
+		}
+	
+		my $rsyslogActive = `systemctl is-active rsyslog 2>/dev/null`;
+		chomp $rsyslogActive;
+	
+		$szStatus .= ",rsyslog:$rsyslogActive";
+	
+		#Alternative ways to report rsyslog setup
+		#UDP rsyslog: 	grep -R "@" /etc/rsyslog.conf /etc/rsyslog.d/
+		#TCP:			grep -R "@@" /etc/rsyslog.conf /etc/rsyslog.d/
+		#or: 			action(type="omfwd" target="192.168.1.10" port="514" protocol="udp")
+		#regardless of syntax: grep -R -E 'omfwd|target=|@' /etc/rsyslog.conf /etc/rsyslog.d/
+		#Just IPs: 		grep -RhoP 'target="\K[^"]+|(?<=@)[^:]+' /etc/rsyslog.conf /etc/rsyslog.d/
+		#Or simply the lines: grep -R -n -E 'omfwd|target=|@' /etc/rsyslog.conf /etc/rsyslog.d/
+	
+		my $szRsyslogSetup = `grep -RhoP 'target="\\K[^"]+|(?<=@)[^:]+' /etc/rsyslog.conf /etc/rsyslog.d/ 2>/dev/null`;
+		chomp $szRsyslogSetup;
+		# Replace multiple destinations/newlines with commas
+		$szRsyslogSetup =~ s/\s+/,/g;
+		$szRsyslogSetup =~ s/,+$//;
+	
+		$szRsyslogSetup =~ s/,/^/g;	# change , to ^because comma is field separator
+	
+		$szStatus .= ",setup:$szRsyslogSetup";
+		$json{"rsyslog"} = $szStatus;
+	}
+
+
+	#Check log to db server status
+	#************* Assemble the json and send it to DB Servers and store it locally.
+	# Handler_read_rnd_next is cumulative for this connection when read through
+	# SESSION status. This reports only rows scanned by this unit's own cron DB
+	# session, never activity from other units connected to the same DB server.
+	my $sthSessionScans = $dbh->prepare("SHOW SESSION STATUS LIKE 'Handler_read_rnd_next'");
+	$sthSessionScans->execute();
+	if (my $cSessionScans = $sthSessionScans->fetchrow_hashref()) {
+		my $nElapsed = time() - ($nTimeStarted // time());
+		$nElapsed = 1 if $nElapsed < 1;
+		$json{"dbScan"} = int((($cSessionScans->{"Value"} // 0) + 0) / $nElapsed);
+	}
+	$sthSessionScans->finish();
+
+	# The local Gatekeeper always sees SSH control gaps. Outside demo mode they
+	# stay on the unit and are not sent to DB servers.
+	my $cLocalJson = encode_json(\%json);
+	# Keep a small, root-only handoff for the local operations worker. It lets
+	# Ollama assess the same package/logging findings shown in Gatekeeper without
+	# copying the full node report (which may contain unrelated private fields).
+	my $observationDir = "/var/lib/tarasec";
+	if (!-d $observationDir) { mkdir($observationDir, 0750); }
+	my @observationDirStat = stat($observationDir);
+	if (@observationDirStat && $observationDirStat[4] == 0 && !($observationDirStat[2] & 0022)) {
+		my %observation = (
+			checked_at => time(),
+			role => $json{"role"},
+			updates => $json{"updates"},
+			rsyslog => $json{"rsyslog"},
+			globalDb1ip => $cSetup->{"Db1"},
+		);
+		my $observationPath = "$observationDir/operations-observations.json";
+		my $observationTemp = "$observationPath.$$.tmp";
+		if (open(my $fhObservation, ">", $observationTemp)) {
+			print $fhObservation encode_json(\%observation);
+			close($fhObservation);
+			chmod(0600, $observationTemp);
+			rename($observationTemp, $observationPath);
+		}
+	}
+	delete $json{"sshCtl"} unless statusDeploymentMode() eq "demo";
+	my $cJson = encode_json(\%json);
+	print "Status: $cJson\n";
+	my $szReply;
+
+	# Hotspot registration and its heartbeat use the same central NetBird address.
+	if (!$isGlobalDbServer && ($cSetup->{"hotspot"} // 0) == 1) {
+		my $central = hotspotStatusServer('/etc/tarasecfw.conf');
+		$cSetup->{"Db1"} = "$central:8091" if defined $central;
+	}
+
+	for my $i (1 .. 3)
+	{
+		my $fieldName = "Db$i";
+		if (defined $cSetup->{$fieldName}) {
+			my $ip = $cSetup->{$fieldName};
+
+			my $bFireAndForget = 0;
+			my $bUserAgentPost = 1;
+			my $bUseSimpleCurl = 0;
+
+			if ($bFireAndForget) {
+				my $sock = IO::Socket::INET->new(
+   					PeerAddr => $ip,
+   					PeerPort => 80,
+   					Proto    => 'tcp',
+   					Timeout  => 1,
+				);
+
+				if ($sock) {
+   					print $sock
+       					"POST /script/statusReport.php HTTP/1.0\r\n",
+       					"Host: $ip\r\n",
+       					"Content-Type: application/json\r\n",
+       					"Content-Length: " . length($cJson) . "\r\n\r\n",
+       					$cJson;
+
+				    close $sock;   # don't wait for the reply
+				}
+
+				print "Status sent to $ip (fire and forget - assuming it's ok)\n";
+				$szReply = "ok";	#We don't care about reply.. Assume it's ok
+			} 
+			
+			if ($bUserAgentPost) {
+				my $ua = LWP::UserAgent->new(
+					# The central status receiver commits a transaction and returns a
+					# receipt; a one-second timeout caused healthy heartbeats to be
+					# discarded when the DB server was briefly busy.
+					timeout => 5,
+				);
+
+				my $url = "http://$ip/script/statusReport.php";
+				
+				my $response = $ua->post(
+			    		$url,
+   						"Content-Type" => "application/json",
+   						Content        => $cJson,
+					);
+
+				$szReply = $response->decoded_content;
+				upgradeReceipt($response, $i == 1);
+
+				if (!$response->is_success) {
+					my $msg = "Status report failed for DB server $ip: "
+      					. $response->status_line. "\n".$szReply;
+   					addWarningRecord($dbh, $msg);
+					print $msg;
+				}
+			}
+
+			if ($bUseSimpleCurl) {
+				my $szUrl = "http://$ip/script/statusReport.php";
+				$szReply = `curl -X POST -H 'Content-Type: application/json' --data-binary $cJson $szUrl`;
+				print "Reply from curl: $szReply\n\n";
+
+				#my $cUrl = "http://$ip/script/statusReport.php";
+				#curl -X POST -H 'Content-Type: application/json' --data-binary '{"nett":0,"cron":1}' \
+  				#$ip
+
+				#my $szUrl = "http://$ip/script/statusReport.php?json=".urlencode($cJson);
     			#print "$fieldName, $szUrl\n";
 				#$szReply = `wget -q -O - "$szUrl" 2>&1`;
 				#print "Reply from wget: $szReply\n"
