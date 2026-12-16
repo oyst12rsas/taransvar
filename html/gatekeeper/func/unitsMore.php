@@ -222,6 +222,23 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
 
 /** Dot colour for an issue row. Green rows are information (for example a ready
  *  test unit waiting for the others), so they get no warning colour. */
+/** The Gatekeeper base URL of another machine shown on this page, or null for this machine. */
+function unitRemoteGatekeeper($row)
+{
+    if (empty($row['routerId'])) return null;
+    $ip = (string)($row['ip'] ?? '');
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false || $ip === '0.0.0.0') return null;
+    return 'http://'.$ip.'/gatekeeper/index.php';
+}
+
+/** Link to the full (or open-only) issue list: on the machine itself when it is another one. */
+function unitIssueListUrl(?string $remote, array $localParams, bool $wantAll)
+{
+    $which = ['issues' => $wantAll ? 'all' : 'open'];
+    if ($remote !== null) return $remote.'?'.http_build_query(['f'=>'unitsMore', 'view'=>'all'] + $which);
+    return 'index.php?'.http_build_query($localParams + $which);
+}
+
 function unitIssueColor($severity)
 {
     return $severity === "red" ? "red" : ($severity === "green" ? "green" : "#9a6b00");
@@ -313,12 +330,15 @@ function unitsMore()
         if (isAdmin() && isset($status['operationsAgent'])) {
             $issueParams = ['f'=>'unitsMore', 'view'=>($_GET['view'] ?? 'all')];
             if (!empty($row['routerId'])) $issueParams['id'] = (int)$row['routerId'];
-            $otherParams = $issueParams + ['issues'=>$showAllIssues ? 'open' : 'all'];
             print '<h2>'.($showAllIssues ? 'All maintenance issues' : 'Open maintenance issues').'</h2>';
-            print '<p><a href="index.php?'.htmlspecialchars(http_build_query($otherParams), ENT_QUOTES, 'UTF-8').'">'.($showAllIssues ? 'Show open issues only' : 'Full list of issues, including solved').'</a></p>';
+            // Another machine's issues link to that machine's own Gatekeeper, where they are settled.
+            $remote = unitRemoteGatekeeper($row);
+            $listUrl = unitIssueListUrl($remote, $issueParams, !$showAllIssues);
+            print '<p><a href="'.htmlspecialchars($listUrl, ENT_QUOTES, 'UTF-8').'">'.($showAllIssues ? 'Show open issues only' : 'Full list of issues, including solved').'</a>'
+                .($remote !== null ? ' (on '.htmlspecialchars($serverName, ENT_QUOTES, 'UTF-8').')' : '').'</p>';
             $issueAgent = $status['operationsAgent'];
             if (!$showAllIssues) $issueAgent['issues'] = array_values(array_filter($issueAgent['issues'] ?? [], fn($item)=>($item['status'] ?? '') !== 'solved'));
-            print operationsMaintenanceDetails($issueAgent);
+            print operationsMaintenanceDetails($issueAgent, false, $remote, $remote !== null ? $serverName : null);
             $issueParams['issues'] = $showAllIssues ? 'all' : 'open';
             if ($issuePage > 0) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage-1]),ENT_QUOTES,'UTF-8').'">Previous issues</a></p>';
             if ($hasMoreIssues) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage+1]),ENT_QUOTES,'UTF-8').'">Next issues</a></p>';
