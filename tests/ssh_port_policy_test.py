@@ -25,6 +25,7 @@ class PolicyTests(unittest.TestCase):
                 programs['ipset'] = '/usr/sbin/ipset'
 
         with mock.patch.object(setup.shutil, 'which', side_effect=lambda name: programs.get(name, '/mock/' + name)), \
+             mock.patch.object(setup.route, 'run', return_value=subprocess.CompletedProcess(['/usr/bin/python3'], 0, '', '')), \
              mock.patch.object(setup.subprocess, 'run', side_effect=run) as apt, \
              contextlib.redirect_stdout(io.StringIO()):
             setup.ensure_migration_dependencies()
@@ -165,6 +166,7 @@ class MigrationTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(window, 'reconcile'))
                 stack.enter_context(mock.patch.object(setup, 'socket_mode', return_value=False))
                 stack.enter_context(mock.patch.object(setup, 'command', side_effect=command))
+                stack.enter_context(mock.patch.object(route, 'excluded_ports', return_value=set()))
                 stack.enter_context(mock.patch.object(setup, 'listener', side_effect=[False, True, backend_ready]))
                 stack.enter_context(mock.patch.object(setup.shutil, 'which', return_value='/mock'))
                 stack.enter_context(mock.patch.object(setup.sys.stdin, 'isatty', return_value=True))
@@ -175,7 +177,7 @@ class MigrationTests(unittest.TestCase):
                     setup.migrate(console_recovery=console_recovery)
                     self.assertIn('SSH_PORT="2345"', conf.read_text())
                     self.assertTrue((root / 'state/pending.json').exists())
-                    self.assertNotIn('2345', output.getvalue())
+                    self.assertIn('TCP/2345', output.getvalue())
                 else:
                     with self.assertRaisesRegex(RuntimeError, 'backend is not listening'):
                         setup.migrate(console_recovery=console_recovery)
