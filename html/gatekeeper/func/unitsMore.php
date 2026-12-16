@@ -214,6 +214,13 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
     return $issues;
 }
 
+/** Dot colour for an issue row. Green rows are information (for example a ready
+ *  test unit waiting for the others), so they get no warning colour. */
+function unitIssueColor($severity)
+{
+    return $severity === "red" ? "red" : ($severity === "green" ? "green" : "#9a6b00");
+}
+
 function printUnitIssues($status, $secondsSince, $unitIp = null)
 {
     $issues = collectUnitIssues($status, $secondsSince, $unitIp);
@@ -224,7 +231,7 @@ function printUnitIssues($status, $secondsSince, $unitIp = null)
     }
     print '<table>';
     foreach ($issues as $issue) {
-        $color = $issue["severity"] === "red" ? "red" : "#9a6b00";
+        $color = unitIssueColor($issue["severity"]);
         print '<tr><td><span style="color:'.$color.'">&#9679;</span> '.htmlspecialchars($issue["label"]).'</td><td>'.($issue['label'] === 'Operations agent' ? operationsIssueHtml($issue['message'], $status['operationsAgent'] ?? null) : htmlspecialchars($issue['message'])).'</td></tr>';
     }
     print '</table>';
