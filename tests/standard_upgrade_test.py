@@ -39,6 +39,31 @@ class UpgradeTests(unittest.TestCase):
         self.uid.stop(); self.mode.stop(); self.state.stop(); self.tmp.cleanup()
 
 
+    def test_configure_ssh_auth_applies_only_ssh_auth_even_on_managed_unit(self):
+        # Managed units withhold ssh-auth and refuse --interactive; this is the owner's way in.
+        calls = []
+        def apply(name, directory, **kw):
+            calls.append(name); return {'changed': True}
+        with patch.object(u, 'apply_feature', side_effect=apply), patch('sys.stdin.isatty', return_value=True), \
+                patch('sys.stdout', new=io.StringIO()) as out:
+            self.assertEqual(u.main(['upgrade', '--configure-ssh-auth']), 0)
+        self.assertEqual(calls, ['ssh-auth'])
+        self.assertIn('requires both key and account password', out.getvalue())
+
+    def test_configure_ssh_auth_postponed_returns_nonzero(self):
+        with patch.object(u, 'apply_feature', side_effect=u.FeaturePostponed('postponed')), \
+                patch('sys.stdin.isatty', return_value=True), patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.main(['upgrade', '--configure-ssh-auth']), 1)
+
+    def test_configure_ssh_auth_needs_a_terminal_and_stands_alone(self):
+        for argv, tty in ((['upgrade', '--configure-ssh-auth'], False),
+                          (['upgrade', '--configure-ssh-auth', '--mode', 'demo'], True),
+                          (['upgrade', '--configure-ssh-auth', '--standalone'], True)):
+            with patch.object(u, 'apply_feature') as apply, patch('sys.stdin.isatty', return_value=tty), \
+                    patch('sys.stderr', new=io.StringIO()), self.assertRaises(SystemExit):
+                u.main(argv)
+            apply.assert_not_called()
+
     def test_automatic_role_detection_uses_installed_db_and_explicit_gateway_flag(self):
         config=self.root/'etc/tarasecfw.conf';config.parent.mkdir(parents=True)
         config.write_text('DBSERVER=100.68.126.0\n')
