@@ -18,6 +18,13 @@ sudo bash hotspot/distro/install.sh
 
 The installer calls `misc/install_opennds.sh` and `misc/setupWifiNicAsHotspot.pl`. Global subscriber/accounting schemas are installed only on the DB server from the private `tarasec_payment` repository.
 
+The hotspot installer also installs `rsyslog` and configures the managed
+TaraSec forwarding rules from `DBSERVER` in `/etc/tarasecfw.conf` to the
+central DB server. The gateway firewall's rate-limited LOG rules are applied
+by `misc/firewall.sh`; the forwarding target comes from the same local
+`DBSERVER` policy. The central DB server itself does not forward telemetry to
+itself.
+
 ## TaraSec subscriber model
 
 A subscriber belongs to **TaraSec**, not to an individual hotspot. A device maps to a network-wide `hotspotCustomer`, which has a global credit account. The customer and each hotspot are linked to owners/jurisdictions for later settlement, but jurisdiction does not prevent the subscriber from roaming.
