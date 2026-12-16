@@ -141,6 +141,8 @@ class MigrationTests(unittest.TestCase):
             original = 'SSH_PORT="5822"\nSSH_HONEYPOT_PORT="22"\nSSH_HONEYPOT_PORTS="22"\n'
             conf.write_text(original)
             conf.chmod(0o640)
+            policy = root / 'server-manager.conf'
+            policy.write_text('AGENT_APPROVAL_URL=https://example.test/ops/agent/api.php\n')
             events = []
             def command(*args, **kwargs):
                 events.append(args)
@@ -160,6 +162,7 @@ class MigrationTests(unittest.TestCase):
                 for name, value in replacements.items():
                     stack.enter_context(mock.patch.object(setup, name, value))
                 stack.enter_context(mock.patch.object(window, 'STATE', str(root / 'run/window.json')))
+                stack.enter_context(mock.patch.object(window, 'POLICY', str(policy)))
                 stack.enter_context(mock.patch.object(window, 'configuration', return_value=(5822, [])))
                 stack.enter_context(mock.patch.object(window, 'write_state'))
                 stack.enter_context(mock.patch.object(window, 'apply_rules', side_effect=lambda *args: events.append(('gate', args))))
