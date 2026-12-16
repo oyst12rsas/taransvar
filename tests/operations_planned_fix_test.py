@@ -120,21 +120,17 @@ class ClosedByUpdateTest(unittest.TestCase):
         self.assertEqual(self.item()['history'][-1]['kind'], 'closed_by_update')
         self.assertIn('closed automatically', report(self.state, {})[0]['status_explanation'])
 
-    def test_gone_without_an_update_still_waits_for_the_owner(self):
+    def test_gone_without_an_update_closes_after_an_hour_of_fresh_checks(self):
         observe(self.state, 'service', {}, now=2100)
-        plan_tick(self.state, 2100 + 10 * HOUR)
+        plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE - 1)
         self.assertEqual(self.item()['status'], 'with_owner')
-        self.state['update_facts'] = managed(last=1050)                  # before the handover
-        plan_tick(self.state, 2100 + 10 * HOUR)
-        self.assertEqual(self.item()['status'], 'with_owner')
+        plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE)
+        self.assertEqual(self.item()['status'], 'solved')
 
-    def test_a_named_fix_release_must_be_installed(self):
+    def test_a_fresh_check_can_verify_a_manual_fix_before_the_named_release(self):
         self.item()['planned_fix'] = {'fixed_in_release': 13}
         self.state['update_facts'] = managed(last=2000, release=12)
         observe(self.state, 'service', {}, now=2100)
-        plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE)
-        self.assertEqual(self.item()['status'], 'with_owner')
-        self.state['update_facts'] = managed(last=2000, release=13)
         plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE)
         self.assertEqual(self.item()['status'], 'solved')
 
@@ -144,7 +140,7 @@ class ClosedByUpdateTest(unittest.TestCase):
         plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE)
         observe(self.state, 'service', {'x.service': 'Service failed: x.service'}, now=10000)
         self.assertEqual(self.item()['status'], 'with_owner')
-        self.assertIn('came back after an update', self.item()['owner_note'])
+        self.assertIn('after a verified recovery', self.item()['owner_note'])
         self.assertIsNone(choose_issue(self.state, 10 ** 6, requested=True))
 
     def test_back_after_a_week_is_an_ordinary_reopen(self):

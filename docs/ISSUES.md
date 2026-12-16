@@ -17,8 +17,11 @@ An entry can also name a fix already on its way: `handled_by: nightly_upgrade` o
 `fixed_in_release: N`. On a unit with managed upgrades the issue then waits for it,
 asking nobody, and is checked again afterwards. Still there: it goes on as usual
 (and never waits for the same thing twice). A case already with the owner closes
-itself when an update installed after the handover made it go away for an hour;
-if it comes back within 7 days it goes straight back to the owner.
+itself when complete fresh checks find it clear for an hour, whether an update or
+another repair fixed it;
+if it comes back within 7 days it goes straight back to the owner. A new exact
+catalog entry that adds reviewed evidence or a repair path gives an existing owner
+case one fresh automatic assessment.
 
 Entries may set `severity` to `critical`, `warning` or `info` (default `critical`).
 A warning handed to the owner stays yellow; only critical owner handoffs create
@@ -94,6 +97,16 @@ an operator with the evidence and the remaining blocker.
 - Raised by: operations_agent.py: systemctl list-units
 - How to fix: Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.
 - Solved when: systemctl reports the unit as no longer failed.
+
+### `service:tarasec-gateway-app.service`
+
+**Hosted gateway app poller failed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_agent.py: failed systemd units
+- Evidence collected first: `gateway_app_service` (escalates after 3 assessments without progress)
+- How to fix: Inspect the service and timer evidence first. Identify whether the failure is a missing executable/configuration, local database or schema prerequisite, or account-service connectivity problem. Repair only the confirmed cause, then run the poller once and verify its timer succeeds. If a prerequisite or provider-side failure needs an administrator, hand it over with the evidence and the exact proposed repair; do not report a blind restart as a fix.
+- Solved when: A fresh service check no longer reports tarasec-gateway-app.service as failed.
 
 ### `resource:pressure`
 
@@ -175,7 +188,7 @@ an operator with the evidence and the remaining blocker.
 **Timed SSH window needs local testing**
 
 - Action: `send_to_owner`
-- Severity: `info`
+- Severity: `warning`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-window
 - How to fix: Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).
 - Solved when: The next daily upgrade run no longer withholds the task.

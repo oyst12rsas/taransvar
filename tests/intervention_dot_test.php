@@ -42,7 +42,9 @@ checkDot(strpos($reasons[0], 'with you') !== false && strpos($reasons[0], '4 tim
 // it is listed as a tracked issue, not in the red Needs intervention dot.
 $warning = array('issues' => array(
     array('key' => 'package_update:available', 'description' => '7 OS package updates available', 'status' => 'with_owner',
-          'severity' => 'warning', 'discovered_at' => $now - 60, 'owner_note' => 'Nothing on this unit is allowed to fix this.')));
-checkDot(operationsInterventionNeeded($warning, $now) === array(), 'a warning with the owner does not need immediate intervention');
+          'severity' => 'warning', 'discovered_at' => $now - 60, 'owner_note' => 'Nothing on this unit is allowed to fix this.'),
+    array('key' => 'firewall_logging:configuration', 'description' => 'Firewall logging warning', 'status' => 'blocked',
+          'severity' => 'warning', 'discovered_at' => $now - 3 * 86400, 'blocker' => 'needs_escalation')));
+checkDot(operationsInterventionNeeded($warning, $now) === array(), 'warnings stay yellow while handled, blocked or with the owner');
 $warning['issues'][0]['severity'] = 'critical';
 checkDot(count(operationsInterventionNeeded($warning, $now)) === 1, 'a critical case with the owner still does');

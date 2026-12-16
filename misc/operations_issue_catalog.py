@@ -23,6 +23,7 @@ import datetime
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import operations_evidence
@@ -262,6 +263,7 @@ def annotate(state, catalog, roles):
             item.pop('local_attempts', None)
             operations_evidence.forget(item)
             continue
+        previous_entry = item.get('catalog_entry')
         result = resolve(catalog, key, roles)
         action = result['action']
         if action == 'handle_locally' and item.get('local_attempts', 0) >= result['escalate_after']:
@@ -269,13 +271,28 @@ def annotate(state, catalog, roles):
             item['catalog_escalated'] = True
         else:
             item.pop('catalog_escalated', None)
+        if (item.get('status') == 'with_owner' and previous_entry != result['entry']
+                and action == AI):
+            # A newly specific catalog entry can add evidence or a repair path
+            # that did not exist when this issue was handed to the owner. Give
+            # the configured AI one fresh attempt using that reviewed guidance.
+            from operations_issues import event
+            now = time.time()
+            item.update(status='open', next_action_at=now, blocker=None)
+            for field in ('owner_note', 'handed_at', 'proposed_action', 'evidence_summary'):
+                item.pop(field, None)
+            for field in ('ai_rounds', 'ai_idle_rounds', 'ai_tried'):
+                item.pop(field, None)
+            operations_evidence.forget(item)
+            event(item, 'reopened', now, 'Updated issue guidance enables a new automatic assessment.')
         item['action'] = action
         item['catalog_entry'] = result['entry']
         item['severity'] = result['severity']
         # Upgrade existing owner handoffs as the catalog evolves. Older worker
         # versions could hand an issue to Gatekeeper without an action proposal.
         if item.get('status') == 'with_owner':
-            if not isinstance(item.get('proposed_action'), str) or not item['proposed_action'].strip():
+            if (not isinstance(item.get('proposed_action'), str) or not item['proposed_action'].strip()
+                    or previous_entry != result['entry']):
                 item['proposed_action'] = result['handling'][:1800]
             if not isinstance(item.get('evidence_summary'), dict):
                 cached = state.get('diagnostics', {})
@@ -358,8 +375,11 @@ def markdown(catalog):
              '`fixed_in_release: N`. On a unit with managed upgrades the issue then waits for it,',
              'asking nobody, and is checked again afterwards. Still there: it goes on as usual',
              '(and never waits for the same thing twice). A case already with the owner closes',
-             'itself when an update installed after the handover made it go away for an hour;',
-             'if it comes back within 7 days it goes straight back to the owner.', '',
+             'itself when complete fresh checks find it clear for an hour, whether an update or',
+             'another repair fixed it;',
+             'if it comes back within 7 days it goes straight back to the owner. A new exact',
+             'catalog entry that adds reviewed evidence or a repair path gives an existing owner',
+             'case one fresh automatic assessment.', '',
              'Entries may set `severity` to `critical`, `warning` or `info` (default `critical`).',
              'A warning handed to the owner stays yellow; only critical owner handoffs create',
              'the immediate-intervention indicator.', '',

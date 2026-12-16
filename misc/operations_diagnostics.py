@@ -12,6 +12,7 @@ CATALOG = {
     'large_logs': 'Find the 20 largest regular log files; metadata only, no contents.',
     'storage_summary': 'Measure allocated space under /var/log and /var/lib.',
     'gateway_startup': 'Inspect gateway service execution metadata and executable accessibility.',
+    'gateway_app_service': 'Inspect the hosted account-link poller service, timer and executable metadata without reading credentials or logs.',
     'ssh_access': 'Read SSH listening/authentication settings, TCP listeners, IPv4/IPv6 filter rules and the app SSH window set. No changes, credentials or command execution from report text.',
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
     'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
@@ -83,6 +84,52 @@ def gateway_startup(run):
         elif key in ('LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainStatus', 'FragmentPath'):
             fields[key] = value
     return {'exit_code': result['exit_code'], 'properties': fields}
+
+
+def gateway_app_service(run):
+    """Inspect the service named by the issue, not the unrelated gateway API."""
+    def show(unit):
+        try:
+            result = run(['systemctl', 'show', unit, '--no-pager',
+                          '--property=LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,FragmentPath,ExecStart'], 10)
+        except OSError:
+            return {'exit_code': 127, 'properties': {}}
+        properties = {}
+        for line in result.get('output', '').splitlines():
+            key, _, value = line.partition('=')
+            if key == 'ExecStart':
+                match = re.search(r'\bpath=([^ ;]+)', value)
+                if match:
+                    executable = Path(match.group(1))
+                    properties['executable'] = {
+                        'path': str(executable), 'exists': executable.exists(),
+                        'executable_by_root': os.access(executable, os.X_OK)}
+            elif key in ('LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainCode',
+                         'ExecMainStatus', 'FragmentPath'):
+                properties[key] = value
+        return {'exit_code': result.get('exit_code'), 'properties': properties}
+    try:
+        journal = run(['/usr/bin/journalctl', '-u', 'tarasec-gateway-app.service',
+                       '-n', '20', '--no-pager', '-o', 'cat'], 10)
+        # The worker emits a fixed-format stage plus a bounded failure reason.
+        # Discard all other journal text because PHP/library errors may contain
+        # secrets. Only safe punctuation and words survive this allow-list.
+        safe_errors = []
+        for line in journal.get('output', '').splitlines()[-20:]:
+            match = re.fullmatch(
+                r"Hosted app collection unavailable at stage: ([a-z_]{1,40})\. "
+                r"(Hosted app collection failed(?:\. [A-Za-z0-9_.,:()' -]{1,300}"
+                r"|: [A-Za-z0-9_\\]+; check configuration and schema\.))",
+                line.strip())
+            if match:
+                safe_errors.append((match.group(1) + ': ' + match.group(2))[:400])
+        journal_evidence = {'exit_code': journal.get('exit_code'),
+                            'safe_failure_stages': safe_errors[-5:]}
+    except OSError:
+        journal_evidence = {'exit_code': 127, 'safe_failure_stages': []}
+    return {'service': show('tarasec-gateway-app.service'),
+            'timer': show('tarasec-gateway-app.timer'),
+            'recent_safe_failure_stages': journal_evidence}
 
 
 def ssh_access(run):
@@ -226,6 +273,8 @@ def diagnose(name, run):
         raise ValueError('Unknown read-only diagnostic')
     if name == 'ssh_access':
         return ssh_access(run)
+    if name == 'gateway_app_service':
+        return gateway_app_service(run)
     if name == 'firewall_input':
         return firewall_input(run)
     if name == 'package_updates':
