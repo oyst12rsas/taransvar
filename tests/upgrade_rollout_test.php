@@ -77,6 +77,21 @@ $cases=[
   ['knl'=>'0','Kernel module is not running'],['lnk'=>'0','taralink is not running']];
 foreach($cases as $case){$expect=array_pop($case);$r=$good;foreach($case as $k=>$v){if(str_starts_with($k,'software.'))$r['software']['managed_upgrade'][substr($k,9)]=$v;else $r[$k]=$v;}
   $found=implode(' | ',upgradeRolloutUnitProblems($r,$c,7,$now2));verify(str_contains($found,$expect),"Problem named: $expect (got: $found)");}
+// The first ready test unit approves the candidate: other test units get pickup_at 30 minutes later.
+$fc2=str_repeat('9',40);$q0=90000;$qt=['100.68.4.1','100.68.4.2','100.68.4.3'];$qp=['paused'=>false,'canaries'=>$qt,'generation'=>5];$qs=[];
+$qok=static fn($t)=>['received_at'=>$t,'knl'=>'1','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$fc2,'generation'=>5,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>$t]]]];
+upgradeRolloutEvaluate($qp,$qs,[],'100.68.4.1',$fc2,30,$q0);
+$d=upgradeRolloutEvaluate($qp,$qs,[],'100.68.4.2','',0,$q0+10);
+verify(!isset($d['pickup_at']),'No pickup before a test unit is ready');
+$d=upgradeRolloutEvaluate($qp,$qs,['100.68.4.1'=>$qok($q0+100)],'100.68.4.2','',0,$q0+100);
+verify(($d['pickup_at']??null)===$q0+100+upgradeRolloutPickupSeconds()&&$d['target_revision']===$fc2,'Test units get the approved candidate 30 minutes after the first ready unit');
+$d=upgradeRolloutEvaluate($qp,$qs,['100.68.4.1'=>$qok($q0+200)],'100.68.4.2','',0,$q0+200);
+verify(($d['pickup_at']??null)===$q0+100+upgradeRolloutPickupSeconds(),'The approval time does not move');
+$d=upgradeRolloutEvaluate($qp,$qs,['100.68.4.1'=>$qok($q0+200)],'100.68.9.9','',0,$q0+200);
+verify(!isset($d['pickup_at']),'Fleet units get no pickup time');
+upgradeRolloutEvaluate($qp,$qs,[],'100.68.4.3',str_repeat('8',40),31,$q0+300);
+verify(!isset($qs['approved_at']),'A new candidate needs a new approval');
+
 $p2=['paused'=>false,'canaries'=>['100.68.1.1','100.68.1.2'],'generation'=>7,'soak_seconds'=>3600];$s2=[];
 $a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.9.9','',0,$now2);verify(str_starts_with($a['detail'],'No candidate yet'),'Detail explains missing candidate');
 $a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.1.1',$c,10,$now2);verify(str_contains($a['detail'],'nominated'),'Detail on nomination');
