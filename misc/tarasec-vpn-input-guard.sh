@@ -11,8 +11,10 @@ flock -w 30 9 || { echo "Another guard run is still active" >&2; exit 1; }
 [[ -r "$CONF" ]] || { echo "Missing $CONF" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$CONF"
+source "$(dirname -- "${BASH_SOURCE[0]}")/firewall_interfaces.sh"
+tarasec_resolve_firewall_interfaces
 
-WAN_INTERFACE="${WAN_INTERFACE:-wt0}"
+CONTROL_INTERFACE="${CONTROL_INTERFACE:-wt0}"
 SSH_PORT="${SSH_PORT:-22}"
 ALLOW_WEB="${ALLOW_WEB:-1}"
 ALLOW_SSH="${ALLOW_SSH:-1}"
@@ -22,6 +24,8 @@ SSH_HONEYPOT_DEMO_PORT="${SSH_HONEYPOT_DEMO_PORT:-0}"
 TCP_PORTS="${TCP_PORTS:-}"
 # Same default as firewall.sh: taralink (5551, 5552) and syslog (514) arrive over the VPN.
 UDP_PORTS="${UDP_PORTS:-5551,5552,514}"
+MAX_LOGS_PER_MIN="${MAX_LOGS_PER_MIN:-10}"
+MAX_BURSTS="${MAX_BURSTS:-20}"
 ETC_ROOT="${TARASEC_ETC_ROOT:-/etc}"
 
 # TaraSec services installed on this machine bring their own VPN ports, so a
@@ -37,9 +41,12 @@ fi
 ALLOW_PING="${ALLOW_PING:-1}"
 CHAIN="TARASEC_VPN_INPUT"
 
-[[ "$WAN_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Invalid WAN_INTERFACE" >&2; exit 1; }
+[[ "$CONTROL_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Invalid CONTROL_INTERFACE" >&2; exit 1; }
 [[ "$SSH_PORT" =~ ^[0-9]+$ ]] && (( SSH_PORT >= 1 && SSH_PORT <= 65535 )) || { echo "Invalid SSH_PORT" >&2; exit 1; }
-ip link show "$WAN_INTERFACE" >/dev/null 2>&1 || { echo "VPN interface $WAN_INTERFACE is missing" >&2; exit 1; }
+[[ "$MAX_LOGS_PER_MIN" =~ ^[1-9][0-9]*$ && "$MAX_BURSTS" =~ ^[1-9][0-9]*$ ]] || {
+    echo "Logging limits must be positive integers" >&2; exit 1;
+}
+ip link show "$CONTROL_INTERFACE" >/dev/null 2>&1 || { echo "control interface $CONTROL_INTERFACE is missing" >&2; exit 1; }
 
 manager_setting() {
     local key="$1"
@@ -119,26 +126,30 @@ for family in iptables ip6tables; do
             fi
             ;;
     esac
+    # Log only traffic denied by this scoped control-route guard, with a rate limit.
+    # Accepted VPN services and hotspot/WAN forwarding never traverse this rule.
+    "$family" -A "$CHAIN" -m limit --limit "${MAX_LOGS_PER_MIN}/min" \
+        --limit-burst "$MAX_BURSTS" -j LOG --log-prefix "TARASEC_CONTROL_DENIED: " --log-level 5
     "$family" -A "$CHAIN" -j DROP
 
     # Place the guard after the existing SSH-window jump and before any
-    # interface-wide accept. It is scoped only to the NetBird interface.
-    if ! "$family" -C INPUT -i "$WAN_INTERFACE" -j "$CHAIN" 2>/dev/null; then
+    # interface-wide accept. It is scoped only to the control interface.
+    if ! "$family" -C INPUT -i "$CONTROL_INTERFACE" -j "$CHAIN" 2>/dev/null; then
         # awk reads the whole listing: an early exit can cut "-S" off mid-output,
         # and with pipefail that aborts the guard on machines with long rule lists.
-        position=$("$family" -S INPUT | awk -v iface="$WAN_INTERFACE" '
+        position=$("$family" -S INPUT | awk -v iface="$CONTROL_INTERFACE" '
             !position && ($0 == "-A INPUT -i " iface " -j ACCEPT" ||
                 $0 == "-A INPUT -i " iface " -j DROP") { position = NR - 1 }
             END { if (position) print position; else if (NR < 2) print 1 }')
         [[ "$position" =~ ^[0-9]+$ ]] || position=2
         (( position < 2 )) && position=2
-        "$family" -I INPUT "$position" -i "$WAN_INTERFACE" -j "$CHAIN"
+        "$family" -I INPUT "$position" -i "$CONTROL_INTERFACE" -j "$CHAIN"
     fi
 
-    while "$family" -C INPUT -i "$WAN_INTERFACE" -j ACCEPT 2>/dev/null; do
-        "$family" -D INPUT -i "$WAN_INTERFACE" -j ACCEPT
-        echo "Removed broad $family INPUT acceptance on $WAN_INTERFACE."
+    while "$family" -C INPUT -i "$CONTROL_INTERFACE" -j ACCEPT 2>/dev/null; do
+        "$family" -D INPUT -i "$CONTROL_INTERFACE" -j ACCEPT
+        echo "Removed broad $family INPUT acceptance on $CONTROL_INTERFACE."
     done
 done
 
-echo "VPN INPUT is limited to established flows and configured local services on $WAN_INTERFACE."
+echo "Control-path INPUT is limited to established flows and configured local services on $CONTROL_INTERFACE."

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the NetBird input guard: it replaces "-A INPUT -i <WAN_INTERFACE> -j ACCEPT"
+# Install the control-route input guard: it replaces "-A INPUT -i <CONTROL_INTERFACE> -j ACCEPT"
 # with a chain that accepts established flows and the configured local services only.
 #   sudo bash misc/install_vpn_input_guard.sh               # by hand (and firewall.sh): install
 #   sudo bash misc/install_vpn_input_guard.sh --automatic   # upgrade: only if allowed
@@ -37,10 +37,11 @@ if (( automatic )) && [[ $(automatic_fixes) != yes ]]; then
          "sudo bash $self"
     exit 0
 fi
-for f in tarasec-vpn-input-guard.sh systemd/tarasec-vpn-input-guard.service systemd/tarasec-vpn-input-guard.timer; do
+for f in tarasec-vpn-input-guard.sh firewall_interfaces.sh systemd/tarasec-vpn-input-guard.service systemd/tarasec-vpn-input-guard.timer; do
     [[ -r "$here/$f" ]] || { echo "Missing $here/$f" >&2; exit 1; }
 done
 [[ -n ${TARASEC_GUARD_DRY_RUN:-} ]] && { echo "would install"; exit 0; }
+install -o root -g root -m 0644 "$here/firewall_interfaces.sh" /usr/local/sbin/firewall_interfaces.sh
 install -o root -g root -m 0755 "$here/tarasec-vpn-input-guard.sh" /usr/local/sbin/tarasec-vpn-input-guard
 install -o root -g root -m 0644 "$here/systemd/tarasec-vpn-input-guard.service" /etc/systemd/system/
 install -o root -g root -m 0644 "$here/systemd/tarasec-vpn-input-guard.timer" /etc/systemd/system/

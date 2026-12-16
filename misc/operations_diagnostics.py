@@ -16,7 +16,7 @@ CATALOG = {
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
     'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
     'firmware_updates': 'Read available firmware names and versions without device identifiers or serial numbers. Never install firmware.',
-    'firewall_logging': 'Read the IPv4 LOG rule, rsyslog service state and sanitized forwarding destinations. No firewall or logging changes.',
+    'firewall_logging': 'Read IPv4/IPv6 filter LOG rules in all chains, rsyslog service state and sanitized forwarding destinations. No firewall or logging changes.',
 }
 
 
@@ -124,18 +124,23 @@ def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
                     'truncated': len(output) > 8000}
         except OSError:
             return {'exit_code': 127, 'output': 'Diagnostic executable unavailable.', 'truncated': False}
-    interface, ssh_port = 'wt0', '22'
+    interface, legacy_interface, ssh_port = 'wt0', None, '22'
     try:
         for line in conf.read_text(errors='replace').splitlines():
             key, _, value = line.strip().partition('=')
             value = value.strip().strip('"\'')
-            if key == 'WAN_INTERFACE' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', value):
-                interface = value
+            if key in ('CONTROL_INTERFACE', 'WAN_INTERFACE') and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', value):
+                if key == 'CONTROL_INTERFACE':
+                    interface = value
+                elif key == 'WAN_INTERFACE':
+                    legacy_interface = value
             elif key == 'SSH_PORT' and re.fullmatch(r'[0-9]{1,5}', value):
                 ssh_port = value
     except OSError:
         pass
-    return {'vpn_interface': interface, 'ssh_port': ssh_port,
+    if interface == 'wt0' and legacy_interface and re.fullmatch(r'(?:wt[0-9]+|netbird[0-9]*)', legacy_interface):
+        interface = legacy_interface
+    return {'control_interface': interface, 'vpn_interface': interface, 'ssh_port': ssh_port,
             'ipv4_input': collect(['/usr/sbin/iptables', '-L', 'INPUT', '-v', '-n', '-x', '--line-numbers']),
             'ipv6_input': collect(['/usr/sbin/ip6tables', '-L', 'INPUT', '-v', '-n', '-x', '--line-numbers']),
             'ipv4_rules': collect(['/usr/sbin/iptables', '-S', 'INPUT']),
@@ -186,7 +191,8 @@ def firmware_updates(run):
 
 def firewall_logging(run, conf=Path('/etc/rsyslog.d')):
     """Inspect logging without exposing credentials or changing traffic rules."""
-    rules = run(['/usr/sbin/iptables', '-S', 'INPUT'], 10)
+    ipv4 = run(['/usr/sbin/iptables', '-S'], 10)
+    ipv6 = run(['/usr/sbin/ip6tables', '-S'], 10)
     service = run(['/usr/bin/systemctl', 'show', 'rsyslog', '--no-pager',
                    '--property=LoadState,ActiveState,SubState,Result'], 10)
     destinations = []
@@ -200,15 +206,17 @@ def firewall_logging(run, conf=Path('/etc/rsyslog.d')):
                     destinations.append(match.group(1))
     except OSError:
         pass
-    output = rules.get('output', '')
-    log_rules = [line[:500] for line in output.splitlines()
-                 if line.startswith('-A INPUT ') and ' -j LOG' in line]
+    def log_rules(result):
+        output = result.get('output', '')
+        return [line[:500] for line in output.splitlines() if ' -j LOG' in line][:64]
+
     properties = {}
     for line in service.get('output', '').splitlines():
         key, _, value = line.partition('=')
         if key in ('LoadState', 'ActiveState', 'SubState', 'Result'):
             properties[key] = value
-    return {'ipv4_input_exit_code': rules.get('exit_code'), 'ipv4_log_rules': log_rules,
+    return {'ipv4_filter_exit_code': ipv4.get('exit_code'), 'ipv4_log_rules': log_rules(ipv4),
+            'ipv6_filter_exit_code': ipv6.get('exit_code'), 'ipv6_log_rules': log_rules(ipv6),
             'rsyslog': properties, 'forwarding_destinations': sorted(set(destinations)),
             'note': 'Read-only inspection; firewall traffic rules were not changed.'}
 

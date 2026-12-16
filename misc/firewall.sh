@@ -20,6 +20,8 @@ fi
 
 # shellcheck disable=SC1090
 source "$CONF"
+source "$(dirname -- "${BASH_SOURCE[0]}")/firewall_interfaces.sh"
+tarasec_resolve_firewall_interfaces
 
 SSH_PORT="${SSH_PORT:-22}"
 SSH_HONEYPOT="${SSH_HONEYPOT:-off}"
@@ -98,13 +100,12 @@ if is_on "$SSH_HONEYPOT"; then
     parse_honeypot_ports
 fi
 
-# A node coexists with the host's NetBird firewall. Insert a rate-limited
-# logging rule before NetBird's terminal overlay DROP, then install the scoped
+# A node coexists with the host's control-route firewall. Insert a rate-limited
+# logging rule before the control interface terminal DROP, then install the scoped
 # input guard that replaces its blanket interface ACCEPT.
 IS_GATEWAY="${IS_GATEWAY:-}"
 if [[ "$IS_GATEWAY" == "0" ]]; then
-    WAN_INTERFACE="${WAN_INTERFACE:-wt0}"
-    [[ "$WAN_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Invalid WAN_INTERFACE" >&2; exit 1; }
+    [[ "$CONTROL_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Invalid CONTROL_INTERFACE" >&2; exit 1; }
     [[ "$MAX_LOGS_PER_MIN" =~ ^[1-9][0-9]*$ && "$MAX_BURSTS" =~ ^[1-9][0-9]*$ ]] || {
         echo "Logging limits must be positive integers" >&2; exit 1;
     }
@@ -114,10 +115,10 @@ if [[ "$IS_GATEWAY" == "0" ]]; then
         "$family" -S NETBIRD-ACL-INPUT >/dev/null 2>&1 || {
             echo "No NetBird ACL chain in $family; refusing to change firewall" >&2; exit 1;
         }
-        "$family" -S INPUT | awk -v iface="$WAN_INTERFACE" '
+        "$family" -S INPUT | awk -v iface="$CONTROL_INTERFACE" '
             $0 == "-A INPUT -i " iface " -j DROP" { found=1 }
             END { exit !found }' || {
-            echo "No terminal NetBird DROP for $WAN_INTERFACE in $family; refusing to change firewall" >&2; exit 1;
+            echo "No terminal control-route DROP for $CONTROL_INTERFACE in $family; refusing to change firewall" >&2; exit 1;
         }
     done
     for family in iptables ip6tables; do
@@ -127,21 +128,23 @@ if [[ "$IS_GATEWAY" == "0" ]]; then
         "$family" -A "$chain" -m limit --limit "${MAX_LOGS_PER_MIN}/min" --limit-burst "$MAX_BURSTS" \
             -j LOG --log-prefix "TARASEC_${NODE}: " --log-level 5
         "$family" -A "$chain" -j RETURN
-        if ! "$family" -C INPUT -i "$WAN_INTERFACE" -j "$chain" 2>/dev/null; then
-            position=$("$family" -S INPUT | awk -v iface="$WAN_INTERFACE" '
+        if ! "$family" -C INPUT -i "$CONTROL_INTERFACE" -j "$chain" 2>/dev/null; then
+            position=$("$family" -S INPUT | awk -v iface="$CONTROL_INTERFACE" '
                 $0 == "-A INPUT -i " iface " -j DROP" { print NR - 1; exit }')
-            "$family" -I INPUT "$position" -i "$WAN_INTERFACE" -j "$chain"
+            "$family" -I INPUT "$position" -i "$CONTROL_INTERFACE" -j "$chain"
         fi
 
     done
     bash "$(dirname -- "${BASH_SOURCE[0]}")/install_vpn_input_guard.sh"
-    echo "Node firewall hook installed before NetBird's terminal DROP (IPv4 and IPv6)."
+    echo "Node firewall hook installed before the control interface terminal DROP (IPv4 and IPv6)."
     exit 0
 fi
 if [[ "$IS_GATEWAY" != "1" ]]; then
     echo "Set IS_GATEWAY=0 or IS_GATEWAY=1 explicitly in $CONF" >&2
     exit 1
 fi
+[[ -n "$WAN_INTERFACE" && "$WAN_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Set WAN_INTERFACE to the physical WAN interface" >&2; exit 1; }
+ip link show "$WAN_INTERFACE" >/dev/null 2>&1 || { echo "Physical WAN interface $WAN_INTERFACE is missing" >&2; exit 1; }
 
 # Validate/build IPv6 before the existing IPv4 setup changes any live rules.
 # Keep the companion file beside this script when deploying misc/.
@@ -177,12 +180,12 @@ fi
 
 IS_GATEWAY="${IS_GATEWAY:-0}"
 LAN_INTERFACE="${LAN_INTERFACE:-wg0}"
-WAN_INTERFACE="${WAN_INTERFACE:-wt0}"
-NETBIRD_CIDR="${NETBIRD_CIDR:-100.68.0.0/16}"
-HOTSPOT_ALLOWED_NETBIRD_NODES="${HOTSPOT_ALLOWED_NETBIRD_NODES:-}"
-HOTSPOT_ALLOWED_NETBIRD_TCP_PORTS="${HOTSPOT_ALLOWED_NETBIRD_TCP_PORTS:-80,443}"
+CONTROL_INTERFACE="${CONTROL_INTERFACE:-wt0}"
+CONTROL_CIDR="${CONTROL_CIDR:-${NETBIRD_CIDR:-100.68.0.0/16}}"
+HOTSPOT_ALLOWED_CONTROL_NODES="${HOTSPOT_ALLOWED_CONTROL_NODES:-${HOTSPOT_ALLOWED_NETBIRD_NODES:-}}"
+HOTSPOT_ALLOWED_CONTROL_TCP_PORTS="${HOTSPOT_ALLOWED_CONTROL_TCP_PORTS:-${HOTSPOT_ALLOWED_NETBIRD_TCP_PORTS:-80,443}}"
 DEMO_NODE="${DEMO_NODE:-0}"
-DEMO_NODES="${DEMO_NODES:-$HOTSPOT_ALLOWED_NETBIRD_NODES}"
+DEMO_NODES="${DEMO_NODES:-$HOTSPOT_ALLOWED_CONTROL_NODES}"
 
 if [ "$IS_GATEWAY" = "1" ]; then
     # A FORWARD policy and forwarding rules are ineffective while the kernel
@@ -214,14 +217,14 @@ if [ -n "${HOTSPOT_IF:-}" ] && ip link show "$HOTSPOT_IF" >/dev/null 2>&1; then
     iptables -A INPUT -i "$HOTSPOT_IF" -p tcp --dport 8080 -j ACCEPT
 fi
 
-# Hotspot clients keep ordinary Internet forwarding, but may only enter the
-# NetBird/simulated-WAN network through explicitly approved demo nodes/ports.
-# WAN_INTERFACE is retained as the historical name for that overlay interface.
+# Hotspot clients keep ordinary Internet forwarding over WAN_INTERFACE, but
+# may reach control-network partners through CONTROL_INTERFACE only on the
+# explicitly approved demo nodes/ports.
 if [ -n "${HOTSPOT_IF:-}" ] &&
    ip link show "$HOTSPOT_IF" >/dev/null 2>&1 &&
-   ip link show "$WAN_INTERFACE" >/dev/null 2>&1; then
+   ip link show "$CONTROL_INTERFACE" >/dev/null 2>&1; then
     IFS=',' read -ra DEMO_NODE_LIST <<< "$DEMO_NODES"
-    IFS=',' read -ra DEMO_TCP_PORTS <<< "$HOTSPOT_ALLOWED_NETBIRD_TCP_PORTS"
+    IFS=',' read -ra DEMO_TCP_PORTS <<< "$HOTSPOT_ALLOWED_CONTROL_TCP_PORTS"
 
     # The existing DBSERVER setting is the app's central HTTP API/control
     # service.  Permit those web requests without advertising the server as a
@@ -231,10 +234,10 @@ if [ -n "${HOTSPOT_IF:-}" ] &&
             PORT="${PORT//[[:space:]]/}"
             [ -z "$PORT" ] && continue
             if ! valid_port "$PORT"; then
-                echo "Invalid HOTSPOT_ALLOWED_NETBIRD_TCP_PORTS entry: $PORT" >&2
+                echo "Invalid HOTSPOT_ALLOWED_CONTROL_TCP_PORTS entry: $PORT" >&2
                 exit 1
             fi
-            iptables -A FORWARD -i "$HOTSPOT_IF" -o "$WAN_INTERFACE" \
+            iptables -A FORWARD -i "$HOTSPOT_IF" -o "$CONTROL_INTERFACE" \
                 -d "$DBSERVER" -p tcp --dport "$PORT" -j ACCEPT
         done
     fi
@@ -246,20 +249,20 @@ if [ -n "${HOTSPOT_IF:-}" ] &&
             PORT="${PORT//[[:space:]]/}"
             [ -z "$PORT" ] && continue
             if ! valid_port "$PORT"; then
-                echo "Invalid HOTSPOT_ALLOWED_NETBIRD_TCP_PORTS entry: $PORT" >&2
+                echo "Invalid HOTSPOT_ALLOWED_CONTROL_TCP_PORTS entry: $PORT" >&2
                 exit 1
             fi
-            iptables -A FORWARD -i "$HOTSPOT_IF" -o "$WAN_INTERFACE" \
+            iptables -A FORWARD -i "$HOTSPOT_IF" -o "$CONTROL_INTERFACE" \
                 -d "$NODE_IP" -p tcp --dport "$PORT" -j ACCEPT
         done
     done
 
-    iptables -A FORWARD -i "$HOTSPOT_IF" -o "$WAN_INTERFACE" \
-        -d "$NETBIRD_CIDR" \
+    iptables -A FORWARD -i "$HOTSPOT_IF" -o "$CONTROL_INTERFACE" \
+        -d "$CONTROL_CIDR" \
         -m limit --limit "${MAX_LOGS_PER_MIN}/min" --limit-burst "$MAX_BURSTS" \
-        -j LOG --log-prefix "TARASEC_HS_NB_DENIED: " --log-level 5
-    iptables -A FORWARD -i "$HOTSPOT_IF" -o "$WAN_INTERFACE" \
-        -d "$NETBIRD_CIDR" -j DROP
+        -j LOG --log-prefix "TARASEC_HS_CONTROL_DENIED: " --log-level 5
+    iptables -A FORWARD -i "$HOTSPOT_IF" -o "$CONTROL_INTERFACE" \
+        -d "$CONTROL_CIDR" -j DROP
 fi
 
 if is_on "$SSH_RECOVERY_PROTECT" && [ -n "$SSH_RECOVERY_SOURCES" ]; then
