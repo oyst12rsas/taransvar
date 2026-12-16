@@ -38,7 +38,7 @@ elif name=='ip6tables-restore':
             for name in ['wg', 'ip6tables', 'ip6tables-restore']:
                 (folder / name).symlink_to(command)
             env = os.environ | dict(PATH=str(folder)+':'+os.environ['PATH'],
-                CAPTURE=str(folder/'capture'), WAN_INTERFACE='wt0', SSH_PORT='5822',
+                CAPTURE=str(folder/'capture'), CONTROL_INTERFACE='wt0', SSH_PORT='5822',
                 ALLOW_WEB='1', ALLOW_PING='0', TCP_PORTS='514', UDP_PORTS='5551,5552',
                 SSH_ALLOWED_SOURCES='100.68.10.7', SSH_ALLOWED_IPV6_SOURCES='',
                 IPV6_TRANSPORT_UDP_PORTS='',
@@ -132,7 +132,7 @@ tarasec_ipv6_apply
 
     def test_invalid_config_and_failed_validation_never_apply(self):
         for values in [dict(TCP_PORTS='99999'),dict(UDP_PORTS='bad'),
-                dict(SSH_ALLOWED_IPV6_SOURCES='100.68.10.7'),dict(WAN_INTERFACE='wt0 injected')]:
+                dict(SSH_ALLOWED_IPV6_SOURCES='100.68.10.7'),dict(CONTROL_INTERFACE='wt0 injected')]:
             result,captured=self.generate(**values)
             self.assertNotEqual(result.returncode,0)
             self.assertEqual(captured,[])
@@ -145,7 +145,10 @@ tarasec_ipv6_apply
         script=(ROOT/'misc/firewall.sh').read_text()
         self.assertLess(script.index('tarasec_ipv6_prepare'),script.index('iptables -F'))
         self.assertLess(script.index('tarasec_ipv6_apply'),script.index('netfilter-persistent save'))
-        self.assertLess(script.index('Node firewall logging installed'),script.index('source "$(dirname'))
+        self.assertLess(script.index('SSH_GOOGLE_REOPEN_ENABLED'),script.index('iptables -F'))
+        self.assertLess(script.index('flock -x 9'),script.index('iptables -F'))
+        self.assertLess(script.index('ssh_google_window.reconcile()'),script.index('netfilter-persistent save'))
+        self.assertLess(script.index('Node firewall hook installed before the control interface terminal DROP'),script.index('source "$(dirname -- "${BASH_SOURCE[0]}")/firewall_ipv6.sh"'))
         self.assertLess(script.index('if [[ "$IPV6_ONLY" == 1 ]]'),script.index('iptables -F'))
         isolated=script.split('if [[ "$IPV6_ONLY" == 1 ]]',1)[1].split('fi',1)[0]
         self.assertIn('tarasec_ipv6_apply',isolated)

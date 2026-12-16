@@ -10,6 +10,12 @@ from pathlib import Path
 
 
 HISTORY_LIMIT = 200
+# The issue list travels in the minute status report, which central and local
+# servers store in TEXT columns (64 KiB). Without a receipt (a DB server reports
+# only to itself) unacknowledged history never shrinks, so the report is bounded
+# here: history beyond the budget is sent after the earlier events are receipted.
+REPORT_HISTORY_BYTES = 12000
+REPORT_ISSUE_BYTES = 40000
 AI_ACTION = 'send_inhouse_ai'
 # Every case ends solved or with the owner (a human). "with_owner": the AI could
 # not take it further, so it is the owner's; the AI is not asked about it again.
@@ -17,13 +23,24 @@ AI_ACTION = 'send_inhouse_ai'
 # that is a new issue with a new incarnation and its own history.
 OWNER_STATES = ('with_owner', 'settled')
 CLOSED_STATES = ('solved', 'settled')
-AI_ROUND_LIMIT = 4          # assessments of one issue before it goes to the owner
-AI_REPORT_LIMIT = 2         # "report" answers while the issue is still detected
+# Owner rule: every assessment of an issue ends in a fix (verified by a fresh check),
+# a request for one more check, or escalation. A "report" fixes nothing, so it is an
+# escalation. Complex issues may take many assessments, but each must bring something
+# new; going round in circles goes to the owner.
+NO_PROGRESS_LIMIT = 2       # assessments in a row that try nothing new
+AI_ROUND_CEILING = 10       # safety net: a person looks after this many, progress or not
+AI_REPORT_LIMIT = 1         # a "report" on the selected issue hands it over
 NO_MODEL_CALL = ('model_budget_deferred', 'escalation_budget_deferred')
 # Outcomes of a finished assessment of the selected issue; other statuses are not a round.
 ASSESSED = ('reported', 'needs_escalation', 'model_stalled', 'blocked', 'command_failed', 'procedure_failed',
             'resource_failed', 'command_executed', 'procedure_ok', 'resource_ok', 'command_blocked_by_owner',
             'command_approval_unavailable', 'awaiting_approval', 'deferred_activity_or_unknown')
+OWNER_WAIT = ('awaiting_approval', 'command_running')   # someone else must act first
+# Rounds that wait for others or for quiet time: neither progress nor circling.
+NEUTRAL = OWNER_WAIT + ('deferred_activity_or_unknown',)
+# Outcomes where a step really ran on the node.
+ACTED = ('command_executed', 'command_failed', 'procedure_ok', 'procedure_failed', 'resource_ok', 'resource_failed')
+TRIED_LIMIT = 64
 WAITING_FOR_RESULT = ('command_executed', 'procedure_ok', 'resource_ok', 'awaiting_approval',
                       'deferred_activity_or_unknown', 'command_running')
 
@@ -71,21 +88,131 @@ def owner_cases(state):
                   key=lambda item: (item.get('handed_at', 0), item['key']))
 
 
-def handoff_reason(item, status, feedback=None):
+def round_steps(state):
+    """Fingerprints of what this assessment tried: steps that ran, and diagnostics it collected.
+
+    Hashes only (argv may hold sensitive data). A step counts once per issue: trying
+    it again, or collecting the same diagnostic again, is not progress.
+    """
+    steps = []
+    if state.get('status') in ACTED:
+        decision = state.get('issue_decision') or {}
+        result = state.get('last_action_result') or {}
+        step = dict(action=decision.get('action') or result.get('action'), argv=decision.get('argv'),
+                    procedure=decision.get('procedure'), operation=result.get('operation'))
+        steps.append('step:' + hashlib.sha256(json.dumps(step, sort_keys=True).encode()).hexdigest()[:16])
+    started = state.get('last_model_attempt_at')
+    for name, entry in sorted((state.get('diagnostics') or {}).items()):
+        stamp = entry.get('checked_at') if isinstance(entry, dict) else None
+        if isinstance(started, (int, float)) and isinstance(stamp, (int, float)) and stamp >= started:
+            steps.append('diagnostic:' + str(name)[:80])
+    return steps
+
+
+# Planned fixes. The issue catalog can say a fix is on its way: "handled_by":
+# "nightly_upgrade" or "fixed_in_release": N. The node then waits for it, asking
+# nobody, using only its own upgrade records (state['update_facts'], written by
+# operations_upgrade on units with managed upgrades). No AI decides to wait.
+NIGHTLY_WAIT = 26 * 3600          # no nightly run in this time: stop waiting
+RELEASE_WAIT = 14 * 86400         # the named release has not arrived: stop waiting
+SETTLE_AFTER_UPDATE = 3600        # after an update, give the checks an hour
+CAME_BACK_DAYS = 7
+
+
+def waiting_for(item, facts, now):
+    """What a planned fix is waiting for (fixed text), or None when nobody should wait."""
+    plan = item.get('planned_fix') or {}
+    if not plan or item.get('planned_fix_missed') or not facts.get('managed'):
+        return None
+    started = item.get('wait_started_at', now)
+    release, wanted = facts.get('release'), plan.get('fixed_in_release')
+    if wanted and isinstance(release, int) and release < wanted:
+        return ('Waiting for release ' + str(wanted) + ' (this unit runs ' + str(release)
+                + '), which fixes this.') if now - started < RELEASE_WAIT else None
+    last = facts.get('last_update_at')
+    if not isinstance(last, (int, float)) or last < item.get('discovered_at', now):
+        if plan.get('handled_by') == 'nightly_upgrade' and now - started < NIGHTLY_WAIT:
+            return "Waiting for tonight's upgrade, which fixes this."
+        return None
+    if now - last < SETTLE_AFTER_UPDATE:
+        return 'Checking again after the upgrade that should have fixed this.'
+    return None
+
+
+def update_since(item, facts):
+    """An update was installed after the case went to the owner (and it is the fixing release, if named)."""
+    last, handed = facts.get('last_update_at'), item.get('handed_at')
+    if not isinstance(last, (int, float)) or not isinstance(handed, (int, float)) or last <= handed:
+        return False
+    wanted = (item.get('planned_fix') or {}).get('fixed_in_release')
+    return not wanted or (isinstance(facts.get('release'), int) and facts['release'] >= wanted)
+
+
+def plan_tick(state, now=None):
+    """Apply planned fixes and owner-only entries to every open issue. Called each tick."""
+    now = time.time() if now is None else now
+    facts = state.get('update_facts') or {}
+    for item in state.get('issues', {}).values():
+        status = item.get('status')
+        if status in CLOSED_STATES:
+            continue
+        if status == 'with_owner':
+            gone = item.get('undetected_at')
+            if (item.get('detected') is False and isinstance(gone, (int, float)) and now - gone >= SETTLE_AFTER_UPDATE
+                    and update_since(item, facts)):
+                item.update(status='solved', solved_at=now, closed_by_update_at=now, next_action_at=None,
+                            blocker=None, checked_at=now)
+                event(item, 'closed_by_update', now, {'release': facts.get('release'),
+                      'note': 'An update installed after the handover fixed this; closed automatically.'})
+            continue
+        waiting = waiting_for(item, facts, now)
+        if waiting:
+            if not item.get('waiting_for'):
+                item.setdefault('wait_started_at', now)
+                event(item, 'waiting_for_fix', now, waiting)
+            item.update(waiting_for=waiting, status='pending', next_action_at=None)
+            continue
+        if item.pop('waiting_for', None):
+            # The planned fix came and went: never wait for the same thing again.
+            item['planned_fix_missed'] = True
+            item['next_action_at'] = now
+            event(item, 'planned_fix_missed', now, 'The planned fix did not clear this; it goes on as usual.')
+        if item.get('action') == 'send_to_owner':
+            item['proposed_action'] = item.get('owner_handling') or item.get('proposed_action')
+            hand_to_owner(item, now, 'Nothing on this unit is allowed to fix this: it needs a person.'
+                          + (' The planned fix did not clear it.' if item.get('planned_fix_missed') else ''),
+                          {'proposed_action': item.get('proposed_action')})
+
+
+def handoff_reason(item, status, feedback=None, steps=()):
     """Why the selected issue now goes to the owner, or None while the AI may continue.
 
-    Fixed text only (plus the worker's own fixed feedback): model text never leaves the node.
+    The AI may take as many assessments as a complex issue needs, as long as each one
+    tries something new (a step or diagnostic not tried on this issue before). Fixed
+    text only (plus the worker's own fixed feedback): model text never leaves the node.
     """
     if status == 'needs_escalation':
         return 'The AI escalated and no other AI is configured to take it' + (': ' + str(feedback)[:300] if feedback else '.')
     if status not in ASSESSED:
         return None
-    item['ai_rounds'] = item.get('ai_rounds', 0) + 1
     if status == 'reported':
+        item['ai_rounds'] = item.get('ai_rounds', 0) + 1
         item['ai_reports'] = item.get('ai_reports', 0) + 1
         if item['ai_reports'] >= AI_REPORT_LIMIT:
-            return 'The AI has reported on this ' + str(item['ai_reports']) + ' times and it is still there.'
-    if item['ai_rounds'] >= AI_ROUND_LIMIT and status not in WAITING_FOR_RESULT:
+            return 'The AI found no permitted way to fix this and handed it to you.'
+    if status in NEUTRAL:
+        return None   # waiting for an approval, a running command or quiet time
+    if status != 'reported':
+        item['ai_rounds'] = item.get('ai_rounds', 0) + 1
+    tried = item.setdefault('ai_tried', [])
+    new = [step for step in steps if step not in tried]
+    tried.extend(new)
+    del tried[:-TRIED_LIMIT]
+    item['ai_idle_rounds'] = 0 if new else item.get('ai_idle_rounds', 0) + 1
+    if item['ai_idle_rounds'] >= NO_PROGRESS_LIMIT:
+        return ('The AI has assessed this ' + str(item['ai_rounds']) + ' times; the last '
+                + str(item['ai_idle_rounds']) + ' tried nothing new, so it is going round in circles.')
+    if item['ai_rounds'] >= AI_ROUND_CEILING:
         return 'The AI has assessed this ' + str(item['ai_rounds']) + ' times without solving it.'
     return None
 
@@ -117,6 +244,10 @@ def observe(state, category, findings, now=None, complete=True):
             # Settled by the owner and found again: a new issue, with its own history.
             item = issues[identity] = new_issue(identity, description, now, category,
                                                 'Found again after the owner settled it: ' + description)
+        elif item['status'] == 'solved' and now - item.get('closed_by_update_at', -10 ** 12) < CAME_BACK_DAYS * 86400:
+            # An update fixed it and it is back: the AI is not asked about it again.
+            item.update(solved_at=None, detected=True)
+            hand_to_owner(item, now, 'It came back after an update had fixed it.')
         elif item['status'] == 'solved':
             item.update(status='open', solved_at=None, next_action_at=now)
             event(item, 'reopened', now, description)
@@ -124,6 +255,7 @@ def observe(state, category, findings, now=None, complete=True):
             event(item, 'detected_again', now, description)
         if item['status'] == 'with_owner':
             item['detected'] = True
+            item.pop('undetected_at', None)
         item.update(description=description, last_seen_at=now, checked_at=now, verification_checked_at=now)
     for identity, item in issues.items():
         if not complete or not identity.startswith(category + ':') or identity.split(':', 1)[1] in findings:
@@ -131,12 +263,13 @@ def observe(state, category, findings, now=None, complete=True):
         if item['status'] == 'with_owner':
             # Only the owner closes a case they have: note that the check no longer finds it.
             if item.get('detected', True):
-                item.update(detected=False, checked_at=now, verification_checked_at=now)
+                item.update(detected=False, undetected_at=now, checked_at=now, verification_checked_at=now)
                 event(item, 'no_longer_detected', now, 'Fresh ' + category + ' check no longer detects the issue; the owner can settle it.')
             continue
         if item['status'] not in CLOSED_STATES:
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
                         blocker=None)
+            item.pop('waiting_for', None)
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
 
 
@@ -318,7 +451,7 @@ def progress(state, now=None):
         selected = state.get('active_issue_key') in (None, item['key'])
         item['progress_fingerprint'] = digest
         if selected and state.get('active_issue_key') == item['key']:
-            reason = handoff_reason(item, status, state.get('decision_feedback'))
+            reason = handoff_reason(item, status, state.get('decision_feedback'), round_steps(state))
             if reason:
                 # The AI's last reasoning stays local (operations_agent.py --cases).
                 item['ai_last_reason'] = str(state.get('summary') or '')[:1000]
@@ -354,7 +487,7 @@ def report(state, acknowledgements=None):
         acknowledgements = {}
     result = []
     for item in state.get('issues', {}).values():
-        public = {k: v for k, v in item.items() if k not in ('commands', 'progress_fingerprint', 'history', 'ai_last_reason')}
+        public = {k: v for k, v in item.items() if k not in ('commands', 'progress_fingerprint', 'history', 'ai_last_reason', 'ai_tried')}
         ack = acknowledgements.get(item.get('incarnation'), 0)
         if isinstance(ack, str) and ack.isascii() and ack.isdigit() and len(ack) <= 20:
             ack = int(ack)
@@ -378,6 +511,12 @@ def report(state, acknowledgements=None):
             'firewall_logging': 'Repeat the local firewall and rsyslog check and confirm the required logging path is active.',
             'upgrade_task': 'Wait for the next daily upgrade run and confirm it no longer withholds the task.',
             'issue_catalog': 'Fix the local issue catalog and confirm the next agent run loads it.'}.get(item.get('verification'), 'Repeat the original check.')
+        if item.get('waiting_for') and item['status'] not in CLOSED_STATES + ('with_owner',):
+            public['status_explanation'] = item['waiting_for'] + ' Nobody needs to act.'
+        elif item.get('action') == 'ignore' and item['status'] not in CLOSED_STATES:
+            public['status_explanation'] = 'Nothing to do on this unit' + (': ' + item['ignore_reason'] if item.get('ignore_reason') else '.')
+        elif item.get('closed_by_update_at') and item['status'] == 'solved':
+            public['status_explanation'] = 'An update fixed this; it was closed automatically.'
         if item['status'] == 'with_owner':
             public['verification_needed'] = ('Settle it in Gatekeeper (Issues) or with operations_agent.py --settle '
                                              + item['key'] + ' when it is done.')
@@ -389,4 +528,26 @@ def report(state, acknowledgements=None):
         public['last_attempt'] = next((e['detail'] for e in reversed(item.get('history', [])) if e['kind'] == 'progress'), None)
         public['command_executable'] = item.get('commands', [None])[0] if item.get('commands') else None
         result.append(public)
-    return sorted(result, key=lambda x: (not bool(x['history']), x['status'] in CLOSED_STATES, x['discovered_at']))[:64]
+    return bounded_report(sorted(result, key=lambda x: (not bool(x['history']), x['status'] in CLOSED_STATES, x['discovered_at']))[:64])
+
+
+def bounded_report(ordered):
+    """Keep the report within its byte budget; open cases win over closed ones."""
+    def size(value):
+        return len(json.dumps(value, default=str)) + 1
+    history_used = issues_used = 0
+    kept = set()
+    for public in sorted(ordered, key=lambda x: x['status'] in CLOSED_STATES):
+        pending, public['history'], spent = public['history'], [], 0
+        for entry in pending:
+            # A receipt acknowledges up to an event id, so only a prefix may be sent.
+            if history_used + spent + size(entry) > REPORT_HISTORY_BYTES:
+                break
+            public['history'].append(entry)
+            spent += size(entry)
+        if kept and issues_used + size(public) > REPORT_ISSUE_BYTES:
+            continue
+        kept.add(id(public))
+        history_used += spent
+        issues_used += size(public)
+    return [public for public in ordered if id(public) in kept]

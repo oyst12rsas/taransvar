@@ -215,18 +215,18 @@ fresh assessment stops reporting it.
 
 For a broad VPN INPUT finding the model uses the read-only `firewall_input`
 diagnostic: IPv4/IPv6 INPUT rules with packet counters, `iptables -S INPUT`,
-TCP/UDP listeners and the configured `WAN_INTERFACE` and `SSH_PORT`. It then
+TCP/UDP listeners and the configured `CONTROL_INTERFACE` and `SSH_PORT`. It then
 proposes the narrowing as commands, one per step, each with the exact restore
 command as its recovery plan:
 
-1. insert explicit ACCEPT rules on the VPN interface for the ports that carry traffic;
+1. insert explicit ACCEPT rules on the control interface for the ports that carry traffic;
 2. delete the exact `-A INPUT -i <interface> -j ACCEPT` rule (IPv4 and IPv6 separately);
 3. set the IPv6 INPUT policy to DROP once the explicit IPv6 rules exist;
 4. persist with `netfilter-persistent save`.
 
 Every command goes through command approvals (`docs/OPERATIONS_COMMAND_APPROVALS.md`),
 so the operator approves each step. Risk alone is not a reason to report a
-blocker, because leaving the VPN interface fully open is also a risk. Chain
+blocker, because leaving the control interface fully open is also a risk. Chain
 flushes stay blocked by the base rule pack, and rules must not bypass the SSH
 gate chains for `SSH_PORT`. The command action exists only where commands
 are enabled (demo mode). In other modes the worker cannot run these steps, and
@@ -711,14 +711,37 @@ Owner rule: a node never keeps asking the AI about the same issue. An issue the
 AI cannot finish goes to the owner, the AI is not asked about it again, and only
 the owner closes it.
 
+- **Every assessment ends in one of three ways:** a fix with a permitted
+  action (a fresh check then closes the issue), a request for one more relevant
+  check, or escalation with the exact change a person should make. A "report"
+  fixes nothing, so it counts as an escalation.
 - **With the owner (`with_owner`).** The selected issue goes to the owner when
-  the AI escalates and no paid tier is configured (`needs_escalation`), when the
-  AI answers `report` a second time while the issue is still detected, or after
-  4 finished assessments without a fix. Ticks without a model answer
-  (cooldown, budget) are not counted, and nothing is handed over while a
-  command result or an approval is awaited. The handover note is fixed text
+  the AI escalates and no paid tier is configured (`needs_escalation`), when it
+  answers `report`, or when it goes round in circles: 2 assessments in a row
+  that try nothing new (no step or diagnostic it has not already tried on this
+  issue; the same fix "succeeding" again while the problem stays is not new).
+  A complex issue may take as many assessments as it needs while each one makes
+  progress, up to a safety net of 10, after which a person looks at it. Waiting
+  for an approval, a running command or quiet time counts neither way. Ticks
+  without a model answer
+  (cooldown, budget) are not counted, and nothing is handed over while a command
+  is running or an approval is awaited. The handover note is fixed text
   (why it was handed over); the AI's last reasoning stays on the node and is
   shown by `operations_agent.py --cases`.
+- **Planned fixes: wait instead of asking.** When the issue catalog says a fix is
+  already on its way (`handled_by: nightly_upgrade` or `fixed_in_release: N`), a
+  unit with managed upgrades waits for it and asks nobody. The card says what it is
+  waiting for. The node decides from its own records (release number, when the
+  last update finished), never from model text. Still there an hour after that
+  update, or no update within a day (a release within 14 days): it goes on as
+  usual, and never waits for the same thing twice.
+- **Straight to the owner.** Catalog entries with `send_to_owner` (work done by
+  hand, firmware, updates the nightly run left behind) skip the AI: it has no
+  permitted action for them. The case carries the catalog's instructions.
+- **Closed by an update.** A case with the owner closes itself when an update
+  installed after the handover (the named release, if any) made the check stop
+  finding it for an hour. Gone without any update: still the owner's call. Back
+  within 7 days of such a close: straight to the owner, not the AI.
 - **What the owner sees.** The red "Needs intervention" dot and the app's issue
   list show every case with the owner, whatever its age, until it is settled.
   Gatekeeper's Issues page lists them first.

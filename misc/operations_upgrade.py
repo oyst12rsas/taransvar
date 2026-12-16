@@ -55,9 +55,44 @@ def read_notice(path, now):
     return result
 
 
+def update_facts(trusted, now):
+    """What the node's own upgrade records say: release and when an update last finished.
+
+    Used to wait for a planned fix and to close owner cases an update fixed. A release
+    run counts once it finished (verified, pending or failed); a nightly OS package run
+    once it finished. Unreadable records: no facts, so nothing waits.
+    """
+    facts = {'managed': True, 'release': None, 'last_update_at': None}
+    try:
+        state = json.loads(trusted(MANAGED_STATE).read_text())
+    except (OSError, ValueError):
+        return facts
+    times = []
+    release = state.get('managed_upgrade') if isinstance(state, dict) else None
+    if isinstance(release, dict) and release.get('status') in ('verified', 'pending', 'failed'):
+        times.append(release.get('checked_at'))
+    packages = state.get('os_packages') if isinstance(state, dict) else None
+    if isinstance(packages, dict):
+        times.append(packages.get('finished_at'))
+    times = [t for t in times if type(t) in (int, float) and 0 <= t <= now + 60]
+    facts['last_update_at'] = max(times) if times else None
+    try:
+        version = json.loads(trusted(SOFTWARE).read_text()).get('version')
+        facts['release'] = version if type(version) is int else None
+    except (OSError, ValueError, AttributeError):
+        pass
+    return facts
+
+
 def maintain(state, policy, now, run, trusted, quiet, persist, record):
+    if not MANAGED.is_file():
+        state.pop('update_facts', None)
     if MANAGED.is_file():
         state['upgrade'] = {'status': 'managed_daily', 'reason': 'Standing daily policy and central staged rollout control upgrades'}
+        state['update_facts'] = update_facts(trusted, now)
+        # A managed unit no longer follows DB upgrade notices; retire issues raised from
+        # them before enrollment (owner cases are marked no longer detected).
+        observe(state, 'upgrade', {}, now)
         try:
             withheld = withheld_tasks(trusted(MANAGED_STATE), now)
         except (OSError, ValueError, TypeError, AttributeError):

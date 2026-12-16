@@ -3,6 +3,7 @@ import sys
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parents[1] / 'misc'))
 import importlib.util
 import io
+import subprocess
 import re
 from pathlib import Path
 import tempfile
@@ -38,6 +39,31 @@ class UpgradeTests(unittest.TestCase):
         self.installed.stop()
         self.uid.stop(); self.mode.stop(); self.state.stop(); self.tmp.cleanup()
 
+
+    def test_configure_ssh_auth_applies_only_ssh_auth_even_on_managed_unit(self):
+        # Managed units withhold ssh-auth and refuse --interactive; this is the owner's way in.
+        calls = []
+        def apply(name, directory, **kw):
+            calls.append(name); return {'changed': True}
+        with patch.object(u, 'apply_feature', side_effect=apply), patch('sys.stdin.isatty', return_value=True), \
+                patch('sys.stdout', new=io.StringIO()) as out:
+            self.assertEqual(u.main(['upgrade', '--configure-ssh-auth']), 0)
+        self.assertEqual(calls, ['ssh-auth'])
+        self.assertIn('requires both key and account password', out.getvalue())
+
+    def test_configure_ssh_auth_postponed_returns_nonzero(self):
+        with patch.object(u, 'apply_feature', side_effect=u.FeaturePostponed('postponed')), \
+                patch('sys.stdin.isatty', return_value=True), patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.main(['upgrade', '--configure-ssh-auth']), 1)
+
+    def test_configure_ssh_auth_needs_a_terminal_and_stands_alone(self):
+        for argv, tty in ((['upgrade', '--configure-ssh-auth'], False),
+                          (['upgrade', '--configure-ssh-auth', '--mode', 'demo'], True),
+                          (['upgrade', '--configure-ssh-auth', '--standalone'], True)):
+            with patch.object(u, 'apply_feature') as apply, patch('sys.stdin.isatty', return_value=tty), \
+                    patch('sys.stderr', new=io.StringIO()), self.assertRaises(SystemExit):
+                u.main(argv)
+            apply.assert_not_called()
 
     def test_automatic_role_detection_uses_installed_db_and_explicit_gateway_flag(self):
         config=self.root/'etc/tarasecfw.conf';config.parent.mkdir(parents=True)
@@ -144,6 +170,40 @@ class UpgradeTests(unittest.TestCase):
             else:
                 reload=next(i for i,c in enumerate(commands) if c[:2]==['systemctl','reload'])
                 self.assertLess(arm,reload)
+
+    def test_ssh_auth_confirmed_login_is_kept_when_transient_service_is_gone(self):
+        # On gouda, stopping the rollback timer unloaded its never-started service; the
+        # following "systemctl stop <service>" failed, and the error ran the rollback.
+        target=self.root/'ssh'/'kept.conf'; target.parent.mkdir(exist_ok=True); target.write_text('# previous\n')
+        before={'authenticationmethods':'any'}
+        after={'authenticationmethods':'publickey,password','pubkeyauthentication':'yes','passwordauthentication':'yes'}
+        commands=[]
+        def runner(argv, **kwargs):
+            argv=[str(x) for x in argv]; commands.append(argv)
+            if argv[:2]==['systemctl','stop'] and argv[2].endswith('.service') and kwargs.get('check',True):
+                raise subprocess.CalledProcessError(5, argv)
+            if argv[:2]==['systemctl','show'] and argv[2].endswith('.timer'):
+                return Mock(stdout='inactive\n', returncode=0)
+            return Mock(stdout='ubuntu P today 0 99999 7 -1' if argv[0]=='passwd' else 'loaded\n', returncode=0)
+        with patch.object(u,'SSH_AUTH_TARGET',target), patch.object(u,'run',side_effect=runner), \
+                patch.object(u,'ssh_auth_policy',side_effect=[before, after, after]), patch.object(u.pwd,'getpwnam'), \
+                patch('builtins.input',return_value='ubuntu'), patch.object(u,'confirm_verified'), patch('sys.stdout',new=io.StringIO()):
+            result=u.require_ssh_key_password(self.root/'backup-kept')
+        self.assertTrue(result['new_login_confirmed'])
+        self.assertFalse(any(c[0]=='/bin/sh' for c in commands), 'confirmed policy must not be rolled back')
+
+    def test_ssh_auth_refuses_to_confirm_while_rollback_still_armed(self):
+        target=self.root/'ssh'/'armed.conf'; target.parent.mkdir(exist_ok=True); target.write_text('# previous\n')
+        before={'authenticationmethods':'any'}
+        after={'authenticationmethods':'publickey,password','pubkeyauthentication':'yes','passwordauthentication':'yes'}
+        def runner(argv, **kwargs):
+            argv=[str(x) for x in argv]
+            if argv[:2]==['systemctl','show'] and argv[2].endswith('.timer'): return Mock(stdout='active\n', returncode=0)
+            return Mock(stdout='ubuntu P today 0 99999 7 -1' if argv[0]=='passwd' else 'loaded\n', returncode=0)
+        with patch.object(u,'SSH_AUTH_TARGET',target), patch.object(u,'run',side_effect=runner), \
+                patch.object(u,'ssh_auth_policy',side_effect=[before, after, after]), patch.object(u.pwd,'getpwnam'), \
+                patch('builtins.input',return_value='ubuntu'), patch.object(u,'confirm_verified'), patch('sys.stdout',new=io.StringIO()):
+            with self.assertRaises(ValueError): u.require_ssh_key_password(self.root/'backup-armed')
 
     def test_ssh_auth_custom_policy_and_locked_password_never_mutate(self):
         for status, methods in [('ubuntu L today', 'any'), ('ubuntu P today', 'publickey')]:

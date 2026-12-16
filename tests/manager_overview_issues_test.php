@@ -25,4 +25,9 @@ checkOverview(in_array('Status reporting', array_column($stale, 'label'), true),
 checkOverview(managerOverviewIssues(array('knl'=>'1','lnk'=>'1','cron'=>1), 10) !== null, 'Healthy status gives a list, not null');
 $overview = file_get_contents(__DIR__.'/../html/script/managerOverview.php');
 checkOverview(strpos($overview, "\$local['issues'] = \$local['status'] ? managerOverviewIssues(") !== false, 'Overview must send issues');
+// A ready test unit waiting for others is information: green on the page, not sent to the app.
+checkOverview(unitIssueColor('green') === 'green', 'A green row has a green dot, not a warning dot');
+checkOverview(unitIssueColor('red') === 'red' && unitIssueColor('yellow') === '#9a6b00', 'Red and yellow keep their colours');
+$overviewSource = file_get_contents(__DIR__.'/../html/script/managerOverviewIssues.php');
+checkOverview(strpos($overviewSource, "=== 'green') continue;") !== false, 'Green rows are not sent to the app as issues');
 echo "Manager overview issue checks passed.\n";

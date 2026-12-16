@@ -659,6 +659,82 @@ def manual_promotion_wait(decision, offered):
     return reason == 'Eligible pinned release' and decision.get('target_revision') != offered
 
 
+# OS packages are installed at the start of the nightly window, before the TaraSec release,
+# so apt/needrestart service restarts never collide with a release or its health checks.
+# Ubuntu's own apt-daily-upgrade.timer is switched off on managed units for the same reason.
+OS_PACKAGES_INTERVAL = 20 * 3600
+APT = '/usr/bin/apt-get'
+APT_OPTIONS = ('-q', '-y', '-o', 'DPkg::Lock::Timeout=300', '-o', 'Dpkg::Options::=--force-confdef',
+               '-o', 'Dpkg::Options::=--force-confold')
+UPGRADED = re.compile(r'^(\d+) upgraded, (\d+) newly installed, (\d+) to remove and (\d+) not upgraded', re.M)
+
+
+def record_os_packages(result):
+    """Keep the nightly package result next to the release result (state and software.json)."""
+    with (STATE.parent/'receipt.lock').open('w') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {'features': {}, 'history': []}
+        state['os_packages'] = result
+        atomic(STATE, state)
+        software = STATE.parent/'software.json'
+        data = json.loads(software.read_text()) if software.exists() else {}
+        data['os_packages'] = result
+        atomic(software, data, 0o644)
+
+
+def ubuntu_upgrade_timer_off():
+    """Managed units install packages in the nightly window, not at Ubuntu's own time."""
+    unit = 'apt-daily-upgrade.timer'
+    probe = subprocess.run(['systemctl', 'is-enabled', unit], capture_output=True, text=True)
+    if probe.stdout.strip() in ('enabled', 'static', 'enabled-runtime'):
+        subprocess.run(['systemctl', 'disable', '--now', unit], capture_output=True, text=True)
+
+
+def os_packages(policy, manual=False, now=None):
+    """Install pending OS package updates once a day, first thing in the nightly run.
+
+    Never removes packages and keeps local configuration files. A failure is recorded and
+    shown, never raised: the TaraSec release still runs. Returns the result, or None when
+    nothing was due (or the owner switched it off with "os_packages": false).
+    """
+    if policy.get('os_packages') is False or os.geteuid() != 0: return None
+    now = time.time() if now is None else now
+    try: last = json.loads(STATE.read_text()).get('os_packages', {}) if STATE.exists() else {}
+    except ValueError: last = {}
+    tried = last.get('attempted_at') if isinstance(last, dict) else None
+    if not manual and type(tried) in (int, float) and 0 <= now - tried < OS_PACKAGES_INTERVAL: return None
+    if not manual:
+        try:
+            if not quiet(policy): return None
+        except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError):
+            return None  # no activity evidence: try again on the next run
+    ubuntu_upgrade_timer_off()
+    env = dict(os.environ, DEBIAN_FRONTEND='noninteractive', NEEDRESTART_MODE='a', APT_LISTCHANGES_FRONTEND='none')
+    result = {'attempted_at': now}
+    # The minute health check skips while this lock is held: needrestart restarts services.
+    with (STATE.parent/'upgrade.lock').open('w') as lock:
+        wait_for_lock(lock)
+        try:
+            refresh = subprocess.run([APT, *APT_OPTIONS, 'update'], env=env, capture_output=True, text=True, timeout=600)
+            if refresh.returncode:
+                result.update(status='failed', reason='apt-get update failed', exit_code=refresh.returncode)
+            else:
+                upgrade = subprocess.run([APT, *APT_OPTIONS, '--with-new-pkgs', 'upgrade'], env=env,
+                                         capture_output=True, text=True, timeout=1800)
+                counts = UPGRADED.search(upgrade.stdout or '')
+                if counts:
+                    result.update(upgraded=int(counts.group(1)) + int(counts.group(2)), held_back=int(counts.group(4)))
+                result.update(status='ok' if upgrade.returncode == 0 else 'failed', exit_code=upgrade.returncode)
+                if upgrade.returncode: result['reason'] = 'apt-get upgrade failed'
+        except (OSError, subprocess.SubprocessError) as error:
+            result.update(status='failed', reason=type(error).__name__)
+    result['finished_at'] = time.time()
+    record_os_packages(result)
+    print('OS packages: ' + result['status'] + ('; ' + str(result['upgraded']) + ' installed' if 'upgraded' in result else '')
+          + ('; ' + result['reason'] if result.get('reason') else ''))
+    return result
+
+
 def daily(policy, *, manual=False):
     from operations_agent import trusted
     from operations_gateway_wifi import is_gateway
@@ -667,6 +743,8 @@ def daily(policy, *, manual=False):
         except DailyBlocked as error:
             if not manual: raise
             print('Manual upgrade: continuing without the central identity refresh ('+str(error)+').')
+    try: os_packages(policy, manual)
+    except Busy as error: print('OS packages postponed: '+str(error))
     before = json.loads(STATE.read_text()).get('managed_upgrade', {}) if STATE.exists() else {}
     origin=daily_step('Source repository lookup',git,policy,'remote','get-url','origin',capture_output=True).stdout.strip()
     if origin not in ('https://github.com/oyst12rsas/taransvar.git','https://github.com/oyst12rsas/taransvar','git@github.com:oyst12rsas/taransvar.git'):
@@ -912,6 +990,7 @@ def enroll_locked(source, roles, admin_user, reassign=False):
     Path('/etc/systemd/system/tarasec-managed-health.service').write_text('[Unit]\nDescription=Verify the deployed TaraSec release\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/usr/bin/python3 /usr/local/lib/tarasec-upgrade/managed_upgrade.py check\nTimeoutStartSec=60\n')
     Path('/etc/systemd/system/tarasec-managed-health.timer').write_text('[Unit]\nDescription=Observe staged TaraSec release health every minute\n[Timer]\nOnBootSec=2min\nOnUnitInactiveSec=60s\n[Install]\nWantedBy=timers.target\n')
     run(['systemctl', 'daemon-reload']); run(['systemctl','enable','--now','tarasec-managed-upgrade.timer','tarasec-managed-health.timer'])
+    if policy.get('os_packages') is not False: ubuntu_upgrade_timer_off()
     print('Daily maintenance enabled: 03:00–03:10 Europe/Oslo. Roles retained. Central rollout policy selects test units and holds fleet promotion.')
 
 

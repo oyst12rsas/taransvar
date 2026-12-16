@@ -1,5 +1,5 @@
 # Copy to /etc/tarasec-statuslog-archive.conf (root, mode 0600).
-RETENTION_DAYS=7
+RETENTION_DAYS=3
 BATCH_ROWS=5000
 MAX_BATCHES=4
 ARCHIVE_TARGET=archive-upload@archive.example

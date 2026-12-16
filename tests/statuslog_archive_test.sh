@@ -29,7 +29,7 @@ is() { [[ $2 == "$3" ]] && echo "ok - $1" || { echo "FAIL - $1: got $2, expected
 run() { "$root/misc/tarasec-statuslog-archive" >"$t/out" 2>&1; }
 fill() { q "INSERT INTO partnerRouterStatusLog(ip,created,status) VALUES
  (1,NOW()-INTERVAL 9 DAY,'old-a'),(2,NOW()-INTERVAL 8 DAY,NULL),
- (1,NOW()-INTERVAL 6 DAY,'recent'),(2,NOW(),'new')"; }
+ (1,NOW()-INTERVAL 2 DAY,'recent'),(2,NOW(),'new')"; }
 
 fill
 if run; then echo 'FAIL - ran without the created index'; exit 1; fi
@@ -38,7 +38,7 @@ is 'missing created index deletes nothing' "$(q 'SELECT COUNT(*) FROM partnerRou
 grep -m1 'idx_statuslog_created' "$root/misc/install.sql" | mariadb taransvar
 
 run || { cat "$t/out"; exit 1; }
-is 'rows older than 7 days removed, newer kept' "$(q "SELECT GROUP_CONCAT(status ORDER BY created) FROM partnerRouterStatusLog")" recent,new
+is 'rows older than 3 days removed, newer kept' "$(q "SELECT GROUP_CONCAT(status ORDER BY created) FROM partnerRouterStatusLog")" recent,new
 is 'one batch archived' "$(ls "$t/remote/uploads" | wc -l)" 1
 is 'archive holds the old rows' "$(zgrep -c old-a "$t"/remote/uploads/statuslog_*/statuslog.sql.gz)" 1
 is 'temporary databases removed' "$(q "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'ts_archive%'")" 0

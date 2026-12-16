@@ -418,7 +418,7 @@ diagnosis; a failed listener check is not automatically treated as success.
 
 ### Require both SSH key and account password
 
-The `ssh-auth` step checks the effective SSH policy for the invoking administrator. `AuthenticationMethods any` produces a warning and offers `yes/no/never`. This high-risk step always requires confirmation, even in demo mode; `never` can be reconsidered with `--review-declined`. An effective `publickey,password` policy skips the offer. Custom policies are reported and require manual review.
+The `ssh-auth` step checks the effective SSH policy for the invoking administrator. `AuthenticationMethods any` produces a warning and offers `yes/no/never`. This high-risk step always requires confirmation, even in demo mode; `never` can be reconsidered with `--review-declined`. An effective `publickey,password` policy skips the offer. Custom policies are reported and require manual review. On a unit with daily managed maintenance, `ssh-auth` is withheld (`requires_local_testing`) and `--interactive` is refused; apply it with `sudo tarasec upgrade --configure-ssh-auth` in an interactive terminal. It arms a ten-minute rollback, and keeps the change only after you confirm a NEW login that asked for both the key and the account password.
 
 Yes asks for the administrator account, requires a set account password and confirmation of a tested key login and independent console recovery. It backs up its managed drop-in, arms a ten-minute rollback, validates SSH syntax and effective policy, then reloads SSH. The operator must test a new connection with connection sharing disabled and confirm that both the key and server account password were required. Only then is rollback cancelled. Refusal or interruption restores the previous drop-in immediately; loss of the terminal leaves the recovery timer armed. Google/TOTP opening, SSH ports and firewall rules are preserved. A private-key passphrase is not the server account password. This applies to new connections; existing sessions remain available during verification.
 
@@ -592,6 +592,28 @@ individual units. This release has automated regression coverage; live test-unit
 enrollment, promotion without an observation period and real fleet deployment still
 require deployment verification. No units are enrolled merely by merging code.
 
+
+### OS package updates in the nightly window
+
+Each nightly run (and every `sudo tarasec upgrade` on an enrolled unit) first
+installs pending Ubuntu package updates, before the TaraSec release, so package
+service restarts never collide with a release or its health checks:
+`apt-get update`, then a non-interactive `apt-get --with-new-pkgs upgrade`. It
+never removes packages and keeps local configuration files (`--force-confold`).
+It runs at most once a day, waits for the same quiet/session check as the
+release (a hand-run upgrade does not wait), and holds the upgrade lock so the
+minute health check pauses meanwhile. Ubuntu's own `apt-daily-upgrade.timer` is
+switched off on enrolled units; `apt-daily.timer` (package list refresh) stays.
+A kernel update leaves `reboot-required`, which the operations agent's governed
+reboot handles.
+
+The result is kept as `os_packages` in `/var/lib/tarasec/upgrade/state.json` and
+`software.json`. A failure is recorded, never fatal: the release still runs. The
+operations agent does not ask the AI about pending package updates until the
+nightly run has tried (or 26 h passed without one), and not for an hour after a
+successful run; only updates still there after that become an AI case. Set
+`"os_packages": false` in `/etc/tarasec/managed-upgrade.json` to leave package
+updates to Ubuntu (then re-enable `apt-daily-upgrade.timer` yourself).
 
 ## Approval-worker updates, including SSH countdown reporting
 

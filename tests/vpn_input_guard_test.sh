@@ -29,6 +29,7 @@ export FAKE_DIR="$t" PATH="$t/bin:$PATH" TARASEC_ETC_ROOT="$t/etc" TARASEC_GUARD
 guard() { bash "$root/misc/tarasec-vpn-input-guard.sh" >/dev/null; }
 accepts() { awk -F'\t' '$1=="TARASEC_VPN_INPUT" && /ACCEPT/ && /dport/ {print}' "$t/$1.rules" \
     | grep -oE -- '-p (tcp|udp) --dport [0-9:]+' | awk '{print $2 "/" $4}' | sort -t/ -k1,1 -k2n | paste -sd' '; }
+has_denied_log() { grep -qF $'TARASEC_VPN_INPUT\t-m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix TARASEC_CONTROL_DENIED:  --log-level 5' "$t/$1.rules"; }
 fresh() { rm -f "$t"/*.rules; for f in iptables ip6tables; do
     printf 'INPUT\t-p tcp -m tcp --dport 4810 -j TARASEC_SSH_GOOGLE\nINPUT\t-i wt0 -j ACCEPT\nINPUT\t-i lo -j ACCEPT\n' >"$t/$f.rules"; done; }
 
@@ -38,6 +39,9 @@ is 'broad IPv4 acceptance removed' "$(grep -c $'^INPUT\t-i wt0 -j ACCEPT$' "$t/i
 is 'broad IPv6 acceptance removed' "$(grep -c $'^INPUT\t-i wt0 -j ACCEPT$' "$t/ip6tables.rules" || true)" 0
 is 'guard sits after the SSH gate' "$(awk -F'\t' '$1=="INPUT"{print $2}' "$t/iptables.rules" | sed -n 2p)" '-i wt0 -j TARASEC_VPN_INPUT'
 is 'node default: SSH, web, taralink and syslog UDP' "$(accepts iptables)" 'tcp/80 tcp/443 tcp/4810 udp/514 udp/5551 udp/5552'
+is 'rate-limited IPv4 log precedes the deny drop' "$(awk -F'\t' '$1=="TARASEC_VPN_INPUT" {print $2}' "$t/iptables.rules" | tail -n 2 | paste -sd'|')" \
+    '-m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix TARASEC_CONTROL_DENIED:  --log-level 5|-j DROP'
+if has_denied_log ip6tables; then echo 'ok - rate-limited IPv6 denied traffic is logged'; else echo 'FAIL - IPv6 denied traffic is not logged'; exit 1; fi
 
 touch "$t/etc/rsyslog.d/30-tarasec-db-receiver.conf" "$t/etc/apache2/conf-enabled/tarasec-hotspot-registration.conf"
 fresh; guard

@@ -39,7 +39,7 @@ class ControlsTest(unittest.TestCase):
 
     def test_default_install_lists_every_gap(self):
         value = self.node(SSHD_DEFAULT, 'SSH_PORT="22"\n', key=False, enrollment=False)
-        self.assertEqual(set(value['missing']), {'moved_port', 'honeypot', 'key_login', 'no_password_only', 'google_window'})
+        self.assertEqual(set(value['missing']), {'moved_port', 'honeypot', 'key_login', 'key_and_password', 'google_window'})
         self.assertNotIn('manager_ssh', value['controls'], 'Optional manager SSH is only judged when installed')
 
     def test_failing_manager_worker_and_missing_google_jump_are_reported(self):
@@ -48,6 +48,30 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual(set(value['missing']), {'manager_ssh', 'google_window'})
         self.assertIn('manager SSH worker healthy', value['missing_labels'])
 
+
+    def assert_auth(self, methods, password, ok):
+        sshd = SSHD_HARDENED.replace('authenticationmethods publickey,password', 'authenticationmethods ' + methods)
+        sshd = sshd.replace('passwordauthentication yes', 'passwordauthentication ' + password)
+        value = self.node(sshd, 'SSH_PORT="4563"\nSSH_HONEYPOT="on"\n', 'SSH_GOOGLE_REOPEN_ENABLED=yes\n')
+        self.assertIs(value['controls']['key_and_password'], ok, methods + ' / password ' + password)
+
+    def test_key_alone_is_not_enough(self):
+        # Passwords off and keys on lets a key alone log in: policy requires both.
+        self.assert_auth('any', 'no', False)
+        self.assert_auth('publickey', 'no', False)
+
+    def test_password_alone_is_not_enough(self):
+        self.assert_auth('any', 'yes', False)
+        self.assert_auth('password', 'yes', False)
+        self.assert_auth('publickey,password password', 'yes', False)
+
+    def test_key_and_password_required(self):
+        self.assert_auth('publickey,password', 'yes', True)
+        self.assert_auth('publickey,keyboard-interactive:pam', 'no', True)
+
+    def test_missing_label_reads_as_the_requirement(self):
+        value = self.node(SSHD_DEFAULT, 'SSH_PORT="22"\n')
+        self.assertIn('SSH login requires both a key and a password', value['missing_labels'])
 
 if __name__ == '__main__':
     unittest.main()

@@ -19,7 +19,7 @@ from operations_actions import validate_command, pressure, validate_resource, pe
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
-from operations_issues import settle as settle_issue, owner_cases, hand_to_owner
+from operations_issues import settle as settle_issue, owner_cases, hand_to_owner, plan_tick as plan_issues
 from operations_issues import (observe as observe_issues, progress as issue_progress,
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
@@ -73,12 +73,15 @@ def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None,
     and only the owner settles it.
     """
     task = task_state if isinstance(task_state, dict) else {}
-    proposed = task.get('next_check')
+    # The reviewed catalog's instructions come first: the AI's own next step can be
+    # about something else (on one unit it proposed VPN rules for a missing log rule).
+    proposed = guidance.get('handling') if isinstance(guidance, dict) else None
     generic_next_steps = ('Settle it in Gatekeeper', 'Continue repair or verify',
                           'Repeat the original check')
-    if (not isinstance(proposed, str) or not proposed.strip()
-            or proposed.startswith(generic_next_steps)):
-        proposed = guidance.get('handling') if isinstance(guidance, dict) else None
+    if not isinstance(proposed, str) or not proposed.strip():
+        proposed = task.get('next_check')
+        if isinstance(proposed, str) and proposed.startswith(generic_next_steps):
+            proposed = None
     if isinstance(proposed, str) and proposed.strip():
         item['proposed_action'] = proposed[:1800]
     summaries = {}
@@ -668,6 +671,7 @@ def main():
             save(path, state)
             record({'lightweight_tick': state['status']})
             return
+        plan_issues(state, now)
         activate_issue(state, choose_issue(state, now, requested))
         state.pop('issue_decision', None)
         previous_attempt_at = state.get('last_model_attempt_at', 0)

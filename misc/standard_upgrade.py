@@ -52,7 +52,19 @@ DEMO_UNITS = ('tarasec-demo4-hotspot.service', 'tarasec-demo5-gateway.service',
 
 
 def run(argv, **kwargs):
-    return subprocess.run([str(a) for a in argv], check=True, **kwargs)
+    kwargs.setdefault('check', True)
+    return subprocess.run([str(a) for a in argv], **kwargs)
+
+
+def disarm_rollback(unit):
+    """Cancel a systemd-run rollback timer. Stopping a transient timer unloads its
+    never-started service, so "not loaded" is expected and not an error."""
+    run(['systemctl', 'stop', unit + '.timer'], check=False)
+    run(['systemctl', 'stop', unit + '.service'], check=False, stderr=subprocess.DEVNULL)
+    state = run(['systemctl', 'show', unit + '.timer', '--property=ActiveState', '--value'],
+                capture_output=True, text=True, check=False).stdout.strip()
+    if state in ('active', 'activating'):
+        raise ValueError('Rollback timer ' + unit + '.timer is still armed; stop it before confirming')
 
 
 def atomic(path, text, mode=0o600):
@@ -439,15 +451,14 @@ def require_ssh_key_password(directory):
         print('  ssh -o ControlMaster=no -o ControlPath=none YOUR_SSH_ALIAS')
         print('It must accept your key AND ask for the SERVER ACCOUNT password. A private-key passphrase is not this password.')
         confirm_verified('Confirm the NEW key-plus-account-password login succeeded', lambda: feature_guidance('ssh-auth'))
-        run(['systemctl', 'stop', unit + '.timer'])
-        run(['systemctl', 'stop', unit + '.service'])
+        disarm_rollback(unit)
         if ssh_auth_policy(user).get('authenticationmethods') != 'publickey,password':
             raise ValueError('SSH policy changed or rollback already ran; retry verification')
     except BaseException:
         # Restore immediately on failure, refusal or Ctrl+C. Timer remains a fallback
         # if the session disappears before restoration can run.
         run(['/bin/sh', rollback])
-        run(['systemctl', 'stop', unit + '.timer'])
+        disarm_rollback(unit)
         raise
     return {'authentication_methods': 'publickey,password', 'changed': True, 'new_login_confirmed': True}
 
@@ -1647,6 +1658,8 @@ def main(argv=None):
     parser.add_argument('--review-declined', action='store_true')
     parser.add_argument('--configure-ssh-window', action='store_true',
                         help='Enable Google-controlled SSH access only, from the console')
+    parser.add_argument('--configure-ssh-auth', action='store_true',
+                        help='Require both SSH key and account password only; rollback armed until a new login is confirmed')
     parser.add_argument('--configure-operations', action='store_true', help='Resume model/activity setup and activation of the existing operations agent only')
     parser.add_argument('--configure-activity', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
@@ -1654,8 +1667,29 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.standalone and any((args.enable_daily, args.assign_roles, args.mode,
                                 args.configure_activity, args.configure_operations,
-                                args.configure_ssh_window, args.interactive)):
+                                args.configure_ssh_window, args.configure_ssh_auth, args.interactive)):
         parser.error('--standalone is a local owner-run upgrade')
+    if args.configure_ssh_auth:
+        # Managed units withhold ssh-auth (requires_local_testing) and refuse --interactive,
+        # so this is the owner's only way to apply it there.
+        if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
+                args.mode, args.roles, args.review_declined, args.configure_operations,
+                args.configure_activity, args.configure_ssh_window, args.status, args.plan)):
+            parser.error('--configure-ssh-auth must be used on its own')
+        if os.geteuid() != 0 or not sys.stdin.isatty():
+            parser.error('Run --configure-ssh-auth with sudo in an interactive terminal')
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        with (STATE.parent / 'upgrade.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+            try:
+                answer = apply_feature('ssh-auth', STATE.parent / 'backups' / stamp)
+            except FeaturePostponed as error:
+                print(error)
+                return 1
+        print('SSH now requires both key and account password.' if (answer or {}).get('changed')
+              else 'SSH already requires both key and account password; no change needed.')
+        return 0
     if args.configure_ssh_window:
         if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
                 args.mode, args.roles, args.review_declined, args.configure_operations,

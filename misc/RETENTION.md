@@ -26,7 +26,7 @@ Default policy:
 | syslogThreat | 90 days | Handled; no SSH demo or evidence references |
 | syslog | 30 days | No remaining threat or local observation evidence reference |
 | dhcpEvent | Not deleted | An ISP may have to keep address assignments |
-| partnerRouterStatusLog | 7 days (`STATUS_LOG_DAYS`) | Timestamp must be old |
+| partnerRouterStatusLog | 3 days (`STATUS_LOG_DAYS`) | Timestamp must be old |
 | dmesg, aiResponse, loginAttempt | 30 days | Timestamp must be old |
 
 `syslog.handled` is not a processing queue in the current code; pending processing
@@ -87,7 +87,7 @@ installing this task. Existing backups are the recovery path for deleted rows.
 ## Optional: archive traffic and status logs before deleting them
 
 `misc/tarasec-traffic-archive` copies old `traffic` rows (default 1 day) and
-`misc/tarasec-statuslog-archive` old `partnerRouterStatusLog` rows (default 7 days)
+`misc/tarasec-statuslog-archive` old `partnerRouterStatusLog` rows (default 3 days)
 to another server over SFTP, restore and check the copy, and only then delete the
 rows here. Copy `misc/traffic-archive.conf.example` to `/etc/tarasec-traffic-archive.conf`
 and `misc/statuslog-archive.conf.example` to `/etc/tarasec-statuslog-archive.conf`, set
@@ -101,6 +101,11 @@ say `ENABLED=0`. Jobs copied onto machines before the repo had them named the ar
 server inside the script and refused retention below 7 days (traffic) or 30 days
 (status logs). Upgrade copies that server into `ARCHIVE_TARGET`, and a `RETENTION_DAYS`
 equal to that old minimum becomes the policy above; any other value is kept.
+
+Status logs were kept 7 days until the default became 3. Upgrade lowers a status-log
+setting that still says 7 (`STATUS_LOG_DAYS` in `/etc/tarasec-retention.conf`,
+`RETENTION_DAYS` in `/etc/tarasec-statuslog-archive.conf`) to 3 once, and marks the file
+with `# status-log-default-3-days`. After that the file is the owner's: 7 set again is kept.
 
 ## Upgrade backups
 

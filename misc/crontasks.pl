@@ -844,8 +844,13 @@ sub reportStatus {
 
 	$szSQL = "update setup set networkStatus = ?, networkStatusChecked = now()";
 	$sthSetup = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
-	$sthSetup->execute($cLocalJson) or die "execution failed: $sthSetup->errstr()";
-	print "Status stored in setup table\n";
+	# A failed store must not end the minute run: the tasks after this one
+	# (DHCP events and the rest) would stop with it on every run.
+	if ($sthSetup->execute($cLocalJson)) {
+		print "Status stored in setup table\n";
+	} else {
+		print "***** ERROR ***** Status not stored in setup table (" . length($cLocalJson) . " bytes): " . ($sthSetup->errstr() // "") . "\n";
+	}
 }
 
 sub check_dhcpEvent {
