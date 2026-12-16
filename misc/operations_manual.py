@@ -42,7 +42,10 @@ def sync(state, now):
             raise ValueError('Invalid local issue response')
         ingest(state, response['issues'], now)
         for key in response.get('settle', []) if isinstance(response.get('settle'), list) else []:
-            if isinstance(key, str) and len(key) <= 255:
+            # Gatekeeper settles a case the owner has. A request still listed after that case
+            # was found again belongs to the old incarnation, not to the new open one.
+            item = state.get('issues', {}).get(key) if isinstance(key, str) and len(key) <= 255 else None
+            if isinstance(item, dict) and item.get('status') == 'with_owner':
                 settle(state, key, now, 'Settled by the owner in Gatekeeper.')
         acknowledgements = state.setdefault('local_issue_ack', {})
         for incarnation, serial in response['acknowledgements'].items():

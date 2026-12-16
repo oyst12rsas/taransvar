@@ -32,9 +32,10 @@ sub sync_local_issues {
                     $ip, $item->{key}, $item->{discovered_at}, @values);
                 $row = {issueId=>$db->{mysql_insertid}};
             } elsif ($item->{checked_at} >= $row->{checkedAt} && !($manual && ($row->{status} eq 'solved' || $status eq 'solved'))
-                     # The owner's settle request stays until the agent reports the case settled
-                     # (or a new incarnation of it, after the owner settled the old one).
-                     && !($row->{status} eq 'settle_requested' && $status ne 'settled')) {
+                     # The owner's settle request stays only while the agent still reports the case
+                     # it was made for (with_owner). Settled, or found again as a new incarnation
+                     # (open), the agent's state replaces it, so it never settles the new case.
+                     && !($row->{status} eq 'settle_requested' && $status eq 'with_owner')) {
                 $db->do('UPDATE issue SET lastSeenAt=?,checkedAt=?,description=?,status=?,commands=?,verification=?,blocker=?,nextActionAt=?,solvedAt=? WHERE issueId=?', undef,
                     @values, $row->{issueId});
             }

@@ -140,6 +140,23 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertEqual(self.item()['status'], 'settled')
         self.assertEqual(self.item()['history'][-1]['kind'], 'owner_settled')
 
+    def test_settle_request_does_not_settle_the_case_found_again(self):
+        assess(self.state, 'needs_escalation', 100)
+        self.assertTrue(settle(self.state, KEY, 150))
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=160)
+        incarnation = self.item()['incarnation']
+
+        class Bridge:      # the old request is still listed when the new case is reported
+            returncode, stderr = 0, ''
+            stdout = json.dumps({'issues': [], 'acknowledgements': {}, 'settle': [KEY]})
+        original = operations_manual.subprocess.run
+        operations_manual.subprocess.run = lambda *a, **k: Bridge()
+        try:
+            sync(self.state, 200)
+        finally:
+            operations_manual.subprocess.run = original
+        self.assertEqual((self.item()['status'], self.item()['incarnation']), ('open', incarnation))
+
 
     def test_operator_handoff_shows_the_catalog_fix_before_the_ai_text(self):
         import operations_agent as agent
