@@ -81,6 +81,7 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
             addUnitIssue($issues, $agentView['color'], 'Server manager', $agentView['reason']);
     }
 
+    $trackedCategories = array();
     if (array_key_exists('operationsAgent', $status)) {
         foreach (operationsStatusIssues($status['operationsAgent']) as $message)
             addUnitIssue($issues, 'yellow', 'Operations agent', $message);
@@ -94,6 +95,9 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
                 if (!is_array($item) || ($item['status'] ?? '') === 'solved') continue;
                 $description = trim((string)($item['description'] ?? ''));
                 if ($description === '') continue;
+                $key = (string)($item['key'] ?? '');
+                $category = explode(':', $key, 2)[0];
+                if ($category !== '') $trackedCategories[$category] = true;
                 // Red is kept for the single Needs intervention dot below.
                 addUnitIssue($issues, 'yellow', 'Operations issue', $description);
                 if (++$shown >= 12) break;
@@ -142,13 +146,15 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
     if (!empty($status["bootReq"]))
         addUnitIssue($issues, "red", "Reboot required", "The system requires a reboot after upgrading.");
 
-    if (isset($status["updates"])) {
+    $trackedIssues = is_array($status['operationsAgent']['issues'] ?? null);
+    if (isset($status["updates"]) && !($trackedIssues && isset($trackedCategories['package_update']))) {
         $u = explode(";", $status["updates"]);
         $total = intval($u[0] ?? 0); $security = intval($u[1] ?? 0);
         if ($security >= 1) addUnitIssue($issues, "yellow", "Security updates", $security." security update(s) are available; review the pending package changes.");
         if ($total > 15) addUnitIssue($issues, "yellow", "Updates", $total." updates are available; review the pending package changes.");
     }
-    if (!empty($status['rsyslog']) && ($status['role'] ?? '') !== 'global_db') {
+    if (!empty($status['rsyslog']) && ($status['role'] ?? '') !== 'global_db'
+        && !($trackedIssues && isset($trackedCategories['firewall_logging']))) {
         $log = $forwarding = $destination = '';
         foreach (explode(',', (string)$status['rsyslog']) as $part) {
             $pair = explode(':', $part, 2);

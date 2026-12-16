@@ -48,10 +48,9 @@ function operationsActivityBlockerLabel($blocker)
     return $labels[$blocker] ?? str_replace('_', ' ', (string)$blocker);
 }
 
-// What the agent's open issues need someone to step in for: a failed service, a
-// blocked issue, or anything still unresolved after a day. Issues the agent is still
-// working on are not listed. Services already in the Services dot and resource
-// pressure (disk, memory and load dots) are skipped. Returns plain-text reasons.
+// Only critical owner handoffs need the red immediate-intervention indicator.
+// Non-urgent warnings remain visible in the yellow tracked-issue list. Issues
+// still being worked and resource pressure already shown elsewhere are omitted.
 function operationsInterventionNeeded($agent, $now = null, array $notRunning = array())
 {
     if (!is_array($agent) || !is_array($agent['issues'] ?? null)) return array();
@@ -62,7 +61,8 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
         $state = (string)($item['status'] ?? '');
         $key = (string)($item['key'] ?? '');
         if ($state === 'with_owner') {
-            // Handed to the owner by the AI: always needs someone, until settled.
+            // Non-urgent warnings stay yellow even when owner review is needed.
+            if (in_array(($item['severity'] ?? 'critical'), array('warning', 'info'), true)) continue;
             $note = is_string($item['owner_note'] ?? null) && $item['owner_note'] !== '' ? $item['owner_note']
                 : (is_string($item['blocker'] ?? null) ? $item['blocker'] : '');
             $reasons[] = (string)($item['description'] ?? $key).' (with you; settle it on the Issues page when done)'.($note !== '' ? ': '.$note : '');
@@ -233,6 +233,9 @@ function operationsMaintenanceDetails($agent, bool $expanded = false): string
         foreach (['discovered_at'=>'Discovered', 'checked_at'=>'Last update', 'next_action_at'=>'Next action', 'solved_at'=>'Solved'] as $key=>$label)
             if (is_numeric($item[$key] ?? null)) $html .= '<p>'.$label.': '.gmdate('Y-m-d H:i:s', (int)$item[$key]).' UTC</p>';
         if (!empty($item['status_explanation'])) $html .= '<p>'.agentStatusEscape($item['status_explanation']).'</p>';
+        if (!empty($item['proposed_action'])) $html .= '<p>Proposed action: '.agentStatusEscape($item['proposed_action']).'</p>';
+        if (is_array($item['evidence_summary'] ?? null))
+            $html .= '<details><summary>Evidence for review</summary><pre>'.agentStatusEscape(json_encode($item['evidence_summary'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)).'</pre></details>';
         if (!empty($item['verification_needed'])) $html .= '<p>Required check: '.agentStatusEscape($item['verification_needed']).'</p>';
         if (!empty($item['blocker'])) $html .= '<p>Blocker: '.agentStatusEscape($item['blocker']).'</p>';
         $html .= '<p>Verification: '.agentStatusEscape($item['verification'] ?? 'unknown').'</p><ul>';

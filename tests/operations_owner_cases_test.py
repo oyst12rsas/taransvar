@@ -141,6 +141,19 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertEqual(self.item()['history'][-1]['kind'], 'owner_settled')
 
 
+    def test_operator_handoff_shows_the_catalog_fix_before_the_ai_text(self):
+        import operations_agent as agent
+        item = self.item()
+        agent.escalate_issue_to_operator(item, 'Stalled', {'next_check': 'MODEL: open VPN ACCEPT rules'}, [],
+                                         {'handling': 'Add the firewall LOG rule and restart rsyslog.'})
+        self.assertEqual(item['proposed_action'], 'Add the firewall LOG rule and restart rsyslog.')
+
+    def test_operator_handoff_uses_the_ai_text_when_the_catalog_has_none(self):
+        import operations_agent as agent
+        item = self.item()
+        agent.escalate_issue_to_operator(item, 'Stalled', {'next_check': 'Narrow the VPN input rule'}, [], {'handling': ''})
+        self.assertEqual(item['proposed_action'], 'Narrow the VPN input rule')
+
     def test_operator_escalation_is_an_owner_case(self):
         import operations_agent as agent
         item = self.item()

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 1,
+  "version": 2,
   "unknown_action": "send_inhouse_ai",
   "entries": {
     "service:*": {
@@ -77,6 +77,7 @@
     "firmware:*": {
       "title": "Firmware updates are available",
       "action": "send_to_owner",
+      "severity": "warning",
       "source": "operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)",
       "handling": "Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.",
       "verification": "Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update.",
@@ -87,6 +88,7 @@
     "package_update:*": {
       "title": "Operating system package updates are available",
       "action": "send_to_owner",
+      "severity": "warning",
       "source": "misc/crontasks.pl: apt-check minute-report handoff",
       "handling": "Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release, so this first waits for that run. If updates remain afterwards: sudo tarasec upgrade installs them at once; held-back packages need apt-get install of the named packages; phased updates arrive by themselves within days. Check /var/lib/tarasec/upgrade/state.json (os_packages) for the nightly result.",
       "verification": "A fresh package check reports no pending updates, or the remaining updates and the policy blocker are recorded for the administrator.",
@@ -98,6 +100,7 @@
     "firewall_logging:*": {
       "title": "Firewall or rsyslog logging needs attention",
       "action": "send_inhouse_ai",
+      "severity": "warning",
       "source": "misc/crontasks.pl: firewall LOG and rsyslog forwarding status",
       "handling": "Inspect the current firewall LOG rule, rsyslog service, configured destinations, and node role. Missing log forwarding is a warning unless accompanied by evidence of an active attack or broken firewall policy. Correct only the logging configuration while preserving traffic rules; if safe repair cannot be verified, escalate with evidence and the exact proposed change.",
       "verification": "A fresh status report confirms required firewall logging and forwarding to the configured central DB server.",
