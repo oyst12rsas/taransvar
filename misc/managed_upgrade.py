@@ -250,6 +250,22 @@ def quiet(policy):
     return not session_activity(safe_run, {'reboot_session_idle_seconds': 300})['blockers']
 
 
+def maintain_ssh_window(u, policy, result, backup):
+    """Keep an owner-enabled SSH window current; a failure is a failure, not a withheld task."""
+    try:
+        if healthy('ssh-window', u, policy):
+            return
+        apply_component('ssh-window', u, policy, backup)
+        if not healthy('ssh-window', u, policy):
+            raise ValueError('SSH window still differs from the release after refresh')
+    except Prerequisite as error:
+        result['pending'].append({'component': 'ssh-window', 'reason': str(error)})
+        result['withheld_tasks'].append({'component': 'ssh-window', 'state': 'requires_local_testing'})
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        result['failed'].append({'component': 'ssh-window',
+                                 'reason': str(getattr(error, 'safe_reason', type(error).__name__))[:160]})
+
+
 def feature_plan(policy, release, cohort='fleet'):
     tasks = release.get('managed_tasks', {})
     if not isinstance(tasks, dict): raise ValueError('Invalid release task catalog')
@@ -293,6 +309,14 @@ def component_unchanged(policy, old, revision, name, digest):
     try:
         return not git(policy,'diff','--name-only',previous,revision,'--',*paths,capture_output=True).stdout.strip()
     except (OSError,subprocess.SubprocessError): return False
+
+
+def start_approval_worker(u):
+    """Run the approval worker once now. With the node coordinator, it schedules the worker."""
+    if u.node_coordinator_active():
+        return
+    run(['systemctl','restart','tarasec-agent-approvals.timer'])
+    run(['systemctl','start','tarasec-agent-approvals.service'])
 
 
 def active(*units):
@@ -375,7 +399,8 @@ def healthy(name, u, policy):
                     if (installed/n).read_bytes() != (u.REPO/'misc'/n).read_bytes(): differing.append(n)
                 except OSError: differing.append(n)
             return unhealthy(name, 'approval worker differs from release: '+(', '.join(differing[:6]) or 'unknown files'))
-        if not active('tarasec-agent-approvals.timer'): return unhealthy(name, 'tarasec-agent-approvals.timer inactive')
+        if not (u.node_coordinator_active() or active('tarasec-agent-approvals.timer')):
+            return unhealthy(name, 'neither tarasec-node-coordinator.service nor tarasec-agent-approvals.timer active')
         try:
             snapshot=json.loads(Path('/var/lib/tarasec/agent-status.json').read_text())
             age=time.time()-float(snapshot.get('checked_at',0) or 0)
@@ -418,8 +443,7 @@ def apply_component(name, u, policy, backup):
         run(['bash', u.REPO/'misc/install_agent_approvals.sh', '--no-enrollment'])
         answer=u.refresh_google(backup)
         if not answer.get('pending_configuration'):
-            run(['systemctl','restart','tarasec-agent-approvals.timer'])
-            run(['systemctl','start','tarasec-agent-approvals.service'])
+            start_approval_worker(u)
         return answer
     if name == 'honeypot':
         cfg = u.settings(Path('/etc/tarasecfw.conf'))
@@ -453,11 +477,13 @@ def apply_component(name, u, policy, backup):
     if name == 'ssh-auth':
         raise Prerequisite('First key-plus-password login and recovery verification required; existing verified policy is maintained without prompts')
     if name == 'ssh-window':
-        cfg = u.settings(Path('/etc/tarasec-server-manager.conf'))
-        if cfg.get('SSH_GOOGLE_REOPEN_ENABLED', '').lower() not in ('yes', 'true', '1'):
+        if not u.ssh_window_enabled():
             raise Prerequisite('Google/TOTP reopening and recovery console must be verified once before closing SSH')
+        # The window runs on the approval worker. Keep its code current even when the
+        # owner declined the Google web login; update-only never enrolls or reschedules.
+        run(['bash', u.REPO/'misc/install_agent_approvals.sh', '--update-only'])
         run(['python3', '/usr/local/lib/tarasec/ssh_google_window.py', 'reconcile'])
-        return {'existing_window_policy': 'reconciled'}
+        return {'existing_window_policy': 'reconciled', 'approval_worker': 'updated'}
     if name == 'database' and not Path('/var/lib/mysql/taransvar').exists():
         raise Prerequisite('Initial local TaraSec database and credentials must be provisioned')
     if name == 'gatekeeper' and not Path('/var/www/html/dbfunc.php').exists():
@@ -465,8 +491,7 @@ def apply_component(name, u, policy, backup):
     answer=u.apply_feature(name,backup)
     if name=='taralink': run(['systemctl','enable','--now','taralink.service'])
     if name=='google' and not (isinstance(answer,dict) and answer.get('pending_configuration')):
-        run(['systemctl','restart','tarasec-agent-approvals.timer'])
-        run(['systemctl','start','tarasec-agent-approvals.service'])
+        start_approval_worker(u)
     return answer
 
 
@@ -492,6 +517,10 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
         record(result)
         for task in excluded:
             name=task['component']
+            if name == 'ssh-window' and name not in policy.get('excluded_features', []) and u.ssh_window_enabled():
+                # The owner turned it on after testing it locally: keep it current, report real failures.
+                maintain_ssh_window(u, policy, result, backup/name)
+                continue
             try:
                 current=healthy(name,u,policy)
                 old=state.get('features',{}).get(name,{})

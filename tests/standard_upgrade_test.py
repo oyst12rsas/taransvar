@@ -357,16 +357,30 @@ class UpgradeTests(unittest.TestCase):
         installed=self.root/'usr/local/lib/tarasec';installed.mkdir(parents=True)
         for name in ('ssh_google_window.py','local_manager_policy.py','agent_approval_worker.py','ssh_approval_poll.py'):
             (installed/name).write_bytes((u.REPO/'misc'/name).read_bytes())
-        with patch.object(u,'run') as run:
+        with patch.object(u,'approval_scheduling_active',return_value=True), patch.object(u,'run') as run:
             self.assertTrue(u.ssh_window_current(self.root))
-        self.assertEqual(run.call_count,4)
-        self.assertTrue(all('-C' in c.args[0] or 'is-active' in c.args[0] for c in run.call_args_list))
-        with patch.object(u,'run',side_effect=u.subprocess.CalledProcessError(1,['iptables'])):
+        self.assertEqual(run.call_count,2)
+        self.assertTrue(all('-C' in c.args[0] for c in run.call_args_list))
+        with patch.object(u,'approval_scheduling_active',return_value=False), patch.object(u,'run') as run:
+            self.assertFalse(u.ssh_window_current(self.root))
+        with patch.object(u,'approval_scheduling_active',return_value=True), patch.object(u,'run',side_effect=u.subprocess.CalledProcessError(1,['iptables'])):
             self.assertFalse(u.ssh_window_current(self.root))
         (installed/'ssh_google_window.py').write_text('outdated')
         with patch.object(u,'run') as run:
             self.assertFalse(u.ssh_window_current(self.root))
         run.assert_not_called()
+
+    def test_coordinator_schedules_approvals_without_their_timers(self):
+        # The node coordinator disables the standalone approval timers and runs the jobs itself.
+        states={'tarasec-node-coordinator.service':True}
+        with patch.object(u,'unit_active',side_effect=lambda unit: states.get(unit,False)):
+            self.assertTrue(u.approval_scheduling_active())
+            states.clear()
+            self.assertFalse(u.approval_scheduling_active())
+            states.update({'tarasec-agent-approvals.timer':True,'tarasec-ssh-approval-poll.timer':True})
+            self.assertTrue(u.approval_scheduling_active())
+            states['tarasec-ssh-approval-poll.timer']=False
+            self.assertFalse(u.approval_scheduling_active())
 
     def test_current_ssh_window_skips_prompt_in_both_modes(self):
         for mode in ('demo','production'):
