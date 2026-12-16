@@ -50,3 +50,13 @@ if [[ $EUID_CHECK == 0 ]]; then
 else
     echo 'skip - installer run needs root'
 fi
+
+printf 'RETENTION_DAYS=7\nARCHIVE_TARGET=a@b.example\n' >"$t/old-default.conf"
+lower_old_default "$t/old-default.conf" RETENTION_DAYS 7 3 test-marker >/dev/null
+is 'old default 7 lowered to 3' "$(conf_value "$t/old-default.conf" RETENTION_DAYS)" 3
+set_conf_value "$t/old-default.conf" RETENTION_DAYS 7
+lower_old_default "$t/old-default.conf" RETENTION_DAYS 7 3 test-marker >/dev/null
+is 'owner setting 7 again is kept' "$(conf_value "$t/old-default.conf" RETENTION_DAYS)" 7
+printf 'RETENTION_DAYS=14\n' >"$t/owner14.conf"
+lower_old_default "$t/owner14.conf" RETENTION_DAYS 7 3 test-marker >/dev/null
+is 'other owner value kept' "$(conf_value "$t/owner14.conf" RETENTION_DAYS)" 14

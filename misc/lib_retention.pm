@@ -8,7 +8,7 @@ our @EXPORT_OK = qw(read_policy retention_plan run_retention);
 sub read_policy {
     my ($path) = @_;
     my %cfg = (ENABLED => 1, TELEMETRY_DAYS => 30, THREAT_DAYS => 90,
-        TRAFFIC_DAYS => 1, STATUS_LOG_DAYS => 7,
+        TRAFFIC_DAYS => 1, STATUS_LOG_DAYS => 3,
         BATCH_ROWS => 1000, BATCHES_PER_TABLE => 60, TIME_BUDGET_SECONDS => 45);
     my %set;
     if (defined($path) && -e $path) {
