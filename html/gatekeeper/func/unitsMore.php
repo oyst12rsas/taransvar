@@ -92,7 +92,8 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
         if (is_array($tracked)) {
             $shown = 0;
             foreach ($tracked as $item) {
-                if (!is_array($item) || ($item['status'] ?? '') === 'solved') continue;
+                // Solved, or settled by the owner: nothing left to do, so no dot.
+                if (!is_array($item) || in_array($item['status'] ?? '', array('solved', 'settled'), true)) continue;
                 $description = trim((string)($item['description'] ?? ''));
                 if ($description === '') continue;
                 $key = (string)($item['key'] ?? '');
