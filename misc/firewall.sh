@@ -146,6 +146,48 @@ fi
 [[ -n "$WAN_INTERFACE" && "$WAN_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Set WAN_INTERFACE to the physical WAN interface" >&2; exit 1; }
 ip link show "$WAN_INTERFACE" >/dev/null 2>&1 || { echo "Physical WAN interface $WAN_INTERFACE is missing" >&2; exit 1; }
 
+# A full firewall rebuild removes every INPUT jump, including the Google-
+# controlled temporary SSH gate. Validate the installed reconciler first and
+# hold its lock until the new firewall has been rebuilt and the gate restored.
+SSH_MANAGER_CONFIG="${TARASEC_MANAGER_CONFIG:-/etc/tarasec-server-manager.conf}"
+SSH_GOOGLE_REOPEN_ENABLED="$(python3 - "$SSH_MANAGER_CONFIG" <<'READ_SSH_POLICY'
+import re, sys
+try:
+    lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+except OSError:
+    lines = []
+for line in lines:
+    match = re.match(r"^\s*SSH_GOOGLE_REOPEN_ENABLED\s*=\s*[\"']?([A-Za-z0-9]+)", line)
+    if match:
+        print(match.group(1))
+READ_SSH_POLICY
+)"
+SSH_POLICY_RECONCILE=0
+if is_on "$SSH_GOOGLE_REOPEN_ENABLED"; then
+    [[ "$CONF" == /etc/tarasecfw.conf ]] || { echo 'Google-controlled SSH requires the live firewall configuration' >&2; exit 1; }
+    [[ -r /usr/local/lib/tarasec/ssh_google_window.py && -r /usr/local/lib/tarasec/local_manager_policy.py ]] || {
+        echo 'Google-controlled SSH is enabled but its installed policy reconciler is missing; refusing to rebuild the firewall.' >&2; exit 1;
+    }
+    python3 - <<'CHECK_SSH_POLICY'
+import sys
+sys.path.insert(0, '/usr/local/lib/tarasec')
+import ssh_google_window
+ssh_google_window.configuration()
+CHECK_SSH_POLICY
+    SSH_POLICY_RECONCILE=1
+fi
+
+if is_on "${SSH_CLOSED_HONEYPOT:-no}"; then
+    [[ "$CONF" == /etc/tarasecfw.conf ]] || { echo 'Closed-port decoys require the live system configuration' >&2; exit 1; }
+    [[ -f /usr/local/lib/tarasec/ssh_honeypot_route.py ]] || { echo 'Install the SSH port policy bundle first' >&2; exit 1; }
+    SSH_POLICY_RECONCILE=1
+fi
+if [[ "$SSH_POLICY_RECONCILE" == 1 ]]; then
+    mkdir -p /run/tarasec
+    exec 9>/run/tarasec/ssh-google-window.lock
+    flock -x 9
+fi
+
 # Validate/build IPv6 before the existing IPv4 setup changes any live rules.
 # Keep the companion file beside this script when deploying misc/.
 source "$(dirname -- "${BASH_SOURCE[0]}")/firewall_ipv6.sh"
@@ -160,11 +202,6 @@ if [[ "$IPV6_ONLY" == 1 ]]; then
 fi
 
 if is_on "${SSH_CLOSED_HONEYPOT:-no}"; then
-    [[ "$CONF" == /etc/tarasecfw.conf ]] || { echo 'Closed-port decoys require the live system configuration' >&2; exit 1; }
-    [[ -f /usr/local/lib/tarasec/ssh_honeypot_route.py ]] || { echo 'Install the SSH port policy bundle first' >&2; exit 1; }
-    mkdir -p /run/tarasec
-    exec 9>/run/tarasec/ssh-google-window.lock
-    flock -x 9
     iptables -P INPUT DROP
 fi
 iptables -F
@@ -338,7 +375,7 @@ iptables -A INPUT -j DROP
 
 tarasec_ipv6_apply
 
-if is_on "${SSH_CLOSED_HONEYPOT:-no}"; then
+if [[ "$SSH_POLICY_RECONCILE" == 1 ]]; then
     # The parent holds the window lock; do not acquire it a second time.
     python3 - <<'RECONCILE_DECOYS'
 import sys
