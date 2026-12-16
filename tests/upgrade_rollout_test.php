@@ -73,10 +73,25 @@ $cases=[
   ['software.status'=>'installing','Upgrade status is installing'],
   ['software.health'=>['ok'=>false,'checked_at'=>$now2],'Health check is failing'],
   ['software.health'=>['ok'=>true,'checked_at'=>1],'Health check is stale'],
-  ['software.scheduler'=>['status'=>'blocked','reason'=>'activity'],'scheduler is blocked: activity'],
-  ['knl'=>'0','Kernel module is not running'],['lnk'=>'0','taralink is not running']];
+  ['software.scheduler'=>['status'=>'blocked','reason'=>'activity'],'scheduler is blocked: activity']];
 foreach($cases as $case){$expect=array_pop($case);$r=$good;foreach($case as $k=>$v){if(str_starts_with($k,'software.'))$r['software']['managed_upgrade'][substr($k,9)]=$v;else $r[$k]=$v;}
   $found=implode(' | ',upgradeRolloutUnitProblems($r,$c,7,$now2));verify(str_contains($found,$expect),"Problem named: $expect (got: $found)");}
+// Kernel module and taralink are warnings: shown, never holding the fleet.
+verify(upgradeRolloutUnitProblems(['knl'=>'0','lnk'=>'0']+$good,$c,7,$now2)===[],'Kernel module and taralink do not block');
+verify(upgradeRolloutUnitWarnings(['knl'=>'0','lnk'=>'0']+$good)===['Warning: kernel module is not running','Warning: taralink is not running'],'They are shown as warnings');
+
+
+// A quiet test unit is shown as not ready, with the reason; warnings do not hold promotion.
+$wc=str_repeat('e',40);$w0=70000;$wt=['100.68.3.1','100.68.3.2'];$wp=['paused'=>false,'canaries'=>$wt,'generation'=>4,'min_healthy_units'=>2];$ws=[];
+$wok=static fn($t)=>['received_at'=>$t,'knl'=>'0','lnk'=>'1','software'=>['managed_upgrade'=>['revision'=>$wc,'generation'=>4,'status'=>'verified','health'=>['ok'=>true,'checked_at'=>$t]]]];
+upgradeRolloutEvaluate($wp,$ws,[],'100.68.3.1',$wc,20,$w0);
+upgradeRolloutEvaluate($wp,$ws,['100.68.3.1'=>$wok($w0-600),'100.68.3.2'=>$wok($w0)],'100.68.9.9','',0,$w0);
+verify(str_contains(implode(' ',$ws['units']['100.68.3.1']),'Status report is stale'),'A quiet test unit is not ready and says why');
+verify(empty($ws['stable_revision']),'A quiet test unit does not count');
+verify(($ws['warnings']['100.68.3.2']??[])===['Warning: kernel module is not running'],'The warning is kept for the page');
+upgradeRolloutEvaluate($wp,$ws,['100.68.3.1'=>$wok($w0+60),'100.68.3.2'=>$wok($w0+60)],'100.68.9.9','',0,$w0+60);
+verify(($ws['stable_revision']??'')===$wc,'Two healthy units promote although their kernel module warns');
+
 $p2=['paused'=>false,'canaries'=>['100.68.1.1','100.68.1.2'],'generation'=>7,'soak_seconds'=>3600];$s2=[];
 $a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.9.9','',0,$now2);verify(str_starts_with($a['detail'],'No candidate yet'),'Detail explains missing candidate');
 $a=upgradeRolloutEvaluate($p2,$s2,[],'100.68.1.1',$c,10,$now2);verify(str_contains($a['detail'],'nominated'),'Detail on nomination');

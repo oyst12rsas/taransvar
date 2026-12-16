@@ -27,10 +27,17 @@ function upgradeRolloutUnitProblems(array $r, string $candidate, int $generation
     if ($healthAge===null || $healthAge<0 || $healthAge>180) $problems[]='Health check is stale ('.($healthAge===null ? 'never reported' : upgradeRolloutAge(max(0,$healthAge)).' old').')';
     elseif (($h['ok']??false)!==true) $problems[]='Health check is failing';
     if (($m['scheduler']['status']??'')==='blocked') $problems[]='Upgrade scheduler is blocked: '.substr((string)($m['scheduler']['reason']??'no reason given'),0,120);
-    if ((string)($r['knl']??'')!=='1') $problems[]='Kernel module is not running';
-    if ((string)($r['lnk']??'')!=='1') $problems[]='taralink is not running';
     return $problems;
 }
+/** Shown on the rollout page but never holding the fleet: often unrelated to the release (a reboot is pending, say). */
+function upgradeRolloutUnitWarnings(array $r): array {
+    if (!$r) return [];
+    $warnings=[];
+    if ((string)($r['knl']??'')!=='1') $warnings[]='Warning: kernel module is not running';
+    if ((string)($r['lnk']??'')!=='1') $warnings[]='Warning: taralink is not running';
+    return $warnings;
+}
+
 /**
  * Optional observation period before promotion. Default none: a candidate promotes as soon as
  * enough test units report it verified and healthy after installation and none is failing.
@@ -148,7 +155,9 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
                 }
             } else unset($state['running_since'][$test]);
             $state['units'][$test]=$problems;
+            $state['warnings'][$test]=upgradeRolloutUnitWarnings($r);
         }
+        $state['warnings']=array_intersect_key($state['warnings']??[],array_flip($tests));
         // A unit removed from the test list no longer holds the fleet.
         $state['failing']=array_intersect_key($state['failing']??[],array_flip($tests));
         $state['running_since']=array_intersect_key($state['running_since']??[],array_flip($tests));

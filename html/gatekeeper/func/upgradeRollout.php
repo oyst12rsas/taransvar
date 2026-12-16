@@ -75,13 +75,14 @@ function upgradeRolloutPrintDiagnosis(array $p,array $s,callable $esc,array $uni
     $required=is_int($s['required']??null) ? $s['required'] : upgradeRolloutRequiredUnits($p,count($p['canaries']));
     $ready=count(array_filter($p['canaries'],static fn($ip)=>($s['units'][$ip]??null)===[]));
     if (($s['stable_revision']??'')===($s['candidate_revision']??'')) print '<p>The candidate has been promoted to the fleet.</p>';
-    elseif ($soak===0) print '<p>Promotion needs '.$esc($required).' of '.$esc(count($p['canaries'])).' test units online and healthy on the candidate (test units switched off for over 30 minutes are not counted); '.$esc($ready).' are ready now. It happens at the first evaluation after that, with no waiting period.</p>';
+    elseif ($soak===0) print '<p>Promotion needs '.$esc($required).' of '.$esc(count($p['canaries'])).' test units online and healthy on the candidate (test units switched off for over 30 minutes are not counted); '.$esc($ready).' are ready now. Warnings (kernel module, taralink) are shown but do not hold the fleet. It happens at the first evaluation after that, with no waiting period.</p>';
     elseif (isset($s['healthy_since'])) print '<p>'.$esc($ready).' of '.$esc(count($p['canaries'])).' test units healthy (needs '.$esc($required).') for '.$esc(upgradeRolloutAge(max(0,$now-(int)$s['healthy_since']))).' of the required '.$esc(upgradeRolloutAge($soak)).'.</p>';
     else print '<p>Promotion needs '.$esc($required).' of '.$esc(count($p['canaries'])).' test units healthy on the candidate for '.$esc(upgradeRolloutAge($soak)).' without a gap; '.$esc($ready).' are ready now. The clock is not running.</p>';
     print '<table><tr><th>Test unit</th><th>Status</th></tr>';
     foreach ($p['canaries'] as $ip) {
         $problems=$s['units'][$ip]??null;
         $text=$problems===null ? 'Not evaluated yet' : ($problems ? implode('<br>',array_map($esc,$problems)) : 'Ready');
+        foreach (($s['warnings'][$ip]??[]) as $warning) $text.='<br>'.$esc($warning);
         print '<tr><td>'.$esc(upgradeRolloutUnitLabel($ip,$units)).'</td><td>'.$text.'</td></tr>';
     }
     print '</table>';
