@@ -4,10 +4,12 @@
 
 Fresh hotspot installs set `WAN_INTERFACE` from the physical default route and set `CONTROL_INTERFACE=wt0`. Existing configurations that only set `WAN_INTERFACE=wt0` remain compatible: firewall scripts treat that value as the legacy control interface and use the physical default route for WAN forwarding. Set both fields explicitly when reviewing an existing installation.
 
-Set `IS_GATEWAY=0` explicitly in `/etc/tarasecfw.conf` on nodes. Node mode in `misc/firewall.sh` requires an existing control-path ACL and final DROP on `CONTROL_INTERFACE` for both IPv4 and IPv6. It adds a rate-limited `TARASEC_` LOG
-chain immediately before those final DROP rules. The scoped input guard
-replaces the exact blanket `-i <CONTROL_INTERFACE> -j ACCEPT` rule with explicit
-service rules. Established sessions, the SSH access gate, control-route ACL chains, routing, and other firewall chains remain in place.
+Set `IS_GATEWAY=0` explicitly in `/etc/tarasecfw.conf` on nodes. Node mode in `misc/firewall.sh` applies everything from that file:
+
+- **Control-path guard.** It requires NetBird's ACL for both IPv4 and IPv6: either the iptables `NETBIRD-ACL-INPUT` chain (older NetBird) with a final rule on `CONTROL_INTERFACE` (NetBird's `DROP` or `ACCEPT`, or the guard from an earlier run), or NetBird's own nftables table (`table ip netbird` / `table ip6 netbird`, NetBird 0.85 and later). It installs the scoped input guard, which replaces the blanket `-i <CONTROL_INTERFACE> -j ACCEPT` with explicit service rules and logs the traffic it denies (`TARASEC_CONTROL_DENIED`, rate-limited) before its own `DROP`. The separate `TARASEC_NODE_LOG` jump of earlier releases is removed: it sat behind the guard (never reached) or in front of it (logging accepted traffic too).
+- **Log forwarding.** It forwards TaraSec firewall and honeypot records to `DBSERVER` (`/etc/rsyslog.d/30-tarasec-forward.conf`, TCP 5514 and UDP 514), on gateways too. It reinstalls only when the config differs or rsyslog is not running, so the two-minute timer does not restart rsyslog. It skips the central DB server, warns when `DBSERVER` is unset, and warns when `DBSERVER` differs from Global DB 1 in the local setup, which the status check compares against.
+
+Established sessions, the SSH access gate, control-route ACL chains, routing, and other firewall chains remain in place.
 
 After reviewing the node's `/etc/tarasecfw.conf`, run **on that node**:
 
@@ -21,14 +23,14 @@ sudo ip6tables -S INPUT
 systemctl status tarasec-node-firewall.service --no-pager
 ```
 
+`install_node_firewall.sh` copies `firewall.sh` and its helpers to the root-owned `/usr/local/lib/tarasec/node-firewall/`, and the timer runs that copy, never the checkout: a checkout in a user's home is writable by that user and is not updated by managed upgrades. Each upgrade refreshes the copy (`install_node_firewall.sh --refresh`). Re-run the installer once on nodes installed before this change, so the timer stops running the checkout.
+
 The timer reruns the idempotent node path every two minutes, including after
-boot, because the control-route manager can rebuild its INPUT rules. If either control-path
-terminal DROP is missing, the script fails without changing firewall rules.
-This hook logs packets reaching the final control-path DROP; earlier ACL rules that
-drop packets will not produce TaraSec log lines. The control-path input guard
-uses its own one-minute timer and recreates its service chain if NetBird
-recreates the blanket interface ACCEPT. Rsyslog forwarding must be configured
-independently.
+boot, because the control-route manager can rebuild its INPUT rules. If the control path has no
+final rule in either family, the script fails without changing firewall rules.
+Earlier ACL rules that drop packets do not produce TaraSec log lines. The
+control-path input guard uses its own one-minute timer and recreates its service
+chain if NetBird recreates the blanket interface ACCEPT.
 
 ## Control-path input guard: ports and upgrade
 

@@ -100,43 +100,89 @@ if is_on "$SSH_HONEYPOT"; then
     parse_honeypot_ports
 fi
 
-# A node coexists with the host's control-route firewall. Insert a rate-limited
-# logging rule before the control interface terminal DROP, then install the scoped
-# input guard that replaces its blanket interface ACCEPT.
+# Forward TaraSec firewall and honeypot records to DBSERVER from this config.
+# The helper owns only /etc/rsyslog.d/30-tarasec-forward.conf and validates the
+# complete rsyslog configuration before restarting rsyslog.
+configure_log_forwarding() {
+    [[ "$IPV6_ONLY" == 1 ]] && return 0
+    local global helper db1
+    global=$(mysql -N -s taransvar -e "SELECT CAST(isGlobalDbServer AS UNSIGNED) FROM setup LIMIT 1" 2>/dev/null || true)
+    if [[ "$global" == 1 ]]; then
+        echo "Central DB server: no outbound rsyslog forwarding."
+        return 0
+    fi
+    if [[ -z "${DBSERVER:-}" ]]; then
+        echo "WARNING: DBSERVER is not set in $CONF; logs are not forwarded to the central DB server." >&2
+        return 0
+    fi
+    python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$DBSERVER" 2>/dev/null || {
+        echo "DBSERVER=$DBSERVER in $CONF is not an IPv4 address" >&2; exit 1;
+    }
+    db1=$(mysql -N -s taransvar -e "SELECT INET_NTOA(globalDb1ip) FROM setup LIMIT 1" 2>/dev/null || true)
+    if [[ -n "$db1" && "$db1" != "0.0.0.0" && "$db1" != "$DBSERVER" ]]; then
+        echo "WARNING: DBSERVER=$DBSERVER in $CONF differs from Global DB 1 ($db1) in the local setup;" \
+             "the status check expects forwarding to Global DB 1." >&2
+    fi
+    # The node timer re-runs this every two minutes: install only when the rendered
+    # forwarding config differs from the installed one or rsyslog is not running.
+    local here template installed rendered
+    here="$(dirname -- "${BASH_SOURCE[0]}")"
+    template="$here/rsyslog/30-tarasec-forward.conf.example"
+    installed="${TARASEC_RSYSLOG_FORWARD_CONF:-/etc/rsyslog.d/30-tarasec-forward.conf}"
+    [[ -r "$template" ]] || { echo "Missing $template" >&2; exit 1; }
+    rendered=$(sed "s/DB_SERVER/${DBSERVER//\//\\/}/g" "$template")
+    if [[ -f "$installed" && "$(cat "$installed")" == "$rendered" ]] && systemctl is-active --quiet rsyslog; then
+        return 0
+    fi
+    helper="${TARASEC_LOG_FORWARD_HELPER:-$here/setup_backoffice_ai.sh}"
+    [[ -r "$helper" ]] || { echo "Missing $helper" >&2; exit 1; }
+    bash "$helper" sensor "$DBSERVER"
+}
+
+# A node coexists with the host's control-route firewall (NetBird). The scoped input
+# guard replaces its blanket interface ACCEPT and logs the traffic it denies
+# (TARASEC_CONTROL_DENIED) just before its own DROP, so no separate log jump is needed.
 IS_GATEWAY="${IS_GATEWAY:-}"
 if [[ "$IS_GATEWAY" == "0" ]]; then
     [[ "$CONTROL_INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "Invalid CONTROL_INTERFACE" >&2; exit 1; }
     [[ "$MAX_LOGS_PER_MIN" =~ ^[1-9][0-9]*$ && "$MAX_BURSTS" =~ ^[1-9][0-9]*$ ]] || {
         echo "Logging limits must be positive integers" >&2; exit 1;
     }
-    [[ "$NODE" =~ ^[a-zA-Z0-9_.-]+$ && ${#NODE} -le 19 ]] || { echo "Invalid NODE_NAME for firewall log prefix" >&2; exit 1; }
     for family in iptables ip6tables; do
         command -v "$family" >/dev/null || { echo "$family is required" >&2; exit 1; }
-        "$family" -S NETBIRD-ACL-INPUT >/dev/null 2>&1 || {
-            echo "No NetBird ACL chain in $family; refusing to change firewall" >&2; exit 1;
-        }
+        # NetBird keeps its ACL either in iptables (older releases: NETBIRD-ACL-INPUT)
+        # or in its own nftables table (newer releases, e.g. 0.85: "table ip netbird").
+        [[ $family == iptables ]] && nft_family=ip || nft_family=ip6
+        if "$family" -S NETBIRD-ACL-INPUT >/dev/null 2>&1; then
+            :
+        elif nft list table "$nft_family" netbird >/dev/null 2>&1; then
+            # nftables NetBird filters in its own table; iptables INPUT has no NetBird
+            # rule on the control interface, and the guard adds its own.
+            continue
+        else
+            echo "No NetBird ACL in $family (no NETBIRD-ACL-INPUT chain, no nftables $nft_family netbird table); refusing to change firewall" >&2
+            exit 1
+        fi
+        # The control interface must already end in NetBird's DROP or ACCEPT, or in the
+        # guard installed by an earlier run, so that a re-run works on a guarded node.
         "$family" -S INPUT | awk -v iface="$CONTROL_INTERFACE" '
-            $0 == "-A INPUT -i " iface " -j DROP" { found=1 }
+            $0 == "-A INPUT -i " iface " -j DROP" || $0 == "-A INPUT -i " iface " -j ACCEPT" ||
+            $0 == "-A INPUT -i " iface " -j TARASEC_VPN_INPUT" { found=1 }
             END { exit !found }' || {
-            echo "No terminal control-route DROP for $CONTROL_INTERFACE in $family; refusing to change firewall" >&2; exit 1;
+            echo "No control-route rule for $CONTROL_INTERFACE in $family; refusing to change firewall" >&2; exit 1;
         }
     done
     for family in iptables ip6tables; do
-        chain=TARASEC_NODE_LOG
-        "$family" -N "$chain" 2>/dev/null || true
-        "$family" -F "$chain"
-        "$family" -A "$chain" -m limit --limit "${MAX_LOGS_PER_MIN}/min" --limit-burst "$MAX_BURSTS" \
-            -j LOG --log-prefix "TARASEC_${NODE}: " --log-level 5
-        "$family" -A "$chain" -j RETURN
-        if ! "$family" -C INPUT -i "$CONTROL_INTERFACE" -j "$chain" 2>/dev/null; then
-            position=$("$family" -S INPUT | awk -v iface="$CONTROL_INTERFACE" '
-                $0 == "-A INPUT -i " iface " -j DROP" { print NR - 1; exit }')
-            "$family" -I INPUT "$position" -i "$CONTROL_INTERFACE" -j "$chain"
-        fi
-
+        # Earlier releases added a log jump that ended up behind the guard's DROP (dead)
+        # or in front of it (logging accepted traffic too). Remove it and its chain.
+        while "$family" -C INPUT -i "$CONTROL_INTERFACE" -j TARASEC_NODE_LOG 2>/dev/null; do
+            "$family" -D INPUT -i "$CONTROL_INTERFACE" -j TARASEC_NODE_LOG
+        done
+        "$family" -F TARASEC_NODE_LOG 2>/dev/null && "$family" -X TARASEC_NODE_LOG 2>/dev/null || true
     done
-    bash "$(dirname -- "${BASH_SOURCE[0]}")/install_vpn_input_guard.sh"
-    echo "Node firewall hook installed before the control interface terminal DROP (IPv4 and IPv6)."
+    bash "${TARASEC_GUARD_INSTALLER:-$(dirname -- "${BASH_SOURCE[0]}")/install_vpn_input_guard.sh}"
+    configure_log_forwarding
+    echo "Node firewall: scoped control-route guard installed (IPv4 and IPv6); log forwarding configured from $CONF."
     exit 0
 fi
 if [[ "$IS_GATEWAY" != "1" ]]; then
@@ -394,4 +440,5 @@ netfilter-persistent save
 # Keep a scoped guard in front of NetBird's broad local-input rule after both
 # gateway and node firewall setup. The guard does not flush existing rules.
 bash "$(dirname -- "${BASH_SOURCE[0]}")/install_vpn_input_guard.sh"
+configure_log_forwarding
 

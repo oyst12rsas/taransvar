@@ -148,7 +148,7 @@ tarasec_ipv6_apply
         self.assertLess(script.index('SSH_GOOGLE_REOPEN_ENABLED'),script.index('iptables -F'))
         self.assertLess(script.index('flock -x 9'),script.index('iptables -F'))
         self.assertLess(script.index('ssh_google_window.reconcile()'),script.index('netfilter-persistent save'))
-        self.assertLess(script.index('Node firewall hook installed before the control interface terminal DROP'),script.index('source "$(dirname -- "${BASH_SOURCE[0]}")/firewall_ipv6.sh"'))
+        self.assertLess(script.index('Node firewall: scoped control-route guard installed'),script.index('source "$(dirname -- "${BASH_SOURCE[0]}")/firewall_ipv6.sh"'))
         self.assertLess(script.index('if [[ "$IPV6_ONLY" == 1 ]]'),script.index('iptables -F'))
         isolated=script.split('if [[ "$IPV6_ONLY" == 1 ]]',1)[1].split('fi',1)[0]
         self.assertIn('tarasec_ipv6_apply',isolated)
