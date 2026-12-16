@@ -150,9 +150,19 @@ if [[ "$IS_GATEWAY" == "0" ]]; then
     }
     for family in iptables ip6tables; do
         command -v "$family" >/dev/null || { echo "$family is required" >&2; exit 1; }
-        "$family" -S NETBIRD-ACL-INPUT >/dev/null 2>&1 || {
-            echo "No NetBird ACL chain in $family; refusing to change firewall" >&2; exit 1;
-        }
+        # NetBird keeps its ACL either in iptables (older releases: NETBIRD-ACL-INPUT)
+        # or in its own nftables table (newer releases, e.g. 0.85: "table ip netbird").
+        [[ $family == iptables ]] && nft_family=ip || nft_family=ip6
+        if "$family" -S NETBIRD-ACL-INPUT >/dev/null 2>&1; then
+            :
+        elif nft list table "$nft_family" netbird >/dev/null 2>&1; then
+            # nftables NetBird filters in its own table; iptables INPUT has no NetBird
+            # rule on the control interface, and the guard adds its own.
+            continue
+        else
+            echo "No NetBird ACL in $family (no NETBIRD-ACL-INPUT chain, no nftables $nft_family netbird table); refusing to change firewall" >&2
+            exit 1
+        fi
         # The control interface must already end in NetBird's DROP or ACCEPT, or in the
         # guard installed by an earlier run, so that a re-run works on a guarded node.
         "$family" -S INPUT | awk -v iface="$CONTROL_INTERFACE" '

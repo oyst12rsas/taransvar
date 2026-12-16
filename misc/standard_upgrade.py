@@ -1275,6 +1275,13 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
                 print('The NetBird input guard was NOT installed or failed its first run. '
                       f"Retry: sudo bash {REPO / 'misc/install_vpn_input_guard.sh'} "
                       '(errors: journalctl -u tarasec-vpn-input-guard)')
+        # Nodes with the two-minute node firewall timer run a root-owned copy of
+        # firewall.sh; refresh it so firewall fixes reach the timer (no-op elsewhere).
+        if Path('/etc/systemd/system/tarasec-node-firewall.service').exists():
+            node = subprocess.run(['bash', str(REPO / 'misc/install_node_firewall.sh'), '--refresh'])
+            if node.returncode:
+                print('The node firewall copy was NOT refreshed. Retry: sudo bash '
+                      f"{REPO / 'misc/install_node_firewall.sh'} --refresh")
         # Both upgrade paths pass here; old backups are not left to fill the disk.
         prune_upgrade_backups_safely(in_progress=backup_folder_of(directory))
         report = subprocess.run(['bash', str(REPO / 'misc/install_server_ai_report.sh'), '--automatic'])

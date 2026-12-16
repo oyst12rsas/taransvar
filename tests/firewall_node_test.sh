@@ -23,6 +23,8 @@ esac
 STUB
 chmod +x "$t/bin/fakeipt"; ln -s fakeipt "$t/bin/iptables"; ln -s fakeipt "$t/bin/ip6tables"
 printf '#!/bin/bash\nexit 0\n' >"$t/bin/ip"
+# nft: "list table <family> netbird" succeeds only for families listed in FAKE_NFT_NETBIRD.
+printf '#!/bin/bash\n[[ " ${FAKE_NFT_NETBIRD:-} " == *" $3 "* && $4 == netbird ]]\n' >"$t/bin/nft"
 printf '#!/bin/bash\n[[ "$*" == *is-active* ]] && exit "${FAKE_RSYSLOG_DOWN:-0}"; exit 0\n' >"$t/bin/systemctl"
 cat >"$t/bin/mysql" <<'STUB'
 #!/bin/bash
@@ -74,6 +76,17 @@ fresh ACCEPT; run; is 'NetBird ACCEPT (IPv6 default) is accepted' "$(cat "$t/gua
 fresh NETBIRD-ACL-INPUT; sed -i '$d' "$t/iptables.rules"
 if run; then echo "FAIL - a node without a control-route rule must be refused"; exit 1; fi
 echo "ok - refuses without a control-route rule"
+
+# NetBird 0.85 on nftables (roquefort): no iptables NetBird chain, guard already in place.
+rm -f "$t"/*.rules "$t/forward" "$t/guard" "$t/30-tarasec-forward.conf"
+for f in iptables ip6tables; do printf ':TARASEC_NODE_LOG\nINPUT\t-i wt0 -j TARASEC_VPN_INPUT\nINPUT\t-i wt0 -j TARASEC_NODE_LOG\n' >"$t/$f.rules"; done
+FAKE_NFT_NETBIRD="ip ip6" run || { echo "FAIL - nftables NetBird node: $(cat "$t/err")"; exit 1; }
+echo "ok - nftables NetBird (no iptables chain) is accepted"
+is 'nftables node: old log jump removed' "$(cat "$t/iptables.rules" "$t/ip6tables.rules" | grep -c NODE_LOG || true)" 0
+is 'nftables node: logs forwarded' "$(cat "$t/forward")" 'sensor 100.68.126.0'
+rm -f "$t"/*.rules; for f in iptables ip6tables; do printf 'INPUT\t-i wt0 -j ACCEPT\n' >"$t/$f.rules"; done
+if FAKE_NFT_NETBIRD="ip" run; then echo "FAIL - NetBird missing in one family must be refused"; exit 1; fi
+echo "ok - refuses when one family has no NetBird ACL"
 
 fresh DROP; FAKE_GLOBAL=1 run
 is 'central DB server does not forward to itself' "$(cat "$t/forward" 2>/dev/null || true)" ''
