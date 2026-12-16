@@ -109,21 +109,79 @@ def round_steps(state):
     return steps
 
 
-NIGHTLY_PACKAGE_GRACE = 26 * 3600
+# Planned fixes. The issue catalog can say a fix is on its way: "handled_by":
+# "nightly_upgrade" or "fixed_in_release": N. The node then waits for it, asking
+# nobody, using only its own upgrade records (state['update_facts'], written by
+# operations_upgrade on units with managed upgrades). No AI decides to wait.
+NIGHTLY_WAIT = 26 * 3600          # no nightly run in this time: stop waiting
+RELEASE_WAIT = 14 * 86400         # the named release has not arrived: stop waiting
+SETTLE_AFTER_UPDATE = 3600        # after an update, give the checks an hour
+CAME_BACK_DAYS = 7
 
 
-def awaiting_nightly_packages(state, item, now):
-    """A managed unit installs OS updates first thing in its nightly upgrade: the AI is not
-    asked about pending package updates until that run has tried and they are still there."""
-    if not item['key'].startswith('package_update:') or 'nightly_os_packages' not in state:
+def waiting_for(item, facts, now):
+    """What a planned fix is waiting for (fixed text), or None when nobody should wait."""
+    plan = item.get('planned_fix') or {}
+    if not plan or item.get('planned_fix_missed') or not facts.get('managed'):
+        return None
+    started = item.get('wait_started_at', now)
+    release, wanted = facts.get('release'), plan.get('fixed_in_release')
+    if wanted and isinstance(release, int) and release < wanted:
+        return ('Waiting for release ' + str(wanted) + ' (this unit runs ' + str(release)
+                + '), which fixes this.') if now - started < RELEASE_WAIT else None
+    last = facts.get('last_update_at')
+    if not isinstance(last, (int, float)) or last < item.get('discovered_at', now):
+        if plan.get('handled_by') == 'nightly_upgrade' and now - started < NIGHTLY_WAIT:
+            return "Waiting for tonight's upgrade, which fixes this."
+        return None
+    if now - last < SETTLE_AFTER_UPDATE:
+        return 'Checking again after the upgrade that should have fixed this.'
+    return None
+
+
+def update_since(item, facts):
+    """An update was installed after the case went to the owner (and it is the fixing release, if named)."""
+    last, handed = facts.get('last_update_at'), item.get('handed_at')
+    if not isinstance(last, (int, float)) or not isinstance(handed, (int, float)) or last <= handed:
         return False
-    packages = state.get('nightly_os_packages') or {}
-    tried = packages.get('attempted_at')
-    if not isinstance(tried, (int, float)) or tried < item.get('discovered_at', 0):
-        return now - item.get('discovered_at', now) < NIGHTLY_PACKAGE_GRACE   # not tried since found
-    finished = packages.get('finished_at', tried)
-    # Installed: give the minute package report time to see it before asking anyone.
-    return packages.get('status') == 'ok' and now - finished < 3600
+    wanted = (item.get('planned_fix') or {}).get('fixed_in_release')
+    return not wanted or (isinstance(facts.get('release'), int) and facts['release'] >= wanted)
+
+
+def plan_tick(state, now=None):
+    """Apply planned fixes and owner-only entries to every open issue. Called each tick."""
+    now = time.time() if now is None else now
+    facts = state.get('update_facts') or {}
+    for item in state.get('issues', {}).values():
+        status = item.get('status')
+        if status in CLOSED_STATES:
+            continue
+        if status == 'with_owner':
+            gone = item.get('undetected_at')
+            if (item.get('detected') is False and isinstance(gone, (int, float)) and now - gone >= SETTLE_AFTER_UPDATE
+                    and update_since(item, facts)):
+                item.update(status='solved', solved_at=now, closed_by_update_at=now, next_action_at=None,
+                            blocker=None, checked_at=now)
+                event(item, 'closed_by_update', now, {'release': facts.get('release'),
+                      'note': 'An update installed after the handover fixed this; closed automatically.'})
+            continue
+        waiting = waiting_for(item, facts, now)
+        if waiting:
+            if not item.get('waiting_for'):
+                item.setdefault('wait_started_at', now)
+                event(item, 'waiting_for_fix', now, waiting)
+            item.update(waiting_for=waiting, status='pending', next_action_at=None)
+            continue
+        if item.pop('waiting_for', None):
+            # The planned fix came and went: never wait for the same thing again.
+            item['planned_fix_missed'] = True
+            item['next_action_at'] = now
+            event(item, 'planned_fix_missed', now, 'The planned fix did not clear this; it goes on as usual.')
+        if item.get('action') == 'send_to_owner':
+            item['proposed_action'] = item.get('owner_handling') or item.get('proposed_action')
+            hand_to_owner(item, now, 'Nothing on this unit is allowed to fix this: it needs a person.'
+                          + (' The planned fix did not clear it.' if item.get('planned_fix_missed') else ''),
+                          {'proposed_action': item.get('proposed_action')})
 
 
 def handoff_reason(item, status, feedback=None, steps=()):
@@ -186,6 +244,10 @@ def observe(state, category, findings, now=None, complete=True):
             # Settled by the owner and found again: a new issue, with its own history.
             item = issues[identity] = new_issue(identity, description, now, category,
                                                 'Found again after the owner settled it: ' + description)
+        elif item['status'] == 'solved' and now - item.get('closed_by_update_at', -10 ** 12) < CAME_BACK_DAYS * 86400:
+            # An update fixed it and it is back: the AI is not asked about it again.
+            item.update(solved_at=None, detected=True)
+            hand_to_owner(item, now, 'It came back after an update had fixed it.')
         elif item['status'] == 'solved':
             item.update(status='open', solved_at=None, next_action_at=now)
             event(item, 'reopened', now, description)
@@ -193,6 +255,7 @@ def observe(state, category, findings, now=None, complete=True):
             event(item, 'detected_again', now, description)
         if item['status'] == 'with_owner':
             item['detected'] = True
+            item.pop('undetected_at', None)
         item.update(description=description, last_seen_at=now, checked_at=now, verification_checked_at=now)
     for identity, item in issues.items():
         if not complete or not identity.startswith(category + ':') or identity.split(':', 1)[1] in findings:
@@ -200,12 +263,13 @@ def observe(state, category, findings, now=None, complete=True):
         if item['status'] == 'with_owner':
             # Only the owner closes a case they have: note that the check no longer finds it.
             if item.get('detected', True):
-                item.update(detected=False, checked_at=now, verification_checked_at=now)
+                item.update(detected=False, undetected_at=now, checked_at=now, verification_checked_at=now)
                 event(item, 'no_longer_detected', now, 'Fresh ' + category + ' check no longer detects the issue; the owner can settle it.')
             continue
         if item['status'] not in CLOSED_STATES:
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
                         blocker=None)
+            item.pop('waiting_for', None)
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
 
 
@@ -447,6 +511,12 @@ def report(state, acknowledgements=None):
             'firewall_logging': 'Repeat the local firewall and rsyslog check and confirm the required logging path is active.',
             'upgrade_task': 'Wait for the next daily upgrade run and confirm it no longer withholds the task.',
             'issue_catalog': 'Fix the local issue catalog and confirm the next agent run loads it.'}.get(item.get('verification'), 'Repeat the original check.')
+        if item.get('waiting_for') and item['status'] not in CLOSED_STATES + ('with_owner',):
+            public['status_explanation'] = item['waiting_for'] + ' Nobody needs to act.'
+        elif item.get('action') == 'ignore' and item['status'] not in CLOSED_STATES:
+            public['status_explanation'] = 'Nothing to do on this unit' + (': ' + item['ignore_reason'] if item.get('ignore_reason') else '.')
+        elif item.get('closed_by_update_at') and item['status'] == 'solved':
+            public['status_explanation'] = 'An update fixed this; it was closed automatically.'
         if item['status'] == 'with_owner':
             public['verification_needed'] = ('Settle it in Gatekeeper (Issues) or with operations_agent.py --settle '
                                              + item['key'] + ' when it is done.')

@@ -33,7 +33,7 @@
     },
     "upgrade_task:*": {
       "title": "The daily upgrade withheld a task",
-      "action": "send_inhouse_ai",
+      "action": "send_to_owner",
       "source": "operations_upgrade.py: managed upgrade state (withheld_tasks)",
       "handling": "The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.",
       "verification": "The next daily upgrade run no longer withholds the task."
@@ -55,46 +55,45 @@
     },
     "upgrade_task:ssh-key": {
       "title": "Administrator SSH key needs manual installation",
-      "action": "send_inhouse_ai",
+      "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-key",
       "handling": "Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.",
       "verification": "The next daily upgrade run no longer withholds the task."
     },
     "upgrade_task:ssh-auth": {
       "title": "SSH login controls need local testing",
-      "action": "send_inhouse_ai",
+      "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-auth",
       "handling": "Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).",
       "verification": "The next daily upgrade run no longer withholds the task."
     },
     "upgrade_task:ssh-window": {
       "title": "Timed SSH window needs local testing",
-      "action": "send_inhouse_ai",
+      "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-window",
       "handling": "Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).",
       "verification": "The next daily upgrade run no longer withholds the task."
     },
     "firmware:*": {
       "title": "Firmware updates are available",
-      "action": "send_inhouse_ai",
+      "action": "send_to_owner",
       "source": "operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)",
       "handling": "Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.",
       "verification": "Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update.",
       "evidence": [
         "firmware_updates"
-      ],
-      "escalate_after": 2
+      ]
     },
     "package_update:*": {
       "title": "Operating system package updates are available",
-      "action": "send_inhouse_ai",
+      "action": "send_to_owner",
       "source": "misc/crontasks.pl: apt-check minute-report handoff",
-      "handling": "Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release; the AI is only asked when that run failed or left updates behind (held back or phased). Do not run apt upgrade yourself. Escalate with the package counts, the nightly result and the next step for the administrator: sudo tarasec upgrade installs the updates at once; held-back packages need apt-get install of the named packages.",
+      "handling": "Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release, so this first waits for that run. If updates remain afterwards: sudo tarasec upgrade installs them at once; held-back packages need apt-get install of the named packages; phased updates arrive by themselves within days. Check /var/lib/tarasec/upgrade/state.json (os_packages) for the nightly result.",
       "verification": "A fresh package check reports no pending updates, or the remaining updates and the policy blocker are recorded for the administrator.",
       "evidence": [
         "package_updates"
       ],
-      "escalate_after": 2
+      "handled_by": "nightly_upgrade"
     },
     "firewall_logging:*": {
       "title": "Firewall or rsyslog logging needs attention",

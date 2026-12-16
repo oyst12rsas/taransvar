@@ -11,6 +11,14 @@ what happens to it:
 | `ignore` | Shown, but not worked on. Needs a reason. |
 | `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |
 | `send_inhouse_ai` | Sent to the AI this unit is configured to use. |
+| `send_to_owner` | Nothing on the unit may fix it: goes straight to the owner with the fix below, without asking the AI. |
+
+An entry can also name a fix already on its way: `handled_by: nightly_upgrade` or
+`fixed_in_release: N`. On a unit with managed upgrades the issue then waits for it,
+asking nobody, and is checked again afterwards. Still there: it goes on as usual
+(and never waits for the same thing twice). A case already with the owner closes
+itself when an update installed after the handover made it go away for an hour;
+if it comes back within 7 days it goes straight back to the owner.
 
 Keys not listed here get `send_inhouse_ai`. An entry `category:*`
 covers every key in that category without an entry of its own.
@@ -114,7 +122,7 @@ an operator with the evidence and the remaining blocker.
 
 **The daily upgrade withheld a task**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
 - Raised by: operations_upgrade.py: managed upgrade state (withheld_tasks)
 - How to fix: The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -141,7 +149,7 @@ an operator with the evidence and the remaining blocker.
 
 **Administrator SSH key needs manual installation**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-key
 - How to fix: Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -150,7 +158,7 @@ an operator with the evidence and the remaining blocker.
 
 **SSH login controls need local testing**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-auth
 - How to fix: Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -159,7 +167,7 @@ an operator with the evidence and the remaining blocker.
 
 **Timed SSH window needs local testing**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-window
 - How to fix: Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -168,9 +176,9 @@ an operator with the evidence and the remaining blocker.
 
 **Firmware updates are available**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
 - Raised by: operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)
-- Evidence collected first: `firmware_updates` (escalates after 2 assessments without progress)
+- Evidence collected first: `firmware_updates` (escalates after 3 assessments without progress)
 - How to fix: Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.
 - Solved when: Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update.
 
@@ -178,10 +186,11 @@ an operator with the evidence and the remaining blocker.
 
 **Operating system package updates are available**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Fixed by: the managed nightly upgrade (waits for it first)
 - Raised by: misc/crontasks.pl: apt-check minute-report handoff
-- Evidence collected first: `package_updates` (escalates after 2 assessments without progress)
-- How to fix: Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release; the AI is only asked when that run failed or left updates behind (held back or phased). Do not run apt upgrade yourself. Escalate with the package counts, the nightly result and the next step for the administrator: sudo tarasec upgrade installs the updates at once; held-back packages need apt-get install of the named packages.
+- Evidence collected first: `package_updates` (escalates after 3 assessments without progress)
+- How to fix: Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release, so this first waits for that run. If updates remain afterwards: sudo tarasec upgrade installs them at once; held-back packages need apt-get install of the named packages; phased updates arrive by themselves within days. Check /var/lib/tarasec/upgrade/state.json (os_packages) for the nightly result.
 - Solved when: A fresh package check reports no pending updates, or the remaining updates and the policy blocker are recorded for the administrator.
 
 ### `firewall_logging:*`

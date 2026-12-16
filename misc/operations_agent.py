@@ -19,7 +19,7 @@ from operations_actions import validate_command, pressure, validate_resource, pe
 from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
-from operations_issues import settle as settle_issue, owner_cases, hand_to_owner
+from operations_issues import settle as settle_issue, owner_cases, hand_to_owner, plan_tick as plan_issues
 from operations_issues import (observe as observe_issues, progress as issue_progress,
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
@@ -650,6 +650,7 @@ def main():
             save(path, state)
             record({'lightweight_tick': state['status']})
             return
+        plan_issues(state, now)
         activate_issue(state, choose_issue(state, now, requested))
         state.pop('issue_decision', None)
         previous_attempt_at = state.get('last_model_attempt_at', 0)
