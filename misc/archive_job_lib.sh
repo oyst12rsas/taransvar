@@ -33,6 +33,20 @@ legacy_target() {
     return 0
 }
 
+# lower_old_default CONF KEY OLD NEW MARKER: once per file, a KEY still at the old
+# default OLD becomes NEW. MARKER (a comment line) records that it was done, so a
+# value the owner sets later, OLD included, is kept.
+lower_old_default() {
+    local conf=$1 key=$2 old=$3 new=$4 marker="# $5"
+    [[ -w $conf ]] || return 0
+    grep -qxF "$marker" "$conf" && return 0
+    if [[ $(conf_value "$conf" "$key") == "$old" ]]; then
+        set_conf_value "$conf" "$key" "$new"
+        echo "$key $old was the old default; now $new. Set it again in $conf to keep $old."
+    fi
+    printf '%s\n' "$marker" >> "$conf"
+}
+
 # adopt_archive_conf CONF INSTALLED_SCRIPT LEGACY_MINIMUM POLICY_DAYS [OTHER_CONF...]
 # Fills ARCHIVE_TARGET from the old script (or another archive job) and, only when the
 # installed script is an old one, lowers a RETENTION_DAYS that equals its forced minimum

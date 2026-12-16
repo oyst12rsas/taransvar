@@ -21,8 +21,9 @@ if (( automatic )); then
     if grep -qE '^ENABLED=0[[:space:]]*$' "$conf"; then
         echo 'Status-log archive stays off: ENABLED=0.'; exit 0
     fi
-    adopt_archive_conf "$conf" "$bin_dir/tarasec-statuslog-archive" 30 7 \
+    adopt_archive_conf "$conf" "$bin_dir/tarasec-statuslog-archive" 30 3 \
         "$conf_dir/tarasec-statuslog-archive.conf"
+    lower_old_default "$conf" RETENTION_DAYS 7 3 status-log-default-3-days
 fi
 if [[ ! -e $conf ]] || ! grep -qE '^ARCHIVE_TARGET=[^[:space:]]+@[^[:space:]]+' "$conf"; then
     echo "Nothing changed. Set ARCHIVE_TARGET=user@host in $conf first; see misc/statuslog-archive.conf.example." >&2
