@@ -569,6 +569,12 @@ install: upgrading two or three more test units to current `main` is enough for 
 promote. Upgrader fixes ship inside the candidate, so they reach test units the same
 way. Only a candidate in a configured observation period (`soak_seconds` above zero)
 with enough healthy units is kept until that period ends.
+Test units do not wait for 03:00 once a candidate is approved: when the first test
+unit shows as ready on it, the other test units install that candidate on their own from
+30 minutes later. Each test unit asks central every 15 minutes (from the minute health
+check) without offering its own `main`, so this never nominates a newer candidate; a
+failed attempt is retried by the nightly run. Kernel module and taralink being down are
+shown as warnings on the rollout page and do not hold promotion.
 Health failures are rechecked every minute; a failed installation clears only through
 another upgrade run. **Discard failed candidate and test latest** still resets the
 generation and starts testing again. **Pause all upgrades** prevents

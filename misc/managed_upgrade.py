@@ -88,6 +88,8 @@ def scheduler_notice(status, reason, **extra):
 
 
 BUSY_RETRY_SECONDS = 3600
+# A test unit asks this often whether another test unit has approved a candidate it should install.
+FOLLOW_INTERVAL_SECONDS = 900
 # A fleet unit waiting for a candidate under test asks again this often, so a release the test
 # units verify in the nightly window reaches the fleet the same night instead of the next one.
 PROMOTION_RETRY_SECONDS = 1800
@@ -135,6 +137,50 @@ def retry_when_due(policy=None):
     # Claim it first, so a run which ends without a new notice is not started every minute.
     scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300])
     subprocess.run(['systemctl', 'start', '--no-block', 'tarasec-managed-upgrade.service'], check=False)
+    return True
+
+
+def remember_rollout_role(decision):
+    """Keep whether central treats this unit as a test unit (canary) or fleet unit, outside the
+    release receipt (which each run replaces), so the minute check knows whether to follow."""
+    role = decision.get('cohort') if isinstance(decision, dict) else None
+    if role not in ('canary', 'fleet'): return
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    with (STATE.parent/'receipt.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {'features': {}, 'history': []}
+        if state.get('rollout_role') != role:
+            state['rollout_role'] = role
+            atomic(STATE, state)
+
+
+def follow_when_due(policy, now=None):
+    """Called by the minute health check on a test unit: every FOLLOW_INTERVAL_SECONDS ask central
+    (without nominating anything) whether a candidate another test unit approved is due, and if
+    so start one run that installs exactly that candidate."""
+    now = time.time() if now is None else now
+    try: state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    except (OSError, ValueError): return False
+    if state.get('rollout_role') != 'canary': return False
+    last = state.get('follow_checked_at')
+    if type(last) in (int, float) and 0 <= now - last < FOLLOW_INTERVAL_SECONDS: return False
+    with (STATE.parent/'receipt.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fresh = json.loads(STATE.read_text()) if STATE.exists() else {}
+        fresh['follow_checked_at'] = now
+        atomic(STATE, fresh)
+    try: decision = gate(policy, '', 0)
+    except Exception: return False  # central unreachable: ask again next interval
+    remember_rollout_role(decision)
+    target, pickup = decision.get('target_revision'), decision.get('pickup_at')
+    if (decision.get('cohort') != 'canary' or decision.get('allowed') is not True
+            or not isinstance(target, str) or not SHA.fullmatch(target)
+            or type(pickup) not in (int, float) or now < pickup):
+        return False
+    # Installed or tried already: a failed candidate is retried by the nightly run, not every 15 min.
+    if state.get('managed_upgrade', {}).get('revision') == target: return False
+    subprocess.run(['systemd-run', '--no-block', '--unit', 'tarasec-managed-follow-'+str(int(now)),
+                    '/usr/bin/python3', str(INSTALL/'managed_upgrade.py'), 'follow'], check=False)
     return True
 
 
@@ -735,7 +781,9 @@ def os_packages(policy, manual=False, now=None):
     return result
 
 
-def daily(policy, *, manual=False):
+def daily(policy, *, manual=False, follow=False):
+    # follow: a test unit installing the candidate another test unit approved. It asks central
+    # without offering its fetched main, so it never nominates a newer candidate during the day.
     from operations_agent import trusted
     from operations_gateway_wifi import is_gateway
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
@@ -743,8 +791,9 @@ def daily(policy, *, manual=False):
         except DailyBlocked as error:
             if not manual: raise
             print('Manual upgrade: continuing without the central identity refresh ('+str(error)+').')
-    try: os_packages(policy, manual)
-    except Busy as error: print('OS packages postponed: '+str(error))
+    if not follow:
+        try: os_packages(policy, manual)
+        except Busy as error: print('OS packages postponed: '+str(error))
     before = json.loads(STATE.read_text()).get('managed_upgrade', {}) if STATE.exists() else {}
     origin=daily_step('Source repository lookup',git,policy,'remote','get-url','origin',capture_output=True).stdout.strip()
     if origin not in ('https://github.com/oyst12rsas/taransvar.git','https://github.com/oyst12rsas/taransvar','git@github.com:oyst12rsas/taransvar.git'):
@@ -754,7 +803,10 @@ def daily(policy, *, manual=False):
     if not SHA.fullmatch(offered): raise ValueError('Invalid source revision')
     manifest = json.loads(daily_step('Release manifest lookup',git,policy, 'show', offered+':release.json', capture_output=True).stdout)
     central_unavailable = False
-    try: decision = daily_step('Central rollout evidence',gate,policy, offered, manifest['version'])
+    ask_revision, ask_version = ('', 0) if follow else (offered, manifest['version'])
+    try:
+        decision = daily_step('Central rollout evidence',gate,policy, ask_revision, ask_version)
+        remember_rollout_role(decision)
     except DailyBlocked as error:
         if not manual: raise
         # The owner ran this by hand. Missing or unreachable central evidence is
@@ -835,7 +887,7 @@ def daily(policy, *, manual=False):
         if central_unavailable:
             latest = decision
         else:
-            try: latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
+            try: latest=daily_step('Central rollout recheck',gate,policy,ask_revision,ask_version)
             except DailyBlocked:
                 if not manual_run: raise
                 latest = decision  # Central went away mid-run: a manual run keeps its decision.
@@ -996,7 +1048,7 @@ def enroll_locked(source, roles, admin_user, reassign=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('daily','manual','apply','check'))
+    parser.add_argument('command', choices=('daily','manual','apply','check','follow'))
     parser.add_argument('--revision'); parser.add_argument('--generation', type=int, default=0)
     parser.add_argument('--cohort',choices=('canary','fleet','manual'),default='fleet')
     args=parser.parse_args(argv)
@@ -1005,7 +1057,7 @@ def main(argv=None):
     if policy.get('enabled') is not True: return 0
     if args.command=='check':
         answer=check_health(policy)
-        retry_when_due(policy)
+        if not retry_when_due(policy): follow_when_due(policy)
         return answer
     if args.command=='apply':
         if not args.revision or not SHA.fullmatch(args.revision): raise ValueError('Invalid pinned revision')
@@ -1018,7 +1070,7 @@ def main(argv=None):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'daily.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try: return daily(policy, manual=args.command == 'manual')
+        try: return daily(policy, manual=args.command == 'manual', follow=args.command == 'follow')
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'

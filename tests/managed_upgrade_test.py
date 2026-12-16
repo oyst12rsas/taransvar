@@ -370,6 +370,37 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(m.main(['apply','--revision','a'*40]),0)
             self.assertTrue(record.call_args[1]['scheduler_only']);self.assertIn('retry_at',record.call_args[0][0]['scheduler'])
 
+    def test_test_unit_follows_an_approved_candidate_every_15_minutes(self):
+        state=self.root/'state.json';sha='c'*40
+        def write(role,installed='b'*40,checked=None):
+            data={'rollout_role':role,'managed_upgrade':{'revision':installed,'status':'verified'}}
+            if checked is not None: data['follow_checked_at']=checked
+            state.write_text(json.dumps(data))
+        due=dict(allowed=True,cohort='canary',target_revision=sha,generation=1,pickup_at=900.0)
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start,patch.object(m,'gate',return_value=due) as gate:
+            write('fleet');self.assertFalse(m.follow_when_due({},now=1000.0));gate.assert_not_called()
+            write('canary',checked=500.0);self.assertFalse(m.follow_when_due({},now=1000.0));gate.assert_not_called()
+            write('canary');self.assertTrue(m.follow_when_due({},now=1000.0))
+            gate.assert_called_with({},'',0)  # asks without nominating its fetched main
+            self.assertIn('follow',start.call_args[0][0]);self.assertIn('systemd-run',start.call_args[0][0])
+            self.assertEqual(json.loads(state.read_text())['follow_checked_at'],1000.0)
+            start.reset_mock();write('canary')
+            self.assertFalse(m.follow_when_due({},now=800.0));start.assert_not_called()  # before pickup_at
+            write('canary',installed=sha);self.assertFalse(m.follow_when_due({},now=1000.0));start.assert_not_called()
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start,patch.object(m,'gate',return_value=dict(due,cohort='fleet')):
+            write('canary');self.assertFalse(m.follow_when_due({},now=1000.0));start.assert_not_called()
+            self.assertEqual(json.loads(state.read_text())['rollout_role'],'fleet')
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start,patch.object(m,'gate',return_value={k:v for k,v in due.items() if k!='pickup_at'}):
+            write('canary');self.assertFalse(m.follow_when_due({},now=1000.0));start.assert_not_called()  # not approved yet
+
+    def test_follow_run_does_not_nominate_or_install_os_packages(self):
+        git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
+        with patch.object(m,'STATE',self.root/'role.json'),patch.object(m,'git',side_effect=git),patch.object(m,'os_packages') as packages,\
+                patch.object(m,'gate',return_value=dict(allowed=False,reason='Paused',cohort='canary')) as gate,patch.object(m,'scheduler_notice'),patch('sys.stdout'):
+            m.daily(self.policy,follow=True)
+            gate.assert_called_once_with(self.policy,'',0);packages.assert_not_called()
+            self.assertEqual(json.loads((self.root/'role.json').read_text())['rollout_role'],'canary')
+
     def test_busy_retry_starts_once_when_due(self):
         state=self.root/'state.json'
         def write(due): state.write_text(json.dumps({'managed_upgrade':{'status':'verified','scheduler':{'status':'waiting','reason':'busy','retry_at':due}}}))
