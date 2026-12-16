@@ -159,6 +159,19 @@ class ManagedTests(unittest.TestCase):
         self.assertTrue(result['withheld_tasks'])
         self.execute(health,apply)
         self.assertEqual(applied,['runtime'])
+    def test_task_in_place_is_not_withheld_when_its_files_arrive_with_the_upgrade(self):
+        # ssh-window checks files the runtime installs: before that it looks outdated.
+        self.release['managed_tasks']['ssh-window']='requires_local_testing'
+        installed=[False]
+        def health(name,*args): return installed[0] and name in ('runtime','ssh-window')
+        def apply(name,*args): installed[0]=True
+        result=self.execute(health,apply)
+        self.assertEqual(result['status'],'verified')
+        self.assertNotIn('ssh-window',[t['component'] for t in result['withheld_tasks']])
+        installed[0]=False
+        self.release['managed_tasks']['runtime']='requires_local_testing'
+        result=self.execute(lambda *args:False,apply)
+        self.assertIn('ssh-window',[t['component'] for t in result['withheld_tasks']])
     def test_failed_check_stops_remaining_tasks_and_records_revision(self):
         self.release['managed_tasks']['taralink']='ready'
         apply=Mock()

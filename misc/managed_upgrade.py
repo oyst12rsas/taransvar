@@ -515,20 +515,6 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
         state = u.load_state()
         state['managed_upgrade'] = result
         record(result)
-        for task in excluded:
-            name=task['component']
-            if name == 'ssh-window' and name not in policy.get('excluded_features', []) and u.ssh_window_enabled():
-                # The owner turned it on after testing it locally: keep it current, report real failures.
-                maintain_ssh_window(u, policy, result, backup/name)
-                continue
-            try:
-                current=healthy(name,u,policy)
-                old=state.get('features',{}).get(name,{})
-                effective_only=name in ('database','ssh-key','ssh-auth','ssh-window')
-                if current and (effective_only or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
-                    continue
-            except (OSError,ValueError,KeyError,subprocess.SubprocessError): pass
-            result['withheld_tasks'].append(task)
         for name in selected:
             old = state.setdefault('features', {}).get(name, {})
             content = fingerprint(repo, name)
@@ -555,6 +541,23 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 result['failed'].append({'component':name,
                     'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]})
                 break
+        # Withheld tasks are judged after the installers: a task that is already in place
+        # (ssh-window) checks files the runtime installs, and before it has run they are
+        # still the previous release's, so the task looked withheld after every change.
+        for task in excluded:
+            name=task['component']
+            if name == 'ssh-window' and name not in policy.get('excluded_features', []) and u.ssh_window_enabled():
+                # The owner turned it on after testing it locally: keep it current, report real failures.
+                maintain_ssh_window(u, policy, result, backup/name)
+                continue
+            try:
+                current=healthy(name,u,policy)
+                old=state.get('features',{}).get(name,{})
+                effective_only=name in ('database','ssh-key','ssh-auth','ssh-window')
+                if current and (effective_only or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
+                    continue
+            except (OSError,ValueError,KeyError,subprocess.SubprocessError): pass
+            result['withheld_tasks'].append(task)
         result.update(status='failed' if result['failed'] else 'pending' if result['pending'] else 'verified', checked_at=time.time())
         if result['status'] == 'verified':
             # Recheck the whole eligible set after all installers have finished.
