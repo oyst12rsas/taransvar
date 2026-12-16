@@ -202,7 +202,8 @@ function operationsStatusDetails($agent, bool $includeIssues = true)
 
 
 
-function operationsMaintenanceDetails($agent, bool $expanded = false): string
+/** $issueBase: another machine's Gatekeeper URL; each issue then links to its page there. */
+function operationsMaintenanceDetails($agent, bool $expanded = false, ?string $issueBase = null, ?string $machine = null): string
 {
     if (!is_array($agent)) return '<p>Operations report is unavailable.</p>';
     $html = '';
@@ -232,6 +233,9 @@ function operationsMaintenanceDetails($agent, bool $expanded = false): string
         $html .= '<details'.($expanded ? ' open' : '').'><summary>'.agentStatusEscape($item['description'] ?? 'Issue').' — '.agentStatusEscape($item['status'] ?? 'unknown').'</summary>';
         foreach (['discovered_at'=>'Discovered', 'checked_at'=>'Last update', 'next_action_at'=>'Next action', 'solved_at'=>'Solved'] as $key=>$label)
             if (is_numeric($item[$key] ?? null)) $html .= '<p>'.$label.': '.gmdate('Y-m-d H:i:s', (int)$item[$key]).' UTC</p>';
+        if ($issueBase !== null && !empty($item['key']))
+            $html .= '<p><a href="'.agentStatusEscape($issueBase.'?'.http_build_query(['f'=>'issue', 'key'=>(string)$item['key']])).'">Open on '
+                .agentStatusEscape($machine ?? 'the machine').' to settle or review</a></p>';
         if (!empty($item['status_explanation'])) $html .= '<p>'.agentStatusEscape($item['status_explanation']).'</p>';
         if (!empty($item['proposed_action'])) $html .= '<p>Proposed action: '.agentStatusEscape($item['proposed_action']).'</p>';
         if (is_array($item['evidence_summary'] ?? null))
