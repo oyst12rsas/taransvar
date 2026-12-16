@@ -711,12 +711,21 @@ Owner rule: a node never keeps asking the AI about the same issue. An issue the
 AI cannot finish goes to the owner, the AI is not asked about it again, and only
 the owner closes it.
 
+- **Every assessment ends in one of three ways:** a fix with a permitted
+  action (a fresh check then closes the issue), a request for one more relevant
+  check, or escalation with the exact change a person should make. A "report"
+  fixes nothing, so it counts as an escalation.
 - **With the owner (`with_owner`).** The selected issue goes to the owner when
-  the AI escalates and no paid tier is configured (`needs_escalation`), when the
-  AI answers `report` a second time while the issue is still detected, or after
-  4 finished assessments without a fix. Ticks without a model answer
-  (cooldown, budget) are not counted, and nothing is handed over while a
-  command result or an approval is awaited. The handover note is fixed text
+  the AI escalates and no paid tier is configured (`needs_escalation`), when it
+  answers `report`, or when it goes round in circles: 2 assessments in a row
+  that try nothing new (no step or diagnostic it has not already tried on this
+  issue; the same fix "succeeding" again while the problem stays is not new).
+  A complex issue may take as many assessments as it needs while each one makes
+  progress, up to a safety net of 10, after which a person looks at it. Waiting
+  for an approval, a running command or quiet time counts neither way. Ticks
+  without a model answer
+  (cooldown, budget) are not counted, and nothing is handed over while a command
+  is running or an approval is awaited. The handover note is fixed text
   (why it was handed over); the AI's last reasoning stays on the node and is
   shown by `operations_agent.py --cases`.
 - **What the owner sees.** The red "Needs intervention" dot and the app's issue

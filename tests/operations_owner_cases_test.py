@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
-from operations_issues import observe, progress, report, settle, owner_cases, ai_eligible, AI_ROUND_LIMIT
+from operations_issues import observe, progress, report, settle, owner_cases, ai_eligible, NO_PROGRESS_LIMIT, AI_ROUND_CEILING
 from operations_schedule import choose_issue
 from operations_manual import sync
 import operations_manual
@@ -13,9 +13,13 @@ import operations_manual
 KEY = 'service:tarasec-node-firewall.service'
 
 
-def assess(state, status, now, summary='MODEL TEXT about the firewall'):
-    """One finished assessment of KEY with this outcome."""
-    state.update(status=status, active_issue_key=KEY, last_model_attempt_at=now, summary=summary)
+def assess(state, status, now, summary='MODEL TEXT about the firewall', argv=None, diagnostic=None):
+    """One finished assessment of KEY with this outcome (and the command it ran, the diagnostic it collected)."""
+    state.update(status=status, active_issue_key=KEY, last_model_attempt_at=now, summary=summary,
+                 issue_decision={'action': 'command', 'argv': argv or ['/usr/bin/systemctl', 'restart', 'x']},
+                 last_action_result={'action': 'command', 'exit_code': 0})
+    if diagnostic:
+        state.setdefault('diagnostics', {})[diagnostic] = {'checked_at': now, 'result': {}}
     state.pop('decision_feedback', None)
     progress(state, now)
 
@@ -32,19 +36,17 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertFalse(ai_eligible(self.item()))
         self.assertIsNone(choose_issue(self.state, 10 ** 9, requested=True))
 
-    def test_second_report_while_still_detected_goes_to_the_owner(self):
+    def test_a_report_on_the_issue_goes_to_the_owner_at_once(self):
         assess(self.state, 'reported', 100)
-        self.assertNotEqual(self.item()['status'], 'with_owner')
-        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=200)
-        assess(self.state, 'reported', 300)
         self.assertEqual(self.item()['status'], 'with_owner')
-        self.assertIn('reported on this 2 times', self.item()['owner_note'])
+        self.assertIn('no permitted way to fix', self.item()['owner_note'])
 
     def test_rounds_without_progress_go_to_the_owner(self):
-        for number in range(AI_ROUND_LIMIT):
+        for number in range(NO_PROGRESS_LIMIT):
             self.assertNotEqual(self.item()['status'], 'with_owner', number)
             assess(self.state, 'model_stalled', 100 + number)
         self.assertEqual(self.item()['status'], 'with_owner')
+        self.assertIn('round in circles', self.item()['owner_note'])
 
     def test_ticks_without_an_assessment_are_not_rounds(self):
         for number in range(10):
@@ -53,10 +55,44 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertNotEqual(self.item()['status'], 'with_owner')
         self.assertNotIn('ai_rounds', self.item())
 
-    def test_waiting_for_a_command_result_is_not_handed_over(self):
-        for number in range(AI_ROUND_LIMIT + 2):
-            assess(self.state, 'command_executed', 100 + number)
+    def test_a_complex_issue_may_take_many_rounds_while_each_tries_something_new(self):
+        for number in range(AI_ROUND_CEILING - 1):
+            assess(self.state, 'command_executed' if number % 2 else 'command_failed', 100 + number,
+                   argv=['/usr/bin/step', str(number)])
         self.assertNotEqual(self.item()['status'], 'with_owner')
+        self.assertEqual(self.item()['ai_rounds'], AI_ROUND_CEILING - 1)
+
+    def test_a_new_diagnostic_is_progress_but_not_the_same_one_again(self):
+        assess(self.state, 'model_stalled', 100, diagnostic='firewall_input')
+        assess(self.state, 'model_stalled', 101, diagnostic='rsyslog')
+        self.assertNotEqual(self.item()['status'], 'with_owner')
+        assess(self.state, 'model_stalled', 102, diagnostic='rsyslog')
+        self.assertNotEqual(self.item()['status'], 'with_owner')
+        assess(self.state, 'model_stalled', 103, diagnostic='firewall_input')
+        self.assertEqual(self.item()['status'], 'with_owner')
+
+    def test_the_same_fix_again_and_again_is_circling(self):
+        assess(self.state, 'command_executed', 100)          # new: progress
+        for number in range(NO_PROGRESS_LIMIT):
+            self.assertNotEqual(self.item()['status'], 'with_owner', number)
+            assess(self.state, 'command_executed', 101 + number)   # same command "succeeds", problem stays
+        self.assertEqual(self.item()['status'], 'with_owner')
+
+    def test_even_with_progress_a_person_looks_after_the_ceiling(self):
+        for number in range(AI_ROUND_CEILING):
+            assess(self.state, 'command_failed', 100 + number, argv=['/usr/bin/step', str(number)])
+        self.assertEqual(self.item()['status'], 'with_owner')
+        self.assertIn(str(AI_ROUND_CEILING) + ' times without solving', self.item()['owner_note'])
+
+    def test_waiting_for_approval_or_quiet_time_is_not_circling(self):
+        for number in range(AI_ROUND_CEILING + 3):
+            assess(self.state, ('awaiting_approval', 'deferred_activity_or_unknown')[number % 2], 100 + number)
+        self.assertNotEqual(self.item()['status'], 'with_owner')
+
+    def test_commands_stay_hashed(self):
+        assess(self.state, 'command_executed', 100, argv=['/usr/bin/secret-tool', 'PASSWORD123'])
+        self.assertNotIn('PASSWORD123', json.dumps(self.item()['ai_tried']))
+        self.assertNotIn('ai_tried', report(self.state, {})[0])
 
     def test_only_the_owner_closes_it_and_found_again_it_is_new(self):
         assess(self.state, 'needs_escalation', 100)
