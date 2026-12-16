@@ -69,6 +69,24 @@ fresh
 is 'a reversed range is refused' "$(bash "$root/misc/tarasec-vpn-input-guard.sh" 2>&1 >/dev/null | grep -c 'Invalid tcp port range' || true)" 1
 printf 'SSH_PORT=4810\n' >"$t/fw.conf"
 
+# Decoy ports and the closed SSH port are redirected in nat PREROUTING to the honeypot,
+# so the filter chain sees the honeypot's listening port. Without an accept for it, a
+# redirected connection over NetBird was dropped and the client hung.
+dnat() { awk -F'\t' '$1=="TARASEC_VPN_INPUT" && /--ctstate DNAT/ {print $2}' "$t/$1.rules" | paste -sd'|'; }
+printf 'SSH_PORT=4810\nSSH_HONEYPOT=on\nSSH_HONEYPOT_PORTS=1000-5000\n' >"$t/fw.conf"
+fresh; guard
+is 'redirected connections reach the honeypot on its default port' "$(dnat iptables)" '-p tcp --dport 22 -m conntrack --ctstate DNAT -j ACCEPT'
+is 'same for IPv6' "$(dnat ip6tables)" "$(dnat iptables)"
+is 'a direct connection to the honeypot port is not opened' \
+    "$(awk -F'\t' '$1=="TARASEC_VPN_INPUT" && /--dport 22 / && !/--ctstate DNAT/' "$t/iptables.rules" | wc -l)" 0
+printf 'SSH_PORT=4810\nSSH_HONEYPOT=on\nSSH_HONEYPOT_PORT=2022\nSSH_HONEYPOT_PORTS=1000-5000\n' >"$t/fw.conf"
+fresh; guard
+is 'a configured honeypot port is used' "$(dnat iptables)" '-p tcp --dport 2022 -m conntrack --ctstate DNAT -j ACCEPT'
+printf 'SSH_PORT=4810\nSSH_HONEYPOT=off\n' >"$t/fw.conf"
+fresh; guard
+is 'no honeypot, no redirected accept' "$(dnat iptables)" ''
+printf 'SSH_PORT=4810\n' >"$t/fw.conf"
+
 # A long INPUT listing after the wt0 accept: an awk that exits at the first match
 # cut "-S" off mid-output, and pipefail then aborted the guard.
 fresh
