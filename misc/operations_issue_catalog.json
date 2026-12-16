@@ -33,6 +33,7 @@
     },
     "upgrade_task:*": {
       "title": "The daily upgrade withheld a task",
+      "severity": "info",
       "action": "send_to_owner",
       "source": "operations_upgrade.py: managed upgrade state (withheld_tasks)",
       "handling": "The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.",
@@ -55,6 +56,7 @@
     },
     "upgrade_task:ssh-key": {
       "title": "Administrator SSH key needs manual installation",
+      "severity": "info",
       "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-key",
       "handling": "Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.",
@@ -62,6 +64,7 @@
     },
     "upgrade_task:ssh-auth": {
       "title": "SSH login controls need local testing",
+      "severity": "info",
       "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-auth",
       "handling": "Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).",
@@ -69,6 +72,7 @@
     },
     "upgrade_task:ssh-window": {
       "title": "Timed SSH window needs local testing",
+      "severity": "info",
       "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-window",
       "handling": "Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).",

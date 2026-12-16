@@ -127,6 +127,7 @@ an operator with the evidence and the remaining blocker.
 **The daily upgrade withheld a task**
 
 - Action: `send_to_owner`
+- Severity: `info`
 - Raised by: operations_upgrade.py: managed upgrade state (withheld_tasks)
 - How to fix: The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -154,6 +155,7 @@ an operator with the evidence and the remaining blocker.
 **Administrator SSH key needs manual installation**
 
 - Action: `send_to_owner`
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-key
 - How to fix: Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -163,6 +165,7 @@ an operator with the evidence and the remaining blocker.
 **SSH login controls need local testing**
 
 - Action: `send_to_owner`
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-auth
 - How to fix: Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -172,6 +175,7 @@ an operator with the evidence and the remaining blocker.
 **Timed SSH window needs local testing**
 
 - Action: `send_to_owner`
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-window
 - How to fix: Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
