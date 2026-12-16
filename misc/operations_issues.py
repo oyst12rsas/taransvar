@@ -19,8 +19,9 @@ REPORT_ISSUE_BYTES = 40000
 AI_ACTION = 'send_inhouse_ai'
 # Every case ends solved or with the owner (a human). "with_owner": the AI could
 # not take it further, so it is the owner's; the AI is not asked about it again.
-# "settled": the owner marked it settled. If its check finds the problem again,
-# that is a new issue with a new incarnation and its own history.
+# A fresh complete check that stays clear for an hour closes it automatically.
+# "settled": the owner marked an active issue settled. If it returns, it is a
+# new issue with a new incarnation and its own history.
 OWNER_STATES = ('with_owner', 'settled')
 CLOSED_STATES = ('solved', 'settled')
 # Owner rule: every assessment of an issue ends in a fix (verified by a fresh check),
@@ -62,7 +63,7 @@ def new_issue(identity, description, now, category, note=None):
 
 
 def hand_to_owner(item, now, reason, detail=None):
-    """The AI is done with this case: it is the owner's until the owner settles it."""
+    """The AI is done with this case: it belongs to the owner while still detected."""
     reason = str(reason or 'The AI could not take this further.')[:1000]
     item.update(status='with_owner', handed_at=now, owner_note=reason, blocker=reason,
                 next_action_at=None, detected=item.get('detected', True))
@@ -116,6 +117,7 @@ def round_steps(state):
 NIGHTLY_WAIT = 26 * 3600          # no nightly run in this time: stop waiting
 RELEASE_WAIT = 14 * 86400         # the named release has not arrived: stop waiting
 SETTLE_AFTER_UPDATE = 3600        # after an update, give the checks an hour
+OWNER_RECOVERY_SECONDS = 3600     # a fresh, sustained recovery closes an owner case
 CAME_BACK_DAYS = 7
 
 
@@ -158,12 +160,14 @@ def plan_tick(state, now=None):
             continue
         if status == 'with_owner':
             gone = item.get('undetected_at')
-            if (item.get('detected') is False and isinstance(gone, (int, float)) and now - gone >= SETTLE_AFTER_UPDATE
-                    and update_since(item, facts)):
-                item.update(status='solved', solved_at=now, closed_by_update_at=now, next_action_at=None,
+            if item.get('detected') is False and isinstance(gone, (int, float)) and now - gone >= OWNER_RECOVERY_SECONDS:
+                updated = update_since(item, facts)
+                item.update(status='solved', solved_at=now, next_action_at=None,
                             blocker=None, checked_at=now)
-                event(item, 'closed_by_update', now, {'release': facts.get('release'),
-                      'note': 'An update installed after the handover fixed this; closed automatically.'})
+                item['closed_by_update_at'] = now  # legacy field also anchors the recurrence window
+                event(item, 'closed_by_update' if updated else 'verified_solved', now, {
+                    'release': facts.get('release') if updated else None,
+                    'note': 'Fresh checks found this clear for an hour; closed automatically.'})
             continue
         waiting = waiting_for(item, facts, now)
         if waiting:
@@ -235,6 +239,19 @@ def observe(state, category, findings, now=None, complete=True):
     for item in issues.values():  # also trims histories saved before the limit existed
         if isinstance(item.get('history'), list):
             del item['history'][:-HISTORY_LIMIT]
+    if category == 'firmware' and 'available' in findings:
+        # Earlier versions put the changing upgrade count in the identity
+        # (firmware:4, firmware:1), leaving a trail of duplicate owner cases.
+        # Close those aliases only when the current, complete inventory confirms
+        # the stable canonical finding.
+        for identity, item in issues.items():
+            if (identity.startswith('firmware:') and identity.split(':', 1)[1].isdigit()
+                    and item.get('status') not in CLOSED_STATES):
+                item.update(status='solved', solved_at=now, checked_at=now,
+                            verification_checked_at=now, next_action_at=None,
+                            blocker=None, detected=False)
+                event(item, 'deduplicated', now,
+                      'Replaced by the stable firmware:available inventory finding.')
     for key, description in findings.items():
         identity = category + ':' + key
         item = issues.get(identity)
@@ -247,7 +264,7 @@ def observe(state, category, findings, now=None, complete=True):
         elif item['status'] == 'solved' and now - item.get('closed_by_update_at', -10 ** 12) < CAME_BACK_DAYS * 86400:
             # An update fixed it and it is back: the AI is not asked about it again.
             item.update(solved_at=None, detected=True)
-            hand_to_owner(item, now, 'It came back after an update had fixed it.')
+            hand_to_owner(item, now, 'It returned within seven days after a verified recovery.')
         elif item['status'] == 'solved':
             item.update(status='open', solved_at=None, next_action_at=now)
             event(item, 'reopened', now, description)
@@ -427,7 +444,7 @@ def firmware_update_findings(run=subprocess.run):
     available = sum(1 for device in devices
                     if isinstance(device, dict) and isinstance(device.get('Releases'), list)
                     and bool(device['Releases']))
-    return ({str(available): f'{available} device firmware upgrade(s) are available'}
+    return ({'available': f'{available} device firmware upgrade(s) are available'}
             if available else {})
 
 
@@ -499,7 +516,7 @@ def report(state, acknowledgements=None):
             'blocked': 'Progress is blocked; the recorded reason must be addressed.',
             'verification_pending': 'An action returned success; recovery has not yet been verified.',
             'solved': 'A fresh check no longer detected this condition.',
-            'with_owner': 'The AI could not take this further; it is with the owner until the owner settles it.',
+            'with_owner': 'The AI could not take this further; it is with the owner. A fresh check that stays clear for an hour closes it automatically.',
             'settled': 'The owner settled it. If its check finds the problem again, that is a new issue.'}.get(item['status'], 'Unknown lifecycle state.')
         public['verification_needed'] = {
             'service': 'Recheck ' + item['key'].split(':', 1)[1] + ' and confirm it is no longer failed.',
@@ -516,10 +533,10 @@ def report(state, acknowledgements=None):
         elif item.get('action') == 'ignore' and item['status'] not in CLOSED_STATES:
             public['status_explanation'] = 'Nothing to do on this unit' + (': ' + item['ignore_reason'] if item.get('ignore_reason') else '.')
         elif item.get('closed_by_update_at') and item['status'] == 'solved':
-            public['status_explanation'] = 'An update fixed this; it was closed automatically.'
+            public['status_explanation'] = 'Fresh checks found this clear for an hour; it was closed automatically.'
         if item['status'] == 'with_owner':
-            public['verification_needed'] = ('Settle it in Gatekeeper (Issues) or with operations_agent.py --settle '
-                                             + item['key'] + ' when it is done.')
+            public['verification_needed'] = ('If resolved, fresh checks close it after an hour. If it remains active, settle it in Gatekeeper (Issues) or with operations_agent.py --settle '
+                                             + item['key'] + ' after the repair.')
         elif item.get('verification') == 'manual':
             public['verification_needed'] = 'A server administrator must repeat the reported check and record the observed result in Gatekeeper → Report an issue.'
         if item.get('verification') == 'reboot':

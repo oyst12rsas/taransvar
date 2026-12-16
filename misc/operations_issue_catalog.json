@@ -10,6 +10,16 @@
       "handling": "Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.",
       "verification": "systemctl reports the unit as no longer failed."
     },
+    "service:tarasec-gateway-app.service": {
+      "title": "Hosted gateway app poller failed",
+      "action": "send_inhouse_ai",
+      "source": "operations_agent.py: failed systemd units",
+      "handling": "Inspect the service and timer evidence first. Identify whether the failure is a missing executable/configuration, local database or schema prerequisite, or account-service connectivity problem. Repair only the confirmed cause, then run the poller once and verify its timer succeeds. If a prerequisite or provider-side failure needs an administrator, hand it over with the evidence and the exact proposed repair; do not report a blind restart as a fix.",
+      "verification": "A fresh service check no longer reports tarasec-gateway-app.service as failed.",
+      "evidence": [
+        "gateway_app_service"
+      ]
+    },
     "resource:pressure": {
       "title": "Disk or memory over the configured threshold",
       "action": "send_inhouse_ai",
@@ -70,6 +80,7 @@
     "upgrade_task:ssh-window": {
       "title": "Timed SSH window needs local testing",
       "action": "send_to_owner",
+      "severity": "warning",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-window",
       "handling": "Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).",
       "verification": "The next daily upgrade run no longer withholds the task."

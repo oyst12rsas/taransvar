@@ -155,7 +155,7 @@ class FirmwareTests(unittest.TestCase):
 
     def test_physical_server_reports_available_firmware(self):
         run, calls = self.fake(vm=False, upgrades=2)
-        self.assertEqual(firmware_update_findings(run), {'2': '2 device firmware upgrade(s) are available'})
+        self.assertEqual(firmware_update_findings(run), {'available': '2 device firmware upgrade(s) are available'})
         self.assertIn('fwupdmgr', calls)
 
     def test_virtual_machine_has_no_firmware_issue_and_skips_fwupd(self):
