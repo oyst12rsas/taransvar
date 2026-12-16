@@ -52,7 +52,19 @@ DEMO_UNITS = ('tarasec-demo4-hotspot.service', 'tarasec-demo5-gateway.service',
 
 
 def run(argv, **kwargs):
-    return subprocess.run([str(a) for a in argv], check=True, **kwargs)
+    kwargs.setdefault('check', True)
+    return subprocess.run([str(a) for a in argv], **kwargs)
+
+
+def disarm_rollback(unit):
+    """Cancel a systemd-run rollback timer. Stopping a transient timer unloads its
+    never-started service, so "not loaded" is expected and not an error."""
+    run(['systemctl', 'stop', unit + '.timer'], check=False)
+    run(['systemctl', 'stop', unit + '.service'], check=False, stderr=subprocess.DEVNULL)
+    state = run(['systemctl', 'show', unit + '.timer', '--property=ActiveState', '--value'],
+                capture_output=True, text=True, check=False).stdout.strip()
+    if state in ('active', 'activating'):
+        raise ValueError('Rollback timer ' + unit + '.timer is still armed; stop it before confirming')
 
 
 def atomic(path, text, mode=0o600):
@@ -439,15 +451,14 @@ def require_ssh_key_password(directory):
         print('  ssh -o ControlMaster=no -o ControlPath=none YOUR_SSH_ALIAS')
         print('It must accept your key AND ask for the SERVER ACCOUNT password. A private-key passphrase is not this password.')
         confirm_verified('Confirm the NEW key-plus-account-password login succeeded', lambda: feature_guidance('ssh-auth'))
-        run(['systemctl', 'stop', unit + '.timer'])
-        run(['systemctl', 'stop', unit + '.service'])
+        disarm_rollback(unit)
         if ssh_auth_policy(user).get('authenticationmethods') != 'publickey,password':
             raise ValueError('SSH policy changed or rollback already ran; retry verification')
     except BaseException:
         # Restore immediately on failure, refusal or Ctrl+C. Timer remains a fallback
         # if the session disappears before restoration can run.
         run(['/bin/sh', rollback])
-        run(['systemctl', 'stop', unit + '.timer'])
+        disarm_rollback(unit)
         raise
     return {'authentication_methods': 'publickey,password', 'changed': True, 'new_login_confirmed': True}
 
