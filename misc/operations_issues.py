@@ -103,6 +103,23 @@ def round_steps(state):
     return steps
 
 
+NIGHTLY_PACKAGE_GRACE = 26 * 3600
+
+
+def awaiting_nightly_packages(state, item, now):
+    """A managed unit installs OS updates first thing in its nightly upgrade: the AI is not
+    asked about pending package updates until that run has tried and they are still there."""
+    if not item['key'].startswith('package_update:') or 'nightly_os_packages' not in state:
+        return False
+    packages = state.get('nightly_os_packages') or {}
+    tried = packages.get('attempted_at')
+    if not isinstance(tried, (int, float)) or tried < item.get('discovered_at', 0):
+        return now - item.get('discovered_at', now) < NIGHTLY_PACKAGE_GRACE   # not tried since found
+    finished = packages.get('finished_at', tried)
+    # Installed: give the minute package report time to see it before asking anyone.
+    return packages.get('status') == 'ok' and now - finished < 3600
+
+
 def handoff_reason(item, status, feedback=None, steps=()):
     """Why the selected issue now goes to the owner, or None while the AI may continue.
 

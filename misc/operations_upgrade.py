@@ -64,6 +64,11 @@ def maintain(state, policy, now, run, trusted, quiet, persist, record):
             return False  # No fresh daily result: neither raise nor close upgrade_task issues.
         observe(state, 'upgrade_task', withheld, now)
         state['upgrade']['withheld_tasks'] = sorted(withheld)
+        try:
+            packages = json.loads(trusted(MANAGED_STATE).read_text()).get('os_packages')
+        except (OSError, ValueError, AttributeError):
+            packages = None
+        state['nightly_os_packages'] = packages if isinstance(packages, dict) else {}
         return False
     try:
         pending = read_notice(trusted(NOTICE), now)
