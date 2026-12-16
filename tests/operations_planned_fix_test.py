@@ -34,8 +34,9 @@ class PlannedFixTest(unittest.TestCase):
         return self.state['issues'][key]
 
     def test_optional_by_hand_tasks_are_not_owner_cases(self):
-        # The timed SSH window and the kernel module loaded at reboot: nothing to do on the unit.
-        for task in ('ssh-window', 'tarakernel'):
+        # The optional timed SSH window: nothing to do on the unit. tarakernel still matters: an
+        # existing unit is only protected against kernel updates once registered with DKMS.
+        for task in ('ssh-window',):
             key = 'upgrade_task:' + task
             self.found('upgrade_task', task, 'Daily upgrade withheld ' + task + ': requires local testing', 1000)
             plan_tick(self.state, 1000)
