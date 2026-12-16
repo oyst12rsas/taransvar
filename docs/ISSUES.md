@@ -181,7 +181,7 @@ an operator with the evidence and the remaining blocker.
 - Action: `send_inhouse_ai`
 - Raised by: misc/crontasks.pl: apt-check minute-report handoff
 - Evidence collected first: `package_updates` (escalates after 2 assessments without progress)
-- How to fix: Check the local maintenance policy and recent package-upgrade result first. The finding is a warning, not proof of an active compromise. Use the configured unattended or managed upgrade path when authorized; do not run apt upgrade outside that policy. If the package list or upgrade path is unavailable or failing, escalate with the package counts, last successful update time, and the proposed safe command for the administrator.
+- How to fix: Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release; the AI is only asked when that run failed or left updates behind (held back or phased). Do not run apt upgrade yourself. Escalate with the package counts, the nightly result and the next step for the administrator: sudo tarasec upgrade installs the updates at once; held-back packages need apt-get install of the named packages.
 - Solved when: A fresh package check reports no pending updates, or the remaining updates and the policy blocker are recorded for the administrator.
 
 ### `firewall_logging:*`

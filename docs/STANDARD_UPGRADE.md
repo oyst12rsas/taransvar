@@ -593,6 +593,28 @@ enrollment, promotion without an observation period and real fleet deployment st
 require deployment verification. No units are enrolled merely by merging code.
 
 
+### OS package updates in the nightly window
+
+Each nightly run (and every `sudo tarasec upgrade` on an enrolled unit) first
+installs pending Ubuntu package updates, before the TaraSec release, so package
+service restarts never collide with a release or its health checks:
+`apt-get update`, then a non-interactive `apt-get --with-new-pkgs upgrade`. It
+never removes packages and keeps local configuration files (`--force-confold`).
+It runs at most once a day, waits for the same quiet/session check as the
+release (a hand-run upgrade does not wait), and holds the upgrade lock so the
+minute health check pauses meanwhile. Ubuntu's own `apt-daily-upgrade.timer` is
+switched off on enrolled units; `apt-daily.timer` (package list refresh) stays.
+A kernel update leaves `reboot-required`, which the operations agent's governed
+reboot handles.
+
+The result is kept as `os_packages` in `/var/lib/tarasec/upgrade/state.json` and
+`software.json`. A failure is recorded, never fatal: the release still runs. The
+operations agent does not ask the AI about pending package updates until the
+nightly run has tried (or 26 h passed without one), and not for an hour after a
+successful run; only updates still there after that become an AI case. Set
+`"os_packages": false` in `/etc/tarasec/managed-upgrade.json` to leave package
+updates to Ubuntu (then re-enable `apt-daily-upgrade.timer` yourself).
+
 ## Approval-worker updates, including SSH countdown reporting
 
 The standard Google integration step updates the existing approval-worker bundle
