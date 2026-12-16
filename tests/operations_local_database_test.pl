@@ -49,4 +49,12 @@ $case->{status}='settled'; $case->{checked_at}=600;
 $result=sync_local_issues($db,[$case]);
 die 'Settled case not recorded' unless $db->selectrow_array('SELECT status FROM issue WHERE issueKey=?',undef,$case->{key}) eq 'settled';
 die 'Settled case requested again' if grep { $_ eq $case->{key} } @{$result->{settle}};
+# Found again after the owner settled it: the new incarnation replaces a request
+# that is still pending, so the agent is not told to settle the new case.
+$db->do('UPDATE issue SET status="settle_requested" WHERE issueKey=?',undef,$case->{key});
+my $again={%$case,incarnation=>'a'x32,status=>'open',checked_at=>700,
+    history=>[{event_id=>1,at=>700,kind=>'discovered',detail=>'Found again after the owner settled it'}]};
+$result=sync_local_issues($db,[$again]);
+die 'Found-again case kept the old settle request' unless $db->selectrow_array('SELECT status FROM issue WHERE issueKey=?',undef,$case->{key}) eq 'open';
+die 'Found-again case would be settled' if grep { $_ eq $case->{key} } @{$result->{settle}};
 print "Local automated/manual issue storage, receipts, replay and rollback checks passed\n";
