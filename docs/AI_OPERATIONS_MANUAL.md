@@ -717,9 +717,13 @@ the owner closes it.
   fixes nothing, so it counts as an escalation.
 - **With the owner (`with_owner`).** The selected issue goes to the owner when
   the AI escalates and no paid tier is configured (`needs_escalation`), when it
-  answers `report`, or after 3 finished assessments without a fix. A fix tried in
-  the third assessment gets one more round to be verified; after that the case is
-  the owner's even if every fix "succeeded". Ticks without a model answer
+  answers `report`, or when it goes round in circles: 2 assessments in a row
+  that try nothing new (no step or diagnostic it has not already tried on this
+  issue; the same fix "succeeding" again while the problem stays is not new).
+  A complex issue may take as many assessments as it needs while each one makes
+  progress, up to a safety net of 10, after which a person looks at it. Waiting
+  for an approval, a running command or quiet time counts neither way. Ticks
+  without a model answer
   (cooldown, budget) are not counted, and nothing is handed over while a command
   is running or an approval is awaited. The handover note is fixed text
   (why it was handed over); the AI's last reasoning stays on the node and is
