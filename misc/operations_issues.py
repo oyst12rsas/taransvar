@@ -304,10 +304,19 @@ def observe(state, category, findings, now=None, complete=True):
         if not complete or not identity.startswith(category + ':') or identity.split(':', 1)[1] in findings:
             continue
         if item['status'] == 'with_owner':
-            # Only the owner closes a case they have: note that the check no longer finds it.
             if item.get('detected', True):
                 item.update(detected=False, undetected_at=now, checked_at=now, verification_checked_at=now)
-                event(item, 'no_longer_detected', now, 'Fresh ' + category + ' check no longer detects the issue; the owner can settle it.')
+                event(item, 'no_longer_detected', now, 'Fresh ' + category + ' check no longer detects the issue. Automatic closure follows an hour clear.')
+            elif item.get('detected') is False and item.get('undetected_at') is None:
+                # Older agents recorded the first clean check without starting the
+                # recovery timer. Only repair it on a complete, clean recheck.
+                since = item.get('verification_checked_at')
+                if (type(since) not in (int, float) or not 0 < since <= now
+                        or any(type(t) not in (int, float) or not t <= since
+                               for t in (item.get('last_seen_at', 0), item.get('handed_at', 0)))):
+                    since = now
+                item.update(undetected_at=since, checked_at=now, verification_checked_at=now)
+                event(item, 'recovery_timer_restored', now, {'clear_since': since})
             continue
         if item['status'] not in CLOSED_STATES:
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
