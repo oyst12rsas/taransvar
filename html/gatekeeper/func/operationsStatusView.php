@@ -60,9 +60,10 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
         if (!is_array($item)) continue;
         $state = (string)($item['status'] ?? '');
         $key = (string)($item['key'] ?? '');
+        // A finding classified as a warning remains yellow whether it is open,
+        // stalled or handed to the owner. Red is reserved for critical cases.
+        if (in_array(($item['severity'] ?? 'critical'), array('warning', 'info'), true)) continue;
         if ($state === 'with_owner') {
-            // Non-urgent warnings stay yellow even when owner review is needed.
-            if (in_array(($item['severity'] ?? 'critical'), array('warning', 'info'), true)) continue;
             $note = is_string($item['owner_note'] ?? null) && $item['owner_note'] !== '' ? $item['owner_note']
                 : (is_string($item['blocker'] ?? null) ? $item['blocker'] : '');
             $reasons[] = (string)($item['description'] ?? $key).' (with you; settle it on the Issues page when done)'.($note !== '' ? ': '.$note : '');
