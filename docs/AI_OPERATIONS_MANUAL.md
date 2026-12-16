@@ -728,6 +728,20 @@ the owner closes it.
   is running or an approval is awaited. The handover note is fixed text
   (why it was handed over); the AI's last reasoning stays on the node and is
   shown by `operations_agent.py --cases`.
+- **Planned fixes: wait instead of asking.** When the issue catalog says a fix is
+  already on its way (`handled_by: nightly_upgrade` or `fixed_in_release: N`), a
+  unit with managed upgrades waits for it and asks nobody. The card says what it is
+  waiting for. The node decides from its own records (release number, when the
+  last update finished), never from model text. Still there an hour after that
+  update, or no update within a day (a release within 14 days): it goes on as
+  usual, and never waits for the same thing twice.
+- **Straight to the owner.** Catalog entries with `send_to_owner` (work done by
+  hand, firmware, updates the nightly run left behind) skip the AI: it has no
+  permitted action for them. The case carries the catalog's instructions.
+- **Closed by an update.** A case with the owner closes itself when an update
+  installed after the handover (the named release, if any) made the check stop
+  finding it for an hour. Gone without any update: still the owner's call. Back
+  within 7 days of such a close: straight to the owner, not the AI.
 - **What the owner sees.** The red "Needs intervention" dot and the app's issue
   list show every case with the owner, whatever its age, until it is settled.
   Gatekeeper's Issues page lists them first.

@@ -4,6 +4,13 @@ Actions:
   ignore           Keep the issue visible but do not work on it (needs a reason).
   handle_locally   Run a named local handler, without AI. Escalates after failures.
   send_inhouse_ai  Leave it to the AI this unit is configured to use.
+  send_to_owner    Nothing on the unit may fix it: it goes straight to the owner with
+                   the entry's handling text, without asking the AI.
+
+An entry can also name a fix that is already on its way. "handled_by":
+"nightly_upgrade" (the managed nightly upgrade fixes it) or "fixed_in_release": N
+(release N fixes it). On a unit with managed upgrades the issue then waits for
+that, asking nobody, and is checked again afterwards; see operations_issues.
 
 The shipped catalog (operations_issue_catalog.json, beside this file) holds the
 defaults. A root-owned local catalog can override entries, add entries and
@@ -20,7 +27,8 @@ from pathlib import Path
 
 import operations_evidence
 
-ACTIONS = ('ignore', 'handle_locally', 'send_inhouse_ai')
+ACTIONS = ('ignore', 'handle_locally', 'send_inhouse_ai', 'send_to_owner')
+HANDLED_BY = ('nightly_upgrade',)
 AI = 'send_inhouse_ai'
 SHIPPED = Path(__file__).with_name('operations_issue_catalog.json')
 LOCAL = Path('/etc/tarasec/operations-issue-catalog.json')
@@ -30,7 +38,7 @@ NAME = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
 ROLE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 ENTRY_FIELDS = {'title', 'action', 'handling', 'verification', 'handler', 'reason',
-                'until', 'escalate_after', 'roles', 'source', 'evidence'}
+                'until', 'escalate_after', 'roles', 'source', 'evidence', 'handled_by', 'fixed_in_release'}
 ROLE_FIELDS = {'action', 'handler', 'reason'}
 HANDLER_FIELDS = {'argv', 'timeout', 'description'}
 DEFAULT_ESCALATE_AFTER = 3
@@ -102,6 +110,11 @@ def check_entry(pattern, entry, handlers):
     check_action(where, entry, handlers)
     if 'until' in entry and (not isinstance(entry['until'], str) or not DATE.fullmatch(entry['until'])):
         raise ValueError(where + ': until must be YYYY-MM-DD')
+    if 'handled_by' in entry and entry['handled_by'] not in HANDLED_BY:
+        raise ValueError(where + ': handled_by must be one of ' + ', '.join(HANDLED_BY))
+    if 'fixed_in_release' in entry and (type(entry['fixed_in_release']) is not int
+                                        or not 1 <= entry['fixed_in_release'] <= 100000):
+        raise ValueError(where + ': fixed_in_release must be a release number')
     if 'escalate_after' in entry and (type(entry['escalate_after']) is not int
                                       or not 1 <= entry['escalate_after'] <= 20):
         raise ValueError(where + ': escalate_after must be 1-20')
@@ -226,7 +239,7 @@ def resolve(catalog, key, roles=()):
               'verification': entry.get('verification', ''),
               'escalate_after': entry.get('escalate_after', DEFAULT_ESCALATE_AFTER),
               'evidence': list(entry.get('evidence', []))}
-    for field in ('handler', 'reason'):
+    for field in ('handler', 'reason', 'handled_by', 'fixed_in_release'):
         if field in entry:
             result[field] = entry[field]
     # The first role listed in the entry that this unit has wins.
@@ -255,6 +268,13 @@ def annotate(state, catalog, roles):
             item.pop('catalog_escalated', None)
         item['action'] = action
         item['catalog_entry'] = result['entry']
+        plan = {k: result[k] for k in ('handled_by', 'fixed_in_release') if k in result}
+        if plan:
+            item['planned_fix'] = plan
+        else:
+            item.pop('planned_fix', None)
+        if action == 'send_to_owner':
+            item['owner_handling'] = result['handling'][:1000]
         if action == 'ignore':
             item['ignore_reason'] = result.get('reason')
         else:
@@ -311,7 +331,14 @@ def markdown(catalog):
              '| Action | Meaning |', '| --- | --- |',
              '| `ignore` | Shown, but not worked on. Needs a reason. |',
              '| `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |',
-             '| `send_inhouse_ai` | Sent to the AI this unit is configured to use. |', '',
+             '| `send_inhouse_ai` | Sent to the AI this unit is configured to use. |',
+             '| `send_to_owner` | Nothing on the unit may fix it: goes straight to the owner with the fix below, without asking the AI. |', '',
+             'An entry can also name a fix already on its way: `handled_by: nightly_upgrade` or',
+             '`fixed_in_release: N`. On a unit with managed upgrades the issue then waits for it,',
+             'asking nobody, and is checked again afterwards. Still there: it goes on as usual',
+             '(and never waits for the same thing twice). A case already with the owner closes',
+             'itself when an update installed after the handover made it go away for an hour;',
+             'if it comes back within 7 days it goes straight back to the owner.', '',
              'Keys not listed here get `' + catalog['unknown_action'] + '`. An entry `category:*`',
              'covers every key in that category without an entry of its own.', '',
              '## Local catalog', '',
@@ -355,6 +382,10 @@ def markdown(catalog):
                   '- Action: `' + entry['action'] + '`' + (' (' + entry['reason'] + ')' if entry.get('reason') else '')]
         for role, override in entry.get('roles', {}).items():
             lines.append('- On `' + role + '`: `' + override['action'] + '`')
+        if entry.get('handled_by'):
+            lines.append('- Fixed by: the managed nightly upgrade (waits for it first)')
+        if entry.get('fixed_in_release'):
+            lines.append('- Fixed in release: ' + str(entry['fixed_in_release']) + ' (waits for it first)')
         if entry.get('source'):
             lines.append('- Raised by: ' + entry['source'])
         if entry.get('evidence'):

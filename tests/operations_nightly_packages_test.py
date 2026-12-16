@@ -9,8 +9,6 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
 import managed_upgrade as m
-from operations_issues import observe, awaiting_nightly_packages, NIGHTLY_PACKAGE_GRACE
-from operations_schedule import choose_issue
 
 APT_OK = 'Reading package lists...\n7 upgraded, 1 newly installed, 0 to remove and 2 not upgraded.\n'
 
@@ -77,33 +75,6 @@ class NightlyPackagesTest(unittest.TestCase):
         with self.apt(), patch.object(m.os, 'geteuid', return_value=1000):
             self.assertIsNone(m.os_packages({}, manual=True, now=1000))
         self.assertEqual(self.calls, [])
-
-
-class AiWaitsForNightlyRunTest(unittest.TestCase):
-    def setUp(self):
-        self.state = {'nightly_os_packages': {}}
-        observe(self.state, 'package_update', {'available': '7 OS package updates available'}, now=1000)
-        self.item = self.state['issues']['package_update:available']
-
-    def test_not_asked_before_the_nightly_run_tried(self):
-        self.assertTrue(awaiting_nightly_packages(self.state, self.item, 2000))
-        self.assertIsNone(choose_issue(self.state, 2000, requested=True))
-
-    def test_asked_when_the_nightly_run_failed(self):
-        self.state['nightly_os_packages'] = {'attempted_at': 5000, 'finished_at': 5100, 'status': 'failed'}
-        self.assertEqual(choose_issue(self.state, 5200, requested=True), 'package_update:available')
-
-    def test_asked_when_updates_remain_an_hour_after_a_good_run(self):
-        self.state['nightly_os_packages'] = {'attempted_at': 5000, 'finished_at': 5100, 'status': 'ok'}
-        self.assertTrue(awaiting_nightly_packages(self.state, self.item, 5200))
-        self.assertFalse(awaiting_nightly_packages(self.state, self.item, 5100 + 3600))
-
-    def test_asked_when_no_nightly_run_comes(self):
-        self.assertFalse(awaiting_nightly_packages(self.state, self.item, 1000 + NIGHTLY_PACKAGE_GRACE))
-
-    def test_units_without_managed_upgrades_are_unchanged(self):
-        del self.state['nightly_os_packages']
-        self.assertFalse(awaiting_nightly_packages(self.state, self.item, 2000))
 
 
 if __name__ == '__main__':

@@ -1,6 +1,6 @@
 """Local cheap trigger selection and durable per-call budgets for paid model providers."""
 import time
-from operations_issues import ai_eligible, awaiting_nightly_packages
+from operations_issues import ai_eligible
 
 DEFAULTS = dict(periodic_review_seconds=0, cooldown_seconds=900,
                 worsening_cooldown_seconds=300, max_calls_per_hour=8,
@@ -99,7 +99,7 @@ def choose_issue(state, now, requested=False):
     # Ignored and locally handled issues never reach the model.
     pending = [item for item in state.get('issues', {}).values()
                if item.get('status') != 'solved' and ai_eligible(item)
-               and not awaiting_nightly_packages(state, item, now)]
+               and not item.get('waiting_for')]
     due = [item for item in pending if isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
     candidates = due or (pending if requested else [])
