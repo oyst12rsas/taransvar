@@ -76,6 +76,28 @@ class IssueTests(unittest.TestCase):
         self.assertNotIn('SECRET', str(first))
         self.assertEqual(report(state, {item['incarnation']: 41})[0]['history'], [])
 
+    def test_report_without_receipts_stays_within_status_column(self):
+        # A DB server reports only to itself and never gets a receipt, so every
+        # issue keeps its unacknowledged history; the minute report must still
+        # fit the 64 KiB TEXT column it is stored in.
+        state = {}
+        names = {'svc%02d' % i: 'Failed ' + 'x' * 400 for i in range(40)}
+        observe(state, 'service', names, 1)
+        for i in range(30):
+            state.update(status='needs_escalation', last_action_result={'exit_code': i},
+                         task_state={'next_check': 'Continue repair or verify ' + 'y' * 200})
+            progress(state, i + 2)
+        observe(state, 'service', {k: v for k, v in list(names.items())[:3]}, 40)
+        issues = report(state, {})
+        self.assertLess(len(json.dumps(issues)), 56000)
+        # Open cases come before solved ones when something must be left out.
+        self.assertEqual({i['key'] for i in issues if i['status'] not in ('solved', 'settled')},
+                         {'service:svc00', 'service:svc01', 'service:svc02'})
+        # History is a prefix from the receipt, so later receipts cannot skip events.
+        for item in issues:
+            ids = [e['event_id'] for e in item['history']]
+            self.assertEqual(ids, list(range(1, len(ids) + 1)))
+
     def test_other_check_cannot_close_issue(self):
         state = {}
         observe(state, 'deployment', {'missing': 'Missing'}, 1)

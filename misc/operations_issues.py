@@ -10,6 +10,12 @@ from pathlib import Path
 
 
 HISTORY_LIMIT = 200
+# The issue list travels in the minute status report, which central and local
+# servers store in TEXT columns (64 KiB). Without a receipt (a DB server reports
+# only to itself) unacknowledged history never shrinks, so the report is bounded
+# here: history beyond the budget is sent after the earlier events are receipted.
+REPORT_HISTORY_BYTES = 12000
+REPORT_ISSUE_BYTES = 40000
 AI_ACTION = 'send_inhouse_ai'
 # Every case ends solved or with the owner (a human). "with_owner": the AI could
 # not take it further, so it is the owner's; the AI is not asked about it again.
@@ -452,4 +458,26 @@ def report(state, acknowledgements=None):
         public['last_attempt'] = next((e['detail'] for e in reversed(item.get('history', [])) if e['kind'] == 'progress'), None)
         public['command_executable'] = item.get('commands', [None])[0] if item.get('commands') else None
         result.append(public)
-    return sorted(result, key=lambda x: (not bool(x['history']), x['status'] in CLOSED_STATES, x['discovered_at']))[:64]
+    return bounded_report(sorted(result, key=lambda x: (not bool(x['history']), x['status'] in CLOSED_STATES, x['discovered_at']))[:64])
+
+
+def bounded_report(ordered):
+    """Keep the report within its byte budget; open cases win over closed ones."""
+    def size(value):
+        return len(json.dumps(value, default=str)) + 1
+    history_used = issues_used = 0
+    kept = set()
+    for public in sorted(ordered, key=lambda x: x['status'] in CLOSED_STATES):
+        pending, public['history'], spent = public['history'], [], 0
+        for entry in pending:
+            # A receipt acknowledges up to an event id, so only a prefix may be sent.
+            if history_used + spent + size(entry) > REPORT_HISTORY_BYTES:
+                break
+            public['history'].append(entry)
+            spent += size(entry)
+        if kept and issues_used + size(public) > REPORT_ISSUE_BYTES:
+            continue
+        kept.add(id(public))
+        history_used += spent
+        issues_used += size(public)
+    return [public for public in ordered if id(public) in kept]
