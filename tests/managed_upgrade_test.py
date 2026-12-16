@@ -49,10 +49,10 @@ class ManagedTests(unittest.TestCase):
         import time as _time
         with tempfile.TemporaryDirectory() as directory:
             u=types.SimpleNamespace(existing_google_setup=lambda:True,approval_worker_current=lambda:True,
-                                    REPO=Path(directory),APPROVAL_WORKER_FILES=())
+                                    REPO=Path(directory),APPROVAL_WORKER_FILES=(),node_coordinator_active=lambda:False)
             with patch.object(m,'active',return_value=False):
                 self.assertFalse(m.healthy('google',u,{}))
-            self.assertEqual(m.HEALTH_DETAIL['google'],'tarasec-agent-approvals.timer inactive')
+            self.assertEqual(m.HEALTH_DETAIL['google'],'neither tarasec-node-coordinator.service nor tarasec-agent-approvals.timer active')
             stale=json.dumps({'checked_at':_time.time()-900,'approval_service':'connected'})
             with patch.object(m,'active',return_value=True), patch.object(m.Path,'read_text',return_value=stale):
                 self.assertFalse(m.healthy('google',u,{}))
@@ -94,10 +94,57 @@ class ManagedTests(unittest.TestCase):
         self.assertIn(dict(component='run-arbitrary-command',state='requires_manual_installation'),skipped)
         self.release['managed_tasks']['runtime']='unknown'
         with self.assertRaises(ValueError): m.feature_plan(self.policy,self.release)
+    def test_owner_enabled_ssh_window_is_kept_current(self):
+        # It needs local testing to turn on; once the owner has, the upgrade keeps it current.
+        self.release['managed_tasks']['ssh-window']='requires_local_testing'
+        self.write_release();u=self.fake_standard();u.ssh_window_enabled=lambda:True
+        installed=[False];applied=[]
+        def health(name,*args): return name=='runtime' or (name=='ssh-window' and installed[0])
+        def apply(name,*args): applied.append(name);installed[0]=installed[0] or name=='ssh-window'
+        with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'),patch.object(m,'INSTALL',self.root/'not-installed'),patch.object(m,'record'),patch.object(m,'healthy',side_effect=health),patch.object(m,'apply_component',side_effect=apply):
+            result=m.converge(self.policy,'a'*40,1,self.root,'canary')
+        self.assertEqual(applied.count('ssh-window'),1)
+        self.assertEqual(result['status'],'verified')
+        self.assertNotIn('ssh-window',[t['component'] for t in result['withheld_tasks']])
+
+    def test_owner_enabled_ssh_window_refresh_failure_is_reported(self):
+        self.release['managed_tasks']['ssh-window']='requires_local_testing'
+        self.write_release();u=self.fake_standard();u.ssh_window_enabled=lambda:True
+        def health(name,*args): return name=='runtime'
+        with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'),patch.object(m,'INSTALL',self.root/'not-installed'),patch.object(m,'record'),patch.object(m,'healthy',side_effect=health),patch.object(m,'apply_component'):
+            result=m.converge(self.policy,'a'*40,1,self.root,'canary')
+        self.assertEqual([f['component'] for f in result['failed']],['ssh-window'])
+
+    def test_ssh_window_not_enabled_stays_withheld(self):
+        self.release['managed_tasks']['ssh-window']='requires_local_testing'
+        applied=[]
+        result=self.execute(lambda name,*a: name=='runtime',lambda name,*a: applied.append(name))
+        self.assertNotIn('ssh-window',applied)
+        self.assertIn('ssh-window',[t['component'] for t in result['withheld_tasks']])
+
+    def test_approval_worker_left_to_the_coordinator(self):
+        u=self.fake_standard()
+        with patch.object(m,'run') as run:
+            u.node_coordinator_active=lambda:True
+            m.start_approval_worker(u)
+            run.assert_not_called()
+            u.node_coordinator_active=lambda:False
+            m.start_approval_worker(u)
+        self.assertEqual(run.call_count,2)
+
+    def test_google_health_accepts_the_coordinator(self):
+        u=self.fake_standard()
+        u.existing_google_setup=lambda:True;u.approval_worker_current=lambda:True
+        u.node_coordinator_active=lambda:True
+        with patch.object(m,'active',return_value=False), patch.object(m,'unhealthy',side_effect=lambda n,why: why) as bad:
+            outcome=m.healthy('google',u,self.policy)
+        self.assertNotIn('tarasec-agent-approvals.timer',str(outcome))
     def fake_standard(self):
         u=types.ModuleType('standard_upgrade')
         u.load_state=lambda:copy.deepcopy(self.state)
         u.save=lambda state:self.state.update(copy.deepcopy(state))
+        u.ssh_window_enabled=lambda:False
+        u.node_coordinator_active=lambda:False
         return u
     def execute(self,health,apply):
         self.write_release();u=self.fake_standard()
