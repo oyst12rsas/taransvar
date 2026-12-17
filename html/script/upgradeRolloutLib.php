@@ -222,7 +222,8 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
  * $own are the viewed unit's addresses. Returns ['severity','message'] or null when nothing blocks.
  * Central (admin) view only: units themselves still receive counts, never other units' names.
  */
-function upgradeRolloutBlockers(array $policy, array $state, array $units, array $own, bool $enrolled=true): ?array {
+function upgradeRolloutBlockers(array $policy, array $state, array $units, array $own, bool $enrolled=true, ?int $now=null): ?array {
+    $now??=time();
     $name=static fn(string $ip)=>(string)($units[$ip]['name']??$ip);
     $tests=is_array($policy['canaries']??null) ? $policy['canaries'] : [];
     // A unit outside managed daily upgrades is not waiting for the rollout; its own notice says so.
@@ -255,6 +256,19 @@ function upgradeRolloutBlockers(array $policy, array $state, array $units, array
             return ['severity'=>'green','message'=>'Fleet upgrades wait for the observation period of '.$round.'; promotion in '.upgradeRolloutAge($left).'.'];
         }
         $blocking=array_intersect_key($blocking,$failing);
+    }
+    if ($self&&isset($blocking[$self[0]])&&!isset($failing[$self[0]])) {
+        // Red means someone must step in. A test unit that simply has not reached its scheduled
+        // install of the candidate yet (approved: pickup delay; otherwise the next daily run),
+        // plus the time an upgrade may take, needs nobody: say when it installs, without a dot.
+        $due=isset($state['approved_at']) ? (int)$state['approved_at']+upgradeRolloutPickupSeconds()
+            : (int)($state['candidate_at']??$now)+86400;
+        $notYet=static fn(string $p)=>str_starts_with($p,'Not running the candidate')
+            ||str_starts_with($p,'Upgrade receipt is from another rollout round')||str_starts_with($p,'Upgrade status is ');
+        $mine=$problems[$self[0]]??[];
+        if ($mine&&count(array_filter($mine,$notYet))===count($mine)&&$now<$due+upgradeRolloutRunningTimeout())
+            return ['severity'=>'green','message'=>'This test unit installs '.$round.' on its own '
+                .($now<$due ? 'in '.upgradeRolloutAge($due-$now) : 'now').'; nothing to do.'];
     }
     if ($self&&isset($blocking[$self[0]])) {
         $others=array_diff_key($blocking,[$self[0]=>1]);
