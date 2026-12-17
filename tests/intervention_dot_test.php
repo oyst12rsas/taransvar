@@ -21,9 +21,10 @@ checkDot(strpos(implode(' ', $reasons), '2 days') !== false, 'how long it has be
 checkDot(count(operationsInterventionNeeded($agent, $now, ['tarasec-a'])) === 2, 'a service already in the Services dot is not repeated');
 checkDot(operationsInterventionNeeded(['issues' => [$issue('deployment:new', 'open', 60)]], $now) === [], 'nothing to do: no reasons');
 
-// A catalog "ignore" issue (nothing to do on this unit) never needs intervention, however old.
-$ignored = $issue('upgrade_task:operations', 'open', 3 * 86400) + ['action' => 'ignore', 'severity' => 'critical'];
-checkDot(operationsInterventionNeeded(['issues' => [$ignored]], $now) === [], 'an ignored catalog issue is never red');
+$ignored = ['issues' => [$issue('upgrade_task:ssh-window', 'open', 5 * 86400) + ['action'=>'ignore'],
+                         $issue('upgrade_task:tarakernel', 'with_owner', 86400) + ['action'=>'ignore'],
+                         $issue('upgrade_task:operations', 'open', 3 * 86400) + ['action'=>'ignore', 'severity'=>'critical']]];
+checkDot(operationsInterventionNeeded($ignored, $now) === [], 'nothing to do on the unit (catalog ignore) is never red, however old');
 
 $status = ['knl'=>'1', 'lnk'=>'1', 'cron'=>1, 'srvcNtOk'=>'', 'operationsAgent'=>['status'=>'monitoring'] + $agent];
 $dots = array_values(array_filter(collectUnitIssues($status, 10, null), fn($i) => $i['label'] === 'Needs intervention'));

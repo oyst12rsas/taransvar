@@ -77,17 +77,17 @@
       "severity": "info",
       "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-auth",
-      "handling": "Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).",
+      "handling": "Require both the administrator key and the account password: install the key first, then run `sudo tarasec upgrade --configure-ssh-auth` with a second session open, and confirm a new login that asks for both (docs/STANDARD_UPGRADE.md, docs/SSH_OPERATOR_CONTROLS.md).",
       "verification": "The next daily upgrade run no longer withholds the task."
     },
     "upgrade_task:ssh-window": {
       "title": "Timed SSH window needs local testing",
       "severity": "info",
-      "action": "send_to_owner",
-      "severity": "warning",
+      "action": "ignore",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-window",
       "handling": "Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).",
-      "verification": "The next daily upgrade run no longer withholds the task."
+      "verification": "The next daily upgrade run no longer withholds the task.",
+      "reason": "Optional: the timed Google SSH window is only turned on by the owner from the console (docs/google-ssh.md). Without it, SSH stays as configured."
     },
     "ssh_policy:closed_honeypot": {
       "title": "Optional honeypot for closed Google SSH windows",

@@ -64,8 +64,7 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
         // stalled or handed to the owner. Red is reserved for critical cases.
         if ($key === 'ssh_policy:closed_honeypot') continue; // Stored issue rows lack severity.
         if (in_array(($item['severity'] ?? 'critical'), array('warning', 'info'), true)) continue;
-        // The issue catalog says this unit has nothing to do (e.g. a task still
-        // being tested elsewhere): no one can act on it, so it is never red.
+        // Nothing to do on this unit (catalog action "ignore"): listed, never red.
         if (($item['action'] ?? '') === 'ignore') continue;
         if ($state === 'with_owner') {
             // Keep the history and one-hour recovery confirmation for an owner

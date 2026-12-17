@@ -33,6 +33,29 @@ class PlannedFixTest(unittest.TestCase):
     def item(self, key=PKG):
         return self.state['issues'][key]
 
+    def test_optional_by_hand_tasks_are_not_owner_cases(self):
+        # The optional timed SSH window: nothing to do on the unit. tarakernel still matters: an
+        # existing unit is only protected against kernel updates once registered with DKMS.
+        for task in ('ssh-window',):
+            key = 'upgrade_task:' + task
+            self.found('upgrade_task', task, 'Daily upgrade withheld ' + task + ': requires local testing', 1000)
+            plan_tick(self.state, 1000)
+            self.assertEqual(self.item(key)['action'], 'ignore')
+            self.assertNotEqual(self.item(key)['status'], 'with_owner', task)
+
+    def test_an_owner_case_the_catalog_now_ignores_closes_itself(self):
+        self.found('upgrade_task', 'ssh-window', 'Daily upgrade withheld ssh-window: requires local testing', 1000)
+        item = self.item('upgrade_task:ssh-window')
+        hand_to_owner(item, 1100, 'handed before the catalog changed')
+        plan_tick(self.state, 1200)
+        self.assertEqual(item['status'], 'solved')
+        self.assertEqual(item['history'][-1]['kind'], 'no_action_needed')
+        # An owner case for a task a person must still do stays with the owner.
+        self.found('upgrade_task', 'ssh-key', 'Daily upgrade withheld ssh-key: requires manual installation', 1300)
+        hand_to_owner(self.item('upgrade_task:ssh-key'), 1300, 'needs a person')
+        plan_tick(self.state, 1400)
+        self.assertEqual(self.item('upgrade_task:ssh-key')['status'], 'with_owner')
+
     def test_package_updates_wait_for_the_nightly_run_asking_nobody(self):
         self.found('package_update', 'available', '7 OS package updates available', 1000)
         plan_tick(self.state, 1000)
