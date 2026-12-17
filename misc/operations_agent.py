@@ -207,7 +207,7 @@ def model(policy, prompt, trace=None):
     # Trace metadata travels inside `question` (see flowise_body), so the next hop can
     # recover it without relying on proxy-derived client IP headers. The size limit in
     # build_prompt measures this same body.
-    request = urllib.request.Request(url, data=flowise_body(prompt, trace['request_id'], source_ip),
+    request = urllib.request.Request(url, data=flowise_body(prompt, trace['request_id'], source_ip, trace.get('trigger')),
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key,
                  'X-Request-ID': trace['request_id']})
     # Do not follow redirects with the bearer credential.
@@ -787,7 +787,7 @@ def main():
             state['model_provider'] = 'openai' if active.get('model_provider') == 'openai' else 'flowise'
             save(path, state)
             request_started = time.monotonic()
-            request_trace = new_request_trace()
+            request_trace = dict(new_request_trace(), trigger=state.get('model_trigger'))
             record({'model_request_start': state['model_provider'], 'round': round_number,
                     'request_id': request_trace['request_id'], 'source_ip': request_trace['source_ip'],
                     'prompt_bytes': len(prompt.encode()),

@@ -115,7 +115,7 @@ def clip_strings(value, limit):
     return value
 
 
-def flowise_body(prompt, request_id, source_ip):
+def flowise_body(prompt, request_id, source_ip, trigger=None):
     """The exact body posted to Flowise.
 
     The Flowise socket adapter forwards only `question` to the dispatcher, so the trace
@@ -124,6 +124,8 @@ def flowise_body(prompt, request_id, source_ip):
     question = json.dumps({
         'type': 'tarasec_request_trace', 'version': 1,
         'request_id': request_id, 'source_ip': source_ip,
+        # Why the worker called: the dispatcher keeps it with the answer, for quality review.
+        **({'trigger': trigger[:32]} if isinstance(trigger, str) else {}),
         'question': prompt,
     }, ensure_ascii=False, separators=(',', ':'))
     return json.dumps({'question': question, 'request_id': request_id,
@@ -134,7 +136,7 @@ def request_bytes(prompt):
     # Measure what is posted, not the prompt text: double JSON encoding turns each '"' of
     # the (JSON-heavy) prompt into 4 bytes and each non-ASCII character into \uXXXX.
     # Placeholders are at least as long as any real request id or source address.
-    return len(flowise_body(prompt, 'f' * 64, 'f' * 39))
+    return len(flowise_body(prompt, 'f' * 64, 'f' * 39, 'f' * 32))
 
 
 def build_prompt(policy, snapshot, results, previous, procedures, diagnostics):
