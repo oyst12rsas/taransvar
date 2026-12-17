@@ -68,6 +68,10 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
         // being tested elsewhere): no one can act on it, so it is never red.
         if (($item['action'] ?? '') === 'ignore') continue;
         if ($state === 'with_owner') {
+            // Keep the history and one-hour recovery confirmation for an owner
+            // case, but stop calling it immediate intervention after a fresh
+            // check has stopped detecting it.
+            if (($item['detected'] ?? true) === false) continue;
             $note = is_string($item['owner_note'] ?? null) && $item['owner_note'] !== '' ? $item['owner_note']
                 : (is_string($item['blocker'] ?? null) ? $item['blocker'] : '');
             $reasons[] = (string)($item['description'] ?? $key).' (with you; settle it on the Issues page when done)'.($note !== '' ? ': '.$note : '');
