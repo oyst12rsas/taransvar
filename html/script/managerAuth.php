@@ -118,7 +118,8 @@ try {
             'requestToken' => $requestToken,
             'email' => $email,
             'credentialReady' => false,
-            'emailVerified' => false,
+            'emailVerified' => true,
+            'emailRequired' => false,
             'gatewayApproved' => false,
             'active' => false,
         ]);
