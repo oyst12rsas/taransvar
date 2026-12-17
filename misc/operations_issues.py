@@ -132,6 +132,9 @@ def waiting_for(item, facts, now):
         return ('Waiting for release ' + str(wanted) + ' (this unit runs ' + str(release)
                 + '), which fixes this.') if now - started < RELEASE_WAIT else None
     last = facts.get('last_update_at')
+    if plan.get('handled_by') == 'nightly_upgrade' and not wanted and 'last_nightly_at' in facts:
+        # A daytime release install (test units) skips OS packages: only the nightly run counts.
+        last = facts['last_nightly_at']
     if not isinstance(last, (int, float)) or last < item.get('discovered_at', now):
         if plan.get('handled_by') == 'nightly_upgrade' and now - started < NIGHTLY_WAIT:
             return "Waiting for tonight's upgrade, which fixes this."
