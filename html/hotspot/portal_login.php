@@ -68,6 +68,39 @@ if (empty($user['confirmedTime'])) portalReply('Account not confirmed', 'This ho
 $db->execute('update session set active=0, logouttime=NOW() where ip=:ip and active=1 and logouttime is null',array(':ip'=>$clientIp));
 $db->execute('insert into session (ip,username,logintime,lastrequest,active) values (:ip,:username,NOW(),NOW(),1)',array(':ip'=>$clientIp,':username'=>$username));
 
+// Remember this password-authenticated device by its hotspot-side MAC. Phones
+// use a stable per-SSID private address, so this survives DHCP address changes
+// without exposing the subscriber password to the device or portal JavaScript.
+if (isset($_POST['remember_device']) && $_POST['remember_device'] === '1') {
+    $hotspotIf = '';
+    $hotspotConfig = '/etc/tarasec/hotspot-dns.conf';
+    if (is_readable($hotspotConfig)) {
+        foreach (file($hotspotConfig, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: array() as $line) {
+            if (preg_match('/^HOTSPOT_IF=([A-Za-z0-9_.:-]+)$/', $line, $match)) {
+                $hotspotIf = $match[1];
+                break;
+            }
+        }
+    }
+    $neighborCommand = '/usr/sbin/ip neigh show to ' . escapeshellarg($clientIp);
+    if ($hotspotIf !== '') $neighborCommand .= ' dev ' . escapeshellarg($hotspotIf);
+    $neighborOutput = array();
+    $neighborStatus = 1;
+    exec($neighborCommand . ' 2>/dev/null', $neighborOutput, $neighborStatus);
+    $neighborText = implode("\n", $neighborOutput);
+    if ($neighborStatus === 0 && preg_match('/\blladdr\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\b/i', $neighborText, $macMatch)) {
+        $mac = strtolower($macMatch[1]);
+        try {
+            $deviceSessionId = (int)$db->getString('select max(sessionid) from session where ip=:ip and username=:username and active=1 and logouttime is null', array(':ip'=>$clientIp, ':username'=>$username));
+            if ($deviceSessionId > 0) {
+                $db->execute('insert into hotspotSubscriberDevice(deviceKey,sessionId,boundTime,lastSeen) values(:mac,:session,NOW(),NOW()) on duplicate key update sessionId=values(sessionId),boundTime=NOW(),lastSeen=NOW()', array(':mac'=>$mac, ':session'=>$deviceSessionId));
+            }
+        } catch (Throwable $e) {
+            error_log('Unable to remember authenticated hotspot device: ' . $e->getMessage());
+        }
+    }
+}
+
 $output=[];
 $status=1;
 exec('/usr/bin/sudo -n /usr/local/sbin/tarasec-access-refresh 2>&1',$output,$status);

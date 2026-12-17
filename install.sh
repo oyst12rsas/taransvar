@@ -30,6 +30,12 @@ apt-get install -y apache2 perl libdbd-mysql-perl libmariadb-dev libmnl-dev
 apt-get install -y php libapache2-mod-php php-mysql php-curl php-mbstring
 apt-get install -y gcc make dkms linux-headers-generic "linux-headers-$(uname -r)" pkg-config curl libcurl4-openssl-dev libcjson-dev dhcpdump net-tools conntrack
 apt-get install -y libdbi-perl libdbd-mysql-perl libjson-perl conntrack dhcpdump isc-dhcp-server
+# Ubuntu enables the DHCP server on install; without a hotspot it has no subnet and fails
+# at every boot. Only a gateway uses it: the hotspot setup enables it when it configures it.
+if ! grep -Eq '^[[:space:]]*IS_GATEWAY[[:space:]]*=[[:space:]]*["'"'"']?1' /etc/tarasecfw.conf 2>/dev/null; then
+    systemctl disable --now isc-dhcp-server.service isc-dhcp-server6.service 2>/dev/null || true
+    systemctl reset-failed isc-dhcp-server.service isc-dhcp-server6.service 2>/dev/null || true
+fi
 apt-get install -y whois iptables ipset python3 logrotate
 python3 "$SCRIPT_DIR/misc/configure_log_retention.py"
 

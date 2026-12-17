@@ -122,6 +122,7 @@ eval { $select->execute(); 1 } or do {
 my $update = $dbh->prepare(q{
     UPDATE managerRequest
        SET credentialPlain = ?, credentialHash = ?, credentialCreatedTime = NOW(),
+           expires = IF(emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL, NULL, expires),
            emailVerifyTokenPlain = ?, emailVerifyTokenHash = ?,
            active = IF(emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL, b'1', active)
      WHERE managerRequestId = ? AND credentialHash IS NULL

@@ -1,13 +1,15 @@
-# Node firewall logging with NetBird
+# Node firewall logging
 
-Set `IS_GATEWAY=0` explicitly in `/etc/tarasecfw.conf` on nodes. The
-configured `WAN_INTERFACE` defaults to `wt0`. Node mode in
-`misc/firewall.sh` requires an existing NetBird ACL and final DROP on that
-interface for both IPv4 and IPv6. It adds a rate-limited `TARASEC_` LOG
-chain immediately before those final DROP rules. The scoped VPN input guard
-replaces the exact blanket `-i <WAN_INTERFACE> -j ACCEPT` rule with explicit
-service rules. Established sessions, the Google SSH gate, NetBird ACL chains,
-routing, and other firewall chains remain in place.
+`WAN_INTERFACE` identifies the physical interface carrying ordinary Internet/WAN traffic. `CONTROL_INTERFACE` identifies the routed control path to the central DB server and partner services (commonly `wt0`). Control traffic is separate from WAN traffic.
+
+Fresh hotspot installs set `WAN_INTERFACE` from the physical default route and set `CONTROL_INTERFACE=wt0`. Existing configurations that only set `WAN_INTERFACE=wt0` remain compatible: firewall scripts treat that value as the legacy control interface and use the physical default route for WAN forwarding. Set both fields explicitly when reviewing an existing installation.
+
+Set `IS_GATEWAY=0` explicitly in `/etc/tarasecfw.conf` on nodes. Node mode in `misc/firewall.sh` applies everything from that file:
+
+- **Control-path guard.** It requires NetBird's ACL for both IPv4 and IPv6: either the iptables `NETBIRD-ACL-INPUT` chain (older NetBird) with a final rule on `CONTROL_INTERFACE` (NetBird's `DROP` or `ACCEPT`, or the guard from an earlier run), or NetBird's own nftables table (`table ip netbird` / `table ip6 netbird`, NetBird 0.85 and later). It installs the scoped input guard, which replaces the blanket `-i <CONTROL_INTERFACE> -j ACCEPT` with explicit service rules and logs the traffic it denies (`TARASEC_CONTROL_DENIED`, rate-limited) before its own `DROP`. The separate `TARASEC_NODE_LOG` jump of earlier releases is removed: it sat behind the guard (never reached) or in front of it (logging accepted traffic too).
+- **Log forwarding.** It forwards TaraSec firewall and honeypot records to `DBSERVER` (`/etc/rsyslog.d/30-tarasec-forward.conf`, TCP 5514 and UDP 514), on gateways too. It reinstalls only when the config differs or rsyslog is not running, so the two-minute timer does not restart rsyslog. It skips the central DB server, warns when `DBSERVER` is unset, and warns when `DBSERVER` differs from Global DB 1 in the local setup, which the status check compares against.
+
+Established sessions, the SSH access gate, control-route ACL chains, routing, and other firewall chains remain in place.
 
 After reviewing the node's `/etc/tarasecfw.conf`, run **on that node**:
 
@@ -21,14 +23,41 @@ sudo ip6tables -S INPUT
 systemctl status tarasec-node-firewall.service --no-pager
 ```
 
-The timer reruns the idempotent node path every two minutes, including after
-boot, because NetBird can rebuild its own INPUT rules. If either NetBird
-terminal DROP is missing, the script fails without changing firewall rules.
-This hook logs packets reaching the final NetBird DROP; NetBird ACL rules that
-drop packets earlier will not produce TaraSec log lines. The VPN input guard
-uses its own one-minute timer and recreates its service chain if NetBird
-recreates the blanket interface ACCEPT. Rsyslog forwarding must be configured
-independently.
+`install_node_firewall.sh` copies `firewall.sh` and its helpers to the root-owned `/usr/local/lib/tarasec/node-firewall/`, and the timer runs that copy, never the checkout: a checkout in a user's home is writable by that user and is not updated by managed upgrades. Each upgrade refreshes the copy (`install_node_firewall.sh --refresh`). Re-run the installer once on nodes installed before this change, so the timer stops running the checkout.
 
-`IS_GATEWAY=1` retains the existing gateway firewall path, which has
-different NAT and forwarding behavior. Do not use the gateway path on a node.
+The timer reruns the idempotent node path every two minutes, including after
+boot, because the control-route manager can rebuild its INPUT rules. If the control path has no
+final rule in either family, the script fails without changing firewall rules.
+Earlier ACL rules that drop packets do not produce TaraSec log lines. The
+control-path input guard uses its own one-minute timer and recreates its service
+chain if NetBird recreates the blanket interface ACCEPT.
+
+## Control-path input guard: ports and upgrade
+
+The guard accepts, on `CONTROL_INTERFACE`: established flows, `SSH_PORT` (behind
+the Google SSH gate when that is on), TCP 80 and 443 (`ALLOW_WEB`), `TCP_PORTS`,
+`UDP_PORTS` (default `5551,5552,514`: taralink and syslog, as in `firewall.sh`),
+the SSH honeypot ports and ping. TaraSec services installed on the machine add
+their own ports: the central syslog receiver
+(`/etc/rsyslog.d/30-tarasec-db-receiver.conf`) TCP 514 and 5514, and the central
+hotspot registration listener (`apache2/conf-enabled/tarasec-hotspot-registration.conf`)
+TCP 8091. Everything else from the control path is dropped.
+
+### Automatic firewall fixes
+
+Upgrade changes a machine's firewall on its own only where `/etc/tarasecfw.conf`
+allows it:
+
+```sh
+AUTO_FIREWALL_FIXES=yes   # or no
+```
+
+When it is not set, the deployment mode decides (`/etc/tarasec-deployment-mode`):
+**yes** on demo machines, **no** in production or when the mode is not set. With
+`yes`, upgrade installs the guard; with `no`, upgrade leaves the firewall alone and
+prints the command to install the guard by hand, and the broad-acceptance finding
+stays visible. Running `sudo bash misc/install_vpn_input_guard.sh` (or
+`firewall.sh`) by hand installs it regardless. A machine that serves something
+else over the control path adds it to `TCP_PORTS` or `UDP_PORTS` first.
+
+`IS_GATEWAY=1` retains the gateway firewall path, including physical WAN NAT and forwarding. Do not use the gateway path on a node.

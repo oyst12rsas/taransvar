@@ -138,16 +138,21 @@ class ProcessTests(unittest.TestCase):
 
 class Opener:
     """A fake dispatcher."""
-    def __init__(self, evidence_status=202):
+    def __init__(self, evidence_status=202, error='Unknown path', forgotten=()):
         self.evidence_status, self.sent, self.round = evidence_status, [], 0
+        self.error, self.forgotten = error, forgotten
 
     def open(self, request, timeout):
         path = request.full_url.split('example.test', 1)[1]
         body = json.loads(request.data) if request.data else None
         self.sent.append((path, body))
         if path.endswith('/evidence'):
+            if path.split('/')[2] in self.forgotten:
+                raise HTTPError(request.full_url, 404, 'x', {},
+                                io.BytesIO(b'{"error": "Report or topic not found"}'))
             if self.evidence_status != 202:
-                raise HTTPError(request.full_url, self.evidence_status, 'x', {}, None)
+                body = io.BytesIO(json.dumps({'error': self.error}).encode())
+                raise HTTPError(request.full_url, self.evidence_status, 'x', {}, body)
             self.round = 2
             return io.BytesIO(b'{}')
         if path == '/reports':
@@ -196,6 +201,19 @@ class ClientTests(unittest.TestCase):
         self.run_client(Opener(evidence_status=404))
         self.assertEqual(len(list((self.base / 'results').glob('*.json'))), 1)
         self.assertTrue(any('diagnostic_waiting' in line for line in self.out))
+
+    def test_a_forgotten_report_does_not_block_newer_results(self):
+        self.run_client(Opener())
+        request = json.loads(next((self.base / 'requests').glob('*.json')).read_text())
+        stale = dict(evidence._request(request), report_id='0' * 32, diagnostic_id='0' * 32)
+        evidence.write_result(self.base, stale, 'refused')
+        evidence.write_result(self.base, evidence._request(request), 'ran', DU, {'exit_code': 0, 'output': '1\t/var\n'})
+        opener = Opener(forgotten=('0' * 32,))
+        self.run_client(opener)
+        sent = [path for path, _ in opener.sent if path.endswith('/evidence')]
+        self.assertEqual(sent, ['/reports/' + '0' * 32 + '/evidence', '/reports/' + REPORT + '/evidence'])
+        self.assertFalse(list((self.base / 'results').glob('*.json')))
+        self.assertTrue(any(line.get('reason') == 'dispatcher no longer has the report' for line in self.out))
 
 
 if __name__ == '__main__':

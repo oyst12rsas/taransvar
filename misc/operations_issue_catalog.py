@@ -4,6 +4,13 @@ Actions:
   ignore           Keep the issue visible but do not work on it (needs a reason).
   handle_locally   Run a named local handler, without AI. Escalates after failures.
   send_inhouse_ai  Leave it to the AI this unit is configured to use.
+  send_to_owner    Nothing on the unit may fix it: it goes straight to the owner with
+                   the entry's handling text, without asking the AI.
+
+An entry can also name a fix that is already on its way. "handled_by":
+"nightly_upgrade" (the managed nightly upgrade fixes it) or "fixed_in_release": N
+(release N fixes it). On a unit with managed upgrades the issue then waits for
+that, asking nobody, and is checked again afterwards; see operations_issues.
 
 The shipped catalog (operations_issue_catalog.json, beside this file) holds the
 defaults. A root-owned local catalog can override entries, add entries and
@@ -16,11 +23,13 @@ import datetime
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import operations_evidence
 
-ACTIONS = ('ignore', 'handle_locally', 'send_inhouse_ai')
+ACTIONS = ('ignore', 'handle_locally', 'send_inhouse_ai', 'send_to_owner')
+HANDLED_BY = ('nightly_upgrade',)
 AI = 'send_inhouse_ai'
 SHIPPED = Path(__file__).with_name('operations_issue_catalog.json')
 LOCAL = Path('/etc/tarasec/operations-issue-catalog.json')
@@ -30,7 +39,7 @@ NAME = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
 ROLE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 ENTRY_FIELDS = {'title', 'action', 'handling', 'verification', 'handler', 'reason',
-                'until', 'escalate_after', 'roles', 'source', 'evidence'}
+                'until', 'escalate_after', 'roles', 'source', 'evidence', 'severity', 'handled_by', 'fixed_in_release'}
 ROLE_FIELDS = {'action', 'handler', 'reason'}
 HANDLER_FIELDS = {'argv', 'timeout', 'description'}
 DEFAULT_ESCALATE_AFTER = 3
@@ -99,9 +108,16 @@ def check_entry(pattern, entry, handlers):
     for field, limit in (('verification', 500), ('source', 200)):
         if field in entry:
             text(entry[field], limit, where + ': ' + field)
+    if entry.get('severity', 'critical') not in ('critical', 'warning', 'info'):
+        raise ValueError(where + ': severity must be critical, warning, or info')
     check_action(where, entry, handlers)
     if 'until' in entry and (not isinstance(entry['until'], str) or not DATE.fullmatch(entry['until'])):
         raise ValueError(where + ': until must be YYYY-MM-DD')
+    if 'handled_by' in entry and entry['handled_by'] not in HANDLED_BY:
+        raise ValueError(where + ': handled_by must be one of ' + ', '.join(HANDLED_BY))
+    if 'fixed_in_release' in entry and (type(entry['fixed_in_release']) is not int
+                                        or not 1 <= entry['fixed_in_release'] <= 100000):
+        raise ValueError(where + ': fixed_in_release must be a release number')
     if 'escalate_after' in entry and (type(entry['escalate_after']) is not int
                                       or not 1 <= entry['escalate_after'] <= 20):
         raise ValueError(where + ': escalate_after must be 1-20')
@@ -219,14 +235,18 @@ def resolve(catalog, key, roles=()):
     pattern = key if key in catalog['entries'] else category + ':*'
     entry = catalog['entries'].get(pattern)
     if entry is None:
+        # Same fields as a catalog entry: annotate() and the prompt read severity and
+        # escalate_after for every open issue, and a missing one blocked the whole stage.
         return {'action': catalog['unknown_action'], 'entry': None, 'origin': 'default',
-                'title': 'Not in the issue catalog', 'handling': '', 'verification': '', 'evidence': []}
+                'title': 'Not in the issue catalog', 'handling': '', 'severity': 'critical',
+                'verification': '', 'escalate_after': DEFAULT_ESCALATE_AFTER, 'evidence': []}
     result = {'action': entry['action'], 'entry': pattern, 'origin': entry['origin'],
               'title': entry['title'], 'handling': entry['handling'],
+              'severity': entry.get('severity', 'critical'),
               'verification': entry.get('verification', ''),
               'escalate_after': entry.get('escalate_after', DEFAULT_ESCALATE_AFTER),
               'evidence': list(entry.get('evidence', []))}
-    for field in ('handler', 'reason'):
+    for field in ('handler', 'reason', 'handled_by', 'fixed_in_release'):
         if field in entry:
             result[field] = entry[field]
     # The first role listed in the entry that this unit has wins.
@@ -246,6 +266,7 @@ def annotate(state, catalog, roles):
             item.pop('local_attempts', None)
             operations_evidence.forget(item)
             continue
+        previous_entry = item.get('catalog_entry')
         result = resolve(catalog, key, roles)
         action = result['action']
         if action == 'handle_locally' and item.get('local_attempts', 0) >= result['escalate_after']:
@@ -253,8 +274,48 @@ def annotate(state, catalog, roles):
             item['catalog_escalated'] = True
         else:
             item.pop('catalog_escalated', None)
+        if (item.get('status') == 'with_owner' and previous_entry != result['entry']
+                and action == AI):
+            # A newly specific catalog entry can add evidence or a repair path
+            # that did not exist when this issue was handed to the owner. Give
+            # the configured AI one fresh attempt using that reviewed guidance.
+            from operations_issues import event
+            now = time.time()
+            item.update(status='open', next_action_at=now, blocker=None)
+            for field in ('owner_note', 'handed_at', 'proposed_action', 'evidence_summary'):
+                item.pop(field, None)
+            for field in ('ai_rounds', 'ai_idle_rounds', 'ai_tried'):
+                item.pop(field, None)
+            operations_evidence.forget(item)
+            event(item, 'reopened', now, 'Updated issue guidance enables a new automatic assessment.')
         item['action'] = action
         item['catalog_entry'] = result['entry']
+        item['severity'] = result['severity']
+        # Upgrade existing owner handoffs as the catalog evolves. Older worker
+        # versions could hand an issue to Gatekeeper without an action proposal.
+        if item.get('status') == 'with_owner':
+            if (not isinstance(item.get('proposed_action'), str) or not item['proposed_action'].strip()
+                    or previous_entry != result['entry']):
+                item['proposed_action'] = result['handling'][:1800]
+            if not isinstance(item.get('evidence_summary'), dict):
+                cached = state.get('diagnostics', {})
+                summary = {}
+                if isinstance(cached, dict):
+                    for name in result['evidence'][:4]:
+                        envelope = cached.get(name)
+                        value = envelope.get('result') if isinstance(envelope, dict) else None
+                        if value is not None:
+                            encoded = json.dumps(value, sort_keys=True, ensure_ascii=False)
+                            summary[name] = value if len(encoded) <= 5000 else {'summary': encoded[:5000]}
+                if summary:
+                    item['evidence_summary'] = summary
+        plan = {k: result[k] for k in ('handled_by', 'fixed_in_release') if k in result}
+        if plan:
+            item['planned_fix'] = plan
+        else:
+            item.pop('planned_fix', None)
+        if action == 'send_to_owner':
+            item['owner_handling'] = result['handling'][:1000]
         if action == 'ignore':
             item['ignore_reason'] = result.get('reason')
         else:
@@ -269,7 +330,7 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
     "verification pending": the issue closes when a fresh check stops seeing it.
     """
     due = [item for key, item in state.get('issues', {}).items()
-           if item.get('status') != 'solved' and item.get('action') == 'handle_locally'
+           if item.get('status') not in ('solved', 'with_owner', 'settled') and item.get('action') == 'handle_locally'
            and isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
     if not due:
@@ -311,7 +372,20 @@ def markdown(catalog):
              '| Action | Meaning |', '| --- | --- |',
              '| `ignore` | Shown, but not worked on. Needs a reason. |',
              '| `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |',
-             '| `send_inhouse_ai` | Sent to the AI this unit is configured to use. |', '',
+             '| `send_inhouse_ai` | Sent to the AI this unit is configured to use. |',
+             '| `send_to_owner` | Nothing on the unit may fix it: goes straight to the owner with the fix below, without asking the AI. |', '',
+             'An entry can also name a fix already on its way: `handled_by: nightly_upgrade` or',
+             '`fixed_in_release: N`. On a unit with managed upgrades the issue then waits for it,',
+             'asking nobody, and is checked again afterwards. Still there: it goes on as usual',
+             '(and never waits for the same thing twice). A case already with the owner closes',
+             'itself when complete fresh checks find it clear for an hour, whether an update or',
+             'another repair fixed it;',
+             'if it comes back within 7 days it goes straight back to the owner. A new exact',
+             'catalog entry that adds reviewed evidence or a repair path gives an existing owner',
+             'case one fresh automatic assessment.', '',
+             'Entries may set `severity` to `critical`, `warning` or `info` (default `critical`).',
+             'A warning handed to the owner stays yellow; only critical owner handoffs create',
+             'the immediate-intervention indicator.', '',
              'Keys not listed here get `' + catalog['unknown_action'] + '`. An entry `category:*`',
              'covers every key in that category without an entry of its own.', '',
              '## Local catalog', '',
@@ -353,8 +427,14 @@ def markdown(catalog):
     for pattern, entry in catalog['entries'].items():
         lines += ['### `' + pattern + '`', '', '**' + entry['title'] + '**', '',
                   '- Action: `' + entry['action'] + '`' + (' (' + entry['reason'] + ')' if entry.get('reason') else '')]
+        if entry.get('severity', 'critical') != 'critical':
+            lines.append('- Severity: `' + entry['severity'] + '`')
         for role, override in entry.get('roles', {}).items():
             lines.append('- On `' + role + '`: `' + override['action'] + '`')
+        if entry.get('handled_by'):
+            lines.append('- Fixed by: the managed nightly upgrade (waits for it first)')
+        if entry.get('fixed_in_release'):
+            lines.append('- Fixed in release: ' + str(entry['fixed_in_release']) + ' (waits for it first)')
         if entry.get('source'):
             lines.append('- Raised by: ' + entry['source'])
         if entry.get('evidence'):

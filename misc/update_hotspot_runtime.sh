@@ -30,7 +30,8 @@ find /var/www/html/hotspot -type f -exec chmod 0644 {} +
 
 for migration in \
     "$REPO_ROOT/db/migrate_hotspot_pricing.sql" \
-    "$REPO_ROOT/db/migrate_hotspot_earnings.sql"
+    "$REPO_ROOT/db/migrate_hotspot_earnings.sql" \
+    "$REPO_ROOT/db/migrate_hotspot_device_sessions.sql"
 do
     if [ -s "$migration" ]; then
         echo "Applying $(basename "$migration")..."
@@ -48,7 +49,9 @@ if [ -f "$REPO_ROOT/hotspot/opennds/tarasec-hotspot-accounting" ]; then
     install -m 0755 "$REPO_ROOT/hotspot/opennds/tarasec-hotspot-accounting" /usr/local/sbin/tarasec-hotspot-accounting
 fi
 install -m 0755 "$REPO_ROOT/hotspot/opennds/custombinauth.sh" /usr/lib/opennds/custombinauth.sh
+install -m 0755 "$REPO_ROOT/hotspot/opennds/theme_tarasec.sh" /usr/lib/opennds/theme_tarasec.sh
 install -m 0755 "$REPO_ROOT/hotspot/opennds/tarasec-access-refresh" /usr/local/sbin/tarasec-access-refresh
+install -m 0755 "$REPO_ROOT/hotspot/opennds/tarasec-subscriber-logout" /usr/local/sbin/tarasec-subscriber-logout
 
 update_identity_walled_garden() {
     if ! command -v ndsctl >/dev/null 2>&1; then
@@ -83,6 +86,7 @@ update_identity_walled_garden() {
     local dnsmasq_file="$dnsmasq_dir/tarasec-walledgarden.conf"
     local dnsmasq_tmp
     local dnsmasq_changed=0
+    local opennds_config_changed=0
     mkdir -p "$dnsmasq_dir"
     dnsmasq_tmp="$(mktemp)"
     cat > "$dnsmasq_tmp" <<'EOF'
@@ -97,33 +101,41 @@ EOF
     if [ -r /etc/config/opennds ]; then
         local uci_tmp
         uci_tmp="$(mktemp)"
-        grep -vE '^[[:space:]]*list[[:space:]]+walledgarden_(fqdn|port)_list' /etc/config/opennds > "$uci_tmp"
+        grep -vE '^[[:space:]]*list[[:space:]]+walledgarden_(fqdn|port)_list|^[[:space:]]*#[[:space:]]*TaraSec identity bootstrap only; normal Internet remains captive\.' /etc/config/opennds > "$uci_tmp"
         cat >> "$uci_tmp" <<EOF
     # TaraSec identity bootstrap only; normal Internet remains captive.
     list walledgarden_fqdn_list '$fqdn_list'
     list walledgarden_port_list '443'
 EOF
-        install -m 0644 "$uci_tmp" /etc/config/opennds
+        if ! cmp -s "$uci_tmp" /etc/config/opennds; then
+            install -m 0644 "$uci_tmp" /etc/config/opennds
+            opennds_config_changed=1
+        fi
         rm -f "$uci_tmp"
     fi
 
     if [ -r /etc/opennds/opennds.conf ]; then
         local nds_tmp
         nds_tmp="$(mktemp)"
-        grep -vE '^[[:space:]]*walledgarden_(fqdn|port)_list[[:space:]]' /etc/opennds/opennds.conf > "$nds_tmp"
+        grep -vE '^[[:space:]]*walledgarden_(fqdn|port)_list[[:space:]]|^[[:space:]]*#[[:space:]]*TaraSec identity bootstrap only; normal Internet remains captive\.' /etc/opennds/opennds.conf > "$nds_tmp"
         cat >> "$nds_tmp" <<EOF
 # TaraSec identity bootstrap only; normal Internet remains captive.
 walledgarden_fqdn_list $fqdn_list
 walledgarden_port_list 443
 EOF
-        install -m 0644 "$nds_tmp" /etc/opennds/opennds.conf
+        if ! cmp -s "$nds_tmp" /etc/opennds/opennds.conf; then
+            install -m 0644 "$nds_tmp" /etc/opennds/opennds.conf
+            opennds_config_changed=1
+        fi
         rm -f "$nds_tmp"
     fi
 
     # dnsmasq reads nftset directives only at startup. Cycling the NetworkManager
     # hotspot also causes openNDS/systemd to stop and start. Do not immediately
     # issue a second restart or it can race the first openNDS shutdown/startup.
-    if [ "$dnsmasq_changed" -eq 1 ] && command -v nmcli >/dev/null 2>&1; then
+    if [ "$dnsmasq_changed" -eq 0 ] && [ "$opennds_config_changed" -eq 0 ]; then
+        echo "Hotspot bootstrap settings are unchanged; leaving openNDS running."
+    elif [ "$dnsmasq_changed" -eq 1 ] && command -v nmcli >/dev/null 2>&1; then
         local connection=""
         connection="$(nmcli -g GENERAL.CONNECTION device show "$hotspot_if" 2>/dev/null | head -1 || true)"
         if [ -n "$connection" ] && [ "$connection" != "--" ]; then
@@ -138,8 +150,12 @@ EOF
                 sleep 1
             done
             if ! systemctl is-active --quiet opennds; then
-                echo "openNDS has not returned yet; asking systemd to start it once..."
-                systemctl start opennds
+                echo "openNDS has not returned yet; retrying its systemd start..."
+                for _ in $(seq 1 10); do
+                    systemctl start opennds >/dev/null 2>&1 || true
+                    systemctl is-active --quiet opennds && break
+                    sleep 1
+                done
             fi
         else
             echo "WARNING: could not identify active NetworkManager hotspot connection; DNS mapping will take effect on its next restart." >&2
@@ -147,9 +163,18 @@ EOF
         fi
     else
         if systemctl is-active --quiet opennds; then
-            systemctl restart opennds
+            systemctl restart opennds || true
+            for _ in $(seq 1 10); do
+                systemctl is-active --quiet opennds && break
+                systemctl start opennds >/dev/null 2>&1 || true
+                sleep 1
+            done
         else
-            systemctl start opennds
+            for _ in $(seq 1 10); do
+                systemctl start opennds >/dev/null 2>&1 || true
+                systemctl is-active --quiet opennds && break
+                sleep 1
+            done
         fi
     fi
 
@@ -193,8 +218,10 @@ update_identity_walled_garden
 if [ -r /etc/tarasecfw.conf ]; then
     # shellcheck disable=SC1091
     source /etc/tarasecfw.conf
+    source "$REPO_ROOT/misc/firewall_interfaces.sh"
+    tarasec_resolve_firewall_interfaces
     if [ "${IS_GATEWAY:-0}" = "1" ] && command -v ip >/dev/null 2>&1 && \
-       ip link show "${WAN_INTERFACE:-wt0}" >/dev/null 2>&1; then
+       ip link show "$CONTROL_INTERFACE" >/dev/null 2>&1; then
         bash "$REPO_ROOT/misc/install_vpn_input_guard.sh"
     fi
 fi

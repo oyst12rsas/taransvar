@@ -52,7 +52,8 @@ fi
 # paths prepare the database before the worker starts.
 for migration in \
     "$REPO_ROOT/db/migrate_hotspot_pricing.sql" \
-    "$REPO_ROOT/db/migrate_hotspot_earnings.sql"
+    "$REPO_ROOT/db/migrate_hotspot_earnings.sql" \
+    "$REPO_ROOT/db/migrate_hotspot_device_sessions.sql"
 do
     if [ -s "$migration" ]; then
         echo "Applying $(basename "$migration")..."
@@ -88,7 +89,20 @@ if [ -z "$HOTSPOT_IF" ] || ! ip link show "$HOTSPOT_IF" >/dev/null 2>&1; then
     echo "Set it explicitly, for example: sudo TARASEC_HOTSPOT_IF=wlp5s0 bash $0" >&2
     exit 1
 fi
-if ! ndsctl json 2>/dev/null | perl -MJSON::PP -e 'local $/; my $d=decode_json(<>); die unless ref($d->{clients}) eq "HASH"' >/dev/null 2>&1; then
+NDS_JSON="$(mktemp /run/tarasec-opennds-json.XXXXXX)"
+NDS_JSON_VALID=0
+for _ in $(seq 1 40); do
+    if ndsctl json >"$NDS_JSON" 2>/dev/null && \
+       perl -MJSON::PP -e 'local $/; my $d=decode_json(<>); die unless ref($d->{clients}) eq "HASH"' <"$NDS_JSON" >/dev/null 2>&1; then
+        NDS_JSON_VALID=1
+        break
+    fi
+    # ndsctl has one request slot. The running session watcher and access
+    # reconciler can briefly occupy it, so retry transient "thread is busy".
+    sleep 0.25
+done
+rm -f "$NDS_JSON"
+if [ "$NDS_JSON_VALID" -ne 1 ]; then
     echo "ERROR: openNDS is not returning valid client accounting data." >&2
     exit 1
 fi

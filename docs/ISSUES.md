@@ -11,6 +11,21 @@ what happens to it:
 | `ignore` | Shown, but not worked on. Needs a reason. |
 | `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |
 | `send_inhouse_ai` | Sent to the AI this unit is configured to use. |
+| `send_to_owner` | Nothing on the unit may fix it: goes straight to the owner with the fix below, without asking the AI. |
+
+An entry can also name a fix already on its way: `handled_by: nightly_upgrade` or
+`fixed_in_release: N`. On a unit with managed upgrades the issue then waits for it,
+asking nobody, and is checked again afterwards. Still there: it goes on as usual
+(and never waits for the same thing twice). A case already with the owner closes
+itself when complete fresh checks find it clear for an hour, whether an update or
+another repair fixed it;
+if it comes back within 7 days it goes straight back to the owner. A new exact
+catalog entry that adds reviewed evidence or a repair path gives an existing owner
+case one fresh automatic assessment.
+
+Entries may set `severity` to `critical`, `warning` or `info` (default `critical`).
+A warning handed to the owner stays yellow; only critical owner handoffs create
+the immediate-intervention indicator.
 
 Keys not listed here get `send_inhouse_ai`. An entry `category:*`
 covers every key in that category without an entry of its own.
@@ -83,6 +98,16 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.
 - Solved when: systemctl reports the unit as no longer failed.
 
+### `service:tarasec-gateway-app.service`
+
+**Hosted gateway app poller failed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_agent.py: failed systemd units
+- Evidence collected first: `gateway_app_service` (escalates after 3 assessments without progress)
+- How to fix: Inspect the service and timer evidence first. Identify whether the failure is a missing executable/configuration, local database or schema prerequisite, or account-service connectivity problem. Repair only the confirmed cause, then run the poller once and verify its timer succeeds. If a prerequisite or provider-side failure needs an administrator, hand it over with the evidence and the exact proposed repair; do not report a blind restart as a fix.
+- Solved when: A fresh service check no longer reports tarasec-gateway-app.service as failed.
+
 ### `resource:pressure`
 
 **Disk or memory over the configured threshold**
@@ -114,7 +139,8 @@ an operator with the evidence and the remaining blocker.
 
 **The daily upgrade withheld a task**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Severity: `info`
 - Raised by: operations_upgrade.py: managed upgrade state (withheld_tasks)
 - How to fix: The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -141,7 +167,8 @@ an operator with the evidence and the remaining blocker.
 
 **Administrator SSH key needs manual installation**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-key
 - How to fix: Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -150,7 +177,8 @@ an operator with the evidence and the remaining blocker.
 
 **SSH login controls need local testing**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-auth
 - How to fix: Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -159,10 +187,55 @@ an operator with the evidence and the remaining blocker.
 
 **Timed SSH window needs local testing**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Severity: `warning`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-window
 - How to fix: Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
+
+### `ssh_policy:closed_honeypot`
+
+**Optional honeypot for closed Google SSH windows**
+
+- Action: `send_to_owner`
+- Severity: `warning`
+- Raised by: operations_issues.py: local SSH and honeypot policy
+- How to fix: Choose Yes for guided setup, No to keep the current behaviour, or use the manual AI prompt in local Gatekeeper Issues. A reply never changes firewall rules. See docs/SSH_PORT_MIGRATION.md.
+- Solved when: A local decision to decline is remembered. An explicit SSH_CLOSED_HONEYPOT setting resolves the question. Test routing separately.
+
+### `firmware:*`
+
+**Firmware updates are available**
+
+- Action: `send_to_owner`
+- Severity: `warning`
+- Raised by: operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)
+- Evidence collected first: `firmware_updates` (escalates after 3 assessments without progress)
+- How to fix: Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.
+- Solved when: Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update.
+
+### `package_update:*`
+
+**Operating system package updates are available**
+
+- Action: `send_to_owner`
+- Severity: `warning`
+- Fixed by: the managed nightly upgrade (waits for it first)
+- Raised by: misc/crontasks.pl: apt-check minute-report handoff
+- Evidence collected first: `package_updates` (escalates after 3 assessments without progress)
+- How to fix: Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release, so this first waits for that run. If updates remain afterwards: sudo tarasec upgrade installs them at once; held-back packages need apt-get install of the named packages; phased updates arrive by themselves within days. Check /var/lib/tarasec/upgrade/state.json (os_packages) for the nightly result.
+- Solved when: A fresh package check reports no pending updates, or the remaining updates and the policy blocker are recorded for the administrator.
+
+### `firewall_logging:*`
+
+**Firewall or rsyslog logging needs attention**
+
+- Action: `send_inhouse_ai`
+- Severity: `warning`
+- Raised by: misc/crontasks.pl: firewall LOG and rsyslog forwarding status
+- Evidence collected first: `firewall_logging` (escalates after 2 assessments without progress)
+- How to fix: Inspect the current firewall LOG rule, rsyslog service, configured destinations, and node role. Missing log forwarding is a warning unless accompanied by evidence of an active attack or broken firewall policy. Correct only the logging configuration while preserving traffic rules; if safe repair cannot be verified, escalate with evidence and the exact proposed change.
+- Solved when: A fresh status report confirms required firewall logging and forwarding to the configured central DB server.
 
 ### `deployment:*`
 
@@ -283,17 +356,17 @@ an operator with the evidence and the remaining blocker.
 
 ### `security_check:broad_vpn_input_acceptance`
 
-**All IPv4 traffic from the VPN interface is accepted**
+**All IPv4 traffic from the control interface is accepted**
 
 - Action: `send_inhouse_ai`
 - Raised by: agent_approval_worker.py: health()
 - Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
-- How to fix: The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.
+- How to fix: The rule -A INPUT -i <CONTROL_INTERFACE> -j ACCEPT lets every control-network peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.
 - Solved when: The next server manager assessment no longer reports the finding.
 
 ### `security_check:broad_vpn_ipv6_input_acceptance`
 
-**All IPv6 traffic from the VPN interface is accepted**
+**All IPv6 traffic from the control interface is accepted**
 
 - Action: `send_inhouse_ai`
 - Raised by: agent_approval_worker.py: health()
@@ -364,24 +437,6 @@ an operator with the evidence and the remaining blocker.
 - Raised by: status_issues.pm: per-minute status report (crontasks.pl)
 - Evidence collected first: `sql_connections` (escalates after 2 assessments without progress)
 - How to fix: Many queries run at the same time. The diagnostic shows which user and command they belong to; a long-running group usually means a slow query or a stuck worker. Restart the stuck worker; report slow queries with the table involved.
-- Solved when: The next per-minute status report no longer lists the problem.
-
-### `status:security_updates`
-
-**Security updates are waiting**
-
-- Action: `send_inhouse_ai`
-- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
-- How to fix: Install the security updates in the unit's maintenance window (apt-get upgrade under the owner's policy), then check whether a reboot is required; the agent's reboot routine handles that.
-- Solved when: The next per-minute status report no longer lists the problem.
-
-### `status:updates`
-
-**Many updates are waiting**
-
-- Action: `send_inhouse_ai`
-- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
-- How to fix: Install the waiting updates in the unit's maintenance window under the owner's policy, then check whether a reboot is required.
 - Solved when: The next per-minute status report no longer lists the problem.
 
 ### `status:system_update`

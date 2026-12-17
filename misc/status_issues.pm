@@ -1,15 +1,15 @@
 package status_issues;
 # The unit's own problems, found once per status report.
 #
-# crontasks.pl measures the unit every minute and sends the status to the DB
-# servers. These checks turn that status into a list of problems, which goes
-# in the same status: the Gatekeeper pages show it, and the operations agent
-# on the unit opens a case for each red problem (its catalog key is
-# status:<key>). Nothing finds the same problems a second time.
+# crontasks.pl measures the unit every minute. These checks turn that status
+# into a list of problems, which goes in the status and in the root-only
+# handoff for the operations agent (/var/lib/tarasec/operations-observations.json).
+# The agent opens a case for each red problem (catalog key status:<key>).
 #
 # The thresholds and texts are the ones html/gatekeeper/func/unitsMore.php
-# used before units sent their own list; it still applies them to units that
-# do not send one yet. tests/status_issues_test.php checks that both agree.
+# shows; tests/status_issues_test.php checks that both agree. Package updates
+# and firewall logging are not here: the agent reads them from the same handoff
+# as package_update:* and firewall_logging:* cases.
 use strict;
 use warnings;
 use Exporter 'import';
@@ -28,7 +28,10 @@ my @RUNNING = (
 sub _num { my ($v) = @_; return (defined $v && $v =~ /^\s*-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*$/) ? $v + 0 : 0 }
 
 sub status_issues {
-    my ($status) = @_;
+    my ($in) = @_;
+    # Fields the unit marks as not applicable (na) are not problems.
+    my %na = map { $_ => 1 } grep { !ref } (ref $in->{na} eq 'ARRAY' ? @{ $in->{na} } : ());
+    my $status = { map { $_ => $in->{$_} } grep { !$na{$_} } keys %$in };
     my @issues;
     my $add = sub { push @issues, { key => $_[0], severity => $_[1], title => $_[2], message => $_[3] } };
 
@@ -49,12 +52,6 @@ sub status_issues {
     }
     $add->('reboot_required', 'red', 'Reboot required', 'The system requires a reboot after upgrading.')
         if $status->{bootReq};
-    if (defined $status->{updates}) {
-        my ($total, $security) = map { _int($_) } (split /;/, $status->{updates}, -1)[0, 1];
-        if ($security >= 1) { $add->('security_updates', 'red', 'Security updates', "$security security update(s) are waiting.") }
-        elsif ($total >= 30) { $add->('updates', 'red', 'Updates', "$total updates are waiting.") }
-        elsif ($total > 15) { $add->('updates', 'yellow', 'Updates', "$total updates are waiting.") }
-    }
     if (defined $status->{lstUp}) {
         my $v = _num($status->{lstUp});
         my $days = int($v / 86400 + 0.5);
@@ -94,6 +91,5 @@ sub status_issues {
     return \@issues;
 }
 
-sub _int { my ($v) = @_; return (defined $v && $v =~ /^\s*(-?\d+)/) ? $1 + 0 : 0 }
 
 1;

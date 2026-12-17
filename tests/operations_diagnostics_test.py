@@ -3,7 +3,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1] / 'misc'))
 import tempfile
 import unittest
-from operations_diagnostics import large_logs, gateway_startup, diagnose
+from operations_diagnostics import large_logs, gateway_startup, diagnose, firewall_logging
 
 class DiagnosticsTest(unittest.TestCase):
     def test_log_discovery_ignores_links_and_bounds_scan(self):
@@ -34,6 +34,22 @@ class DiagnosticsTest(unittest.TestCase):
     def test_unknown_action_cannot_run_command(self):
         with self.assertRaises(ValueError):
             diagnose('/bin/sh', lambda *args: self.fail('Executed unknown command'))
+
+    def test_firewall_logging_finds_rate_limited_rules_in_scoped_chains(self):
+        def runner(argv, timeout):
+            if argv == ['/usr/sbin/iptables', '-S']:
+                return {'exit_code': 0, 'output': '-N TARASEC_VPN_INPUT\n-A TARASEC_VPN_INPUT -m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix TARASEC_CONTROL_DENIED: \n'}
+            if argv == ['/usr/sbin/ip6tables', '-S']:
+                return {'exit_code': 0, 'output': '-N TARASEC_VPN_INPUT\n-A TARASEC_VPN_INPUT -m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix TARASEC_CONTROL_DENIED: \n'}
+            if argv[0] == '/usr/bin/systemctl':
+                return {'exit_code': 0, 'output': 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n'}
+            self.fail('Unexpected diagnostic command: ' + str(argv))
+
+        with tempfile.TemporaryDirectory() as folder:
+            result = firewall_logging(runner, Path(folder))
+            self.assertEqual(len(result['ipv4_log_rules']), 1)
+            self.assertEqual(len(result['ipv6_log_rules']), 1)
+            self.assertEqual(result['rsyslog']['ActiveState'], 'active')
 
 if __name__ == '__main__':
     unittest.main()

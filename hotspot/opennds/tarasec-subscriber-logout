@@ -44,7 +44,7 @@ if [ "$g1.$g2.$g3" != "$i1.$i2.$i3" ]; then
     exit 2
 fi
 
-run_mysql "UPDATE session SET active=0, logouttime=COALESCE(logouttime,NOW()), lastrequest=NOW() WHERE ip='$IP' AND active=1; DELETE FROM access WHERE ip='$IP';" >/dev/null || {
+run_mysql "DELETE d FROM hotspotSubscriberDevice d JOIN session s ON s.sessionid=d.sessionId WHERE s.ip='$IP' AND s.active=1; UPDATE session SET active=0, logouttime=COALESCE(logouttime,NOW()), lastrequest=NOW() WHERE ip='$IP' AND active=1; DELETE FROM access WHERE ip='$IP';" >/dev/null || {
     logger -t tarasec-logout "failed to close TaraSec DB session/access for $IP"
     exit 1
 }

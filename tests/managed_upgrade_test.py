@@ -49,10 +49,10 @@ class ManagedTests(unittest.TestCase):
         import time as _time
         with tempfile.TemporaryDirectory() as directory:
             u=types.SimpleNamespace(existing_google_setup=lambda:True,approval_worker_current=lambda:True,
-                                    REPO=Path(directory),APPROVAL_WORKER_FILES=())
+                                    REPO=Path(directory),APPROVAL_WORKER_FILES=(),node_coordinator_active=lambda:False)
             with patch.object(m,'active',return_value=False):
                 self.assertFalse(m.healthy('google',u,{}))
-            self.assertEqual(m.HEALTH_DETAIL['google'],'tarasec-agent-approvals.timer inactive')
+            self.assertEqual(m.HEALTH_DETAIL['google'],'neither tarasec-node-coordinator.service nor tarasec-agent-approvals.timer active')
             stale=json.dumps({'checked_at':_time.time()-900,'approval_service':'connected'})
             with patch.object(m,'active',return_value=True), patch.object(m.Path,'read_text',return_value=stale):
                 self.assertFalse(m.healthy('google',u,{}))
@@ -94,10 +94,57 @@ class ManagedTests(unittest.TestCase):
         self.assertIn(dict(component='run-arbitrary-command',state='requires_manual_installation'),skipped)
         self.release['managed_tasks']['runtime']='unknown'
         with self.assertRaises(ValueError): m.feature_plan(self.policy,self.release)
+    def test_owner_enabled_ssh_window_is_kept_current(self):
+        # It needs local testing to turn on; once the owner has, the upgrade keeps it current.
+        self.release['managed_tasks']['ssh-window']='requires_local_testing'
+        self.write_release();u=self.fake_standard();u.ssh_window_enabled=lambda:True
+        installed=[False];applied=[]
+        def health(name,*args): return name=='runtime' or (name=='ssh-window' and installed[0])
+        def apply(name,*args): applied.append(name);installed[0]=installed[0] or name=='ssh-window'
+        with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'),patch.object(m,'INSTALL',self.root/'not-installed'),patch.object(m,'record'),patch.object(m,'healthy',side_effect=health),patch.object(m,'apply_component',side_effect=apply):
+            result=m.converge(self.policy,'a'*40,1,self.root,'canary')
+        self.assertEqual(applied.count('ssh-window'),1)
+        self.assertEqual(result['status'],'verified')
+        self.assertNotIn('ssh-window',[t['component'] for t in result['withheld_tasks']])
+
+    def test_owner_enabled_ssh_window_refresh_failure_is_reported(self):
+        self.release['managed_tasks']['ssh-window']='requires_local_testing'
+        self.write_release();u=self.fake_standard();u.ssh_window_enabled=lambda:True
+        def health(name,*args): return name=='runtime'
+        with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'),patch.object(m,'INSTALL',self.root/'not-installed'),patch.object(m,'record'),patch.object(m,'healthy',side_effect=health),patch.object(m,'apply_component'):
+            result=m.converge(self.policy,'a'*40,1,self.root,'canary')
+        self.assertEqual([f['component'] for f in result['failed']],['ssh-window'])
+
+    def test_ssh_window_not_enabled_stays_withheld(self):
+        self.release['managed_tasks']['ssh-window']='requires_local_testing'
+        applied=[]
+        result=self.execute(lambda name,*a: name=='runtime',lambda name,*a: applied.append(name))
+        self.assertNotIn('ssh-window',applied)
+        self.assertIn('ssh-window',[t['component'] for t in result['withheld_tasks']])
+
+    def test_approval_worker_left_to_the_coordinator(self):
+        u=self.fake_standard()
+        with patch.object(m,'run') as run:
+            u.node_coordinator_active=lambda:True
+            m.start_approval_worker(u)
+            run.assert_not_called()
+            u.node_coordinator_active=lambda:False
+            m.start_approval_worker(u)
+        self.assertEqual(run.call_count,2)
+
+    def test_google_health_accepts_the_coordinator(self):
+        u=self.fake_standard()
+        u.existing_google_setup=lambda:True;u.approval_worker_current=lambda:True
+        u.node_coordinator_active=lambda:True
+        with patch.object(m,'active',return_value=False), patch.object(m,'unhealthy',side_effect=lambda n,why: why) as bad:
+            outcome=m.healthy('google',u,self.policy)
+        self.assertNotIn('tarasec-agent-approvals.timer',str(outcome))
     def fake_standard(self):
         u=types.ModuleType('standard_upgrade')
         u.load_state=lambda:copy.deepcopy(self.state)
         u.save=lambda state:self.state.update(copy.deepcopy(state))
+        u.ssh_window_enabled=lambda:False
+        u.node_coordinator_active=lambda:False
         return u
     def execute(self,health,apply):
         self.write_release();u=self.fake_standard()
@@ -112,6 +159,19 @@ class ManagedTests(unittest.TestCase):
         self.assertTrue(result['withheld_tasks'])
         self.execute(health,apply)
         self.assertEqual(applied,['runtime'])
+    def test_task_in_place_is_not_withheld_when_its_files_arrive_with_the_upgrade(self):
+        # ssh-window checks files the runtime installs: before that it looks outdated.
+        self.release['managed_tasks']['ssh-window']='requires_local_testing'
+        installed=[False]
+        def health(name,*args): return installed[0] and name in ('runtime','ssh-window')
+        def apply(name,*args): installed[0]=True
+        result=self.execute(health,apply)
+        self.assertEqual(result['status'],'verified')
+        self.assertNotIn('ssh-window',[t['component'] for t in result['withheld_tasks']])
+        installed[0]=False
+        self.release['managed_tasks']['runtime']='requires_local_testing'
+        result=self.execute(lambda *args:False,apply)
+        self.assertIn('ssh-window',[t['component'] for t in result['withheld_tasks']])
     def test_failed_check_stops_remaining_tasks_and_records_revision(self):
         self.release['managed_tasks']['taralink']='ready'
         apply=Mock()
@@ -370,6 +430,37 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(m.main(['apply','--revision','a'*40]),0)
             self.assertTrue(record.call_args[1]['scheduler_only']);self.assertIn('retry_at',record.call_args[0][0]['scheduler'])
 
+    def test_test_unit_follows_an_approved_candidate_every_15_minutes(self):
+        state=self.root/'state.json';sha='c'*40
+        def write(role,installed='b'*40,checked=None):
+            data={'rollout_role':role,'managed_upgrade':{'revision':installed,'status':'verified'}}
+            if checked is not None: data['follow_checked_at']=checked
+            state.write_text(json.dumps(data))
+        due=dict(allowed=True,cohort='canary',target_revision=sha,generation=1,pickup_at=900.0)
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start,patch.object(m,'gate',return_value=due) as gate:
+            write('fleet');self.assertFalse(m.follow_when_due({},now=1000.0));gate.assert_not_called()
+            write('canary',checked=500.0);self.assertFalse(m.follow_when_due({},now=1000.0));gate.assert_not_called()
+            write('canary');self.assertTrue(m.follow_when_due({},now=1000.0))
+            gate.assert_called_with({},'',0)  # asks without nominating its fetched main
+            self.assertIn('follow',start.call_args[0][0]);self.assertIn('systemd-run',start.call_args[0][0])
+            self.assertEqual(json.loads(state.read_text())['follow_checked_at'],1000.0)
+            start.reset_mock();write('canary')
+            self.assertFalse(m.follow_when_due({},now=800.0));start.assert_not_called()  # before pickup_at
+            write('canary',installed=sha);self.assertFalse(m.follow_when_due({},now=1000.0));start.assert_not_called()
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start,patch.object(m,'gate',return_value=dict(due,cohort='fleet')):
+            write('canary');self.assertFalse(m.follow_when_due({},now=1000.0));start.assert_not_called()
+            self.assertEqual(json.loads(state.read_text())['rollout_role'],'fleet')
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start,patch.object(m,'gate',return_value={k:v for k,v in due.items() if k!='pickup_at'}):
+            write('canary');self.assertFalse(m.follow_when_due({},now=1000.0));start.assert_not_called()  # not approved yet
+
+    def test_follow_run_does_not_nominate_or_install_os_packages(self):
+        git=[Mock(stdout='https://github.com/oyst12rsas/taransvar.git'),Mock(),Mock(stdout='a'*40),Mock(stdout='{"version":8}')]
+        with patch.object(m,'STATE',self.root/'role.json'),patch.object(m,'git',side_effect=git),patch.object(m,'os_packages') as packages,\
+                patch.object(m,'gate',return_value=dict(allowed=False,reason='Paused',cohort='canary')) as gate,patch.object(m,'scheduler_notice'),patch('sys.stdout'):
+            m.daily(self.policy,follow=True)
+            gate.assert_called_once_with(self.policy,'',0);packages.assert_not_called()
+            self.assertEqual(json.loads((self.root/'role.json').read_text())['rollout_role'],'canary')
+
     def test_busy_retry_starts_once_when_due(self):
         state=self.root/'state.json'
         def write(due): state.write_text(json.dumps({'managed_upgrade':{'status':'verified','scheduler':{'status':'waiting','reason':'busy','retry_at':due}}}))
@@ -379,6 +470,30 @@ class ManagedTests(unittest.TestCase):
             self.assertFalse(m.retry_when_due());start.assert_called_once()
             self.assertEqual(json.loads(state.read_text())['managed_upgrade']['status'],'verified')
             write('soon');self.assertFalse(m.retry_when_due())
+
+    def test_quiet_wait_starts_at_the_first_quiet_minute(self):
+        state=self.root/'state.json'
+        def write(flag=True): state.write_text(json.dumps({'managed_upgrade':{'status':'verified','scheduler':{
+            'status':'waiting','reason':'busy','retry_at':m.time.time()+3000,**({'waiting_for_quiet':True} if flag else {})}}}))
+        with patch.object(m,'STATE',state),patch.object(m.subprocess,'run') as start:
+            write()
+            with patch.object(m,'quiet',return_value=False): self.assertFalse(m.retry_when_due({}))
+            with patch.object(m,'quiet',side_effect=ValueError('unreadable')): self.assertFalse(m.retry_when_due({}))
+            self.assertFalse(m.retry_when_due()); start.assert_not_called()   # no policy: wait for the hour
+            with patch.object(m,'quiet',return_value=True):
+                self.assertTrue(m.retry_when_due({}))
+                self.assertFalse(m.retry_when_due({}))                         # claimed: started once
+            start.assert_called_once()
+            write(flag=False)
+            with patch.object(m,'quiet',return_value=True) as q: self.assertFalse(m.retry_when_due({}))
+            q.assert_not_called()                                              # other waits keep their hour
+
+    def test_activity_busy_notice_asks_for_quiet_wait(self):
+        with patch.object(m,'record') as record:
+            m.busy_notice('Waiting for quiet activity and inactive sessions',quiet_wait=True)
+            self.assertIs(record.call_args[0][0]['scheduler']['waiting_for_quiet'],True)
+            m.busy_notice('Another upgrade task is running')
+            self.assertNotIn('waiting_for_quiet',record.call_args[0][0]['scheduler'])
 
     def test_fleet_unit_never_installs_an_older_release(self):
         import contextlib

@@ -103,11 +103,29 @@ sub checkServices {
 		}
 	}
 
+	# Timer-driven one-shot jobs are not in the list above; systemd knows when they fail.
+	my %listed = map { ($_ => 1, "$_.service" => 1) } @errors;
+	foreach my $unit (failedTaraSecUnits()) {
+		next if $listed{$unit}++;
+		print "$unit FAILED\n";
+		push @errors, $unit;
+	}
+
 	if (scalar(@errors)) {
 		return join(",", @errors);
 	} else {
 		return "";
 	}
+}
+sub failedTaraSecUnits {
+	my @units;
+	open(my $fh, '-|', 'systemctl', 'list-units', '--state=failed', '--no-legend', '--plain', 'tarasec-*') or return @units;
+	while (my $line = <$fh>) {
+		my ($unit) = split ' ', $line;
+		push @units, $unit if defined $unit && $unit =~ /^tarasec-[A-Za-z0-9\@_.:-]+$/;
+	}
+	close $fh;
+	return @units;
 }
 sub configuredSshPort {
 	my $nPort = 22;
@@ -635,21 +653,20 @@ sub reportStatus {
 		$json{"rsyslog"} = "log:n/a,rsyslog:n/a,setup:";
 	} else {
 		#Check log forwarding.
-		my $szIptablesLog = `sudo iptables -L -n -v --line-numbers | grep LOG`;
-		#Returns something like: 10       7  1430 LOG        0    --  *      *       0.0.0.0/0            0.0.0.0/0            limit: avg 10/min burst 20 LOG flags 0 level 4 prefix "TARASEC_squash: "
+		# Inspect the complete filter tables. The firewall now logs from scoped
+		# custom chains, and may have distinct IPv4 and IPv6 rules; parsing only
+		# the formatted IPv4 listing can report a false missing-LOG warning.
+		my $szIptablesLog = `sudo -n iptables-save -t filter 2>/dev/null`;
+		my $szIp6tablesLog = `sudo -n ip6tables-save -t filter 2>/dev/null`;
+		my $bLog4 = $szIptablesLog =~ /^-A \S+ .*?-j LOG .*?--log-prefix "TARASEC_/m ? 1 : 0;
+		my $bLog6 = $szIp6tablesLog =~ /^-A \S+ .*?-j LOG .*?--log-prefix "TARASEC_/m ? 1 : 0;
 		
 		my $szStatus = "";
 	
-		if ($szIptablesLog =~ /^\s*\d+\s+\d+\s+(\d+)\s+LOG\b.*?avg\s+(\d+)\/min\s+burst\s+(\d+).*?prefix\s+"([^"]+)"/m)
+		if ($isGateway)
 		{
-		    my ($bytes, $avg, $burst, $prefix) = ($1, $2, $3, $4);
-		    $prefix =~ s/:\s*$//;
-		    $szStatus = "log:1,byte:$bytes,avg:$avg,burst:$burst,prefix:$prefix";
-		}
-		elsif ($isGateway)
-		{
-			# A gateway is expected to have the firewall LOG rule.
-	   		$szStatus = "log:0";
+			# Gatekeeper requires both filter families on dual-stack gateways.
+			$szStatus = "log:".($bLog4 && $bLog6 ? 1 : 0).",log4:$bLog4,log6:$bLog6";
 		}
 		else
 		{
@@ -704,6 +721,31 @@ sub reportStatus {
 	# The local Gatekeeper always sees SSH control gaps. Outside demo mode they
 	# stay on the unit and are not sent to DB servers.
 	my $cLocalJson = encode_json(\%json);
+	# Keep a small, root-only handoff for the local operations worker. It lets
+	# Ollama assess the same package/logging findings shown in Gatekeeper without
+	# copying the full node report (which may contain unrelated private fields).
+	my $observationDir = "/var/lib/tarasec";
+	if (!-d $observationDir) { mkdir($observationDir, 0750); }
+	my @observationDirStat = stat($observationDir);
+	if (@observationDirStat && $observationDirStat[4] == 0 && !($observationDirStat[2] & 0022)) {
+		my %observation = (
+			checked_at => time(),
+			role => $json{"role"},
+			updates => $json{"updates"},
+			rsyslog => $json{"rsyslog"},
+			globalDb1ip => $cSetup->{"Db1"},
+			# Red problems here become status:<key> cases (operations_issues.py).
+			issues => $json{"issues"},
+		);
+		my $observationPath = "$observationDir/operations-observations.json";
+		my $observationTemp = "$observationPath.$$.tmp";
+		if (open(my $fhObservation, ">", $observationTemp)) {
+			print $fhObservation encode_json(\%observation);
+			close($fhObservation);
+			chmod(0600, $observationTemp);
+			rename($observationTemp, $observationPath);
+		}
+	}
 	delete $json{"sshCtl"} unless statusDeploymentMode() eq "demo";
 	my $cJson = encode_json(\%json);
 	print "Status: $cJson\n";
@@ -808,8 +850,13 @@ sub reportStatus {
 
 	$szSQL = "update setup set networkStatus = ?, networkStatusChecked = now()";
 	$sthSetup = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
-	$sthSetup->execute($cLocalJson) or die "execution failed: $sthSetup->errstr()";
-	print "Status stored in setup table\n";
+	# A failed store must not end the minute run: the tasks after this one
+	# (DHCP events and the rest) would stop with it on every run.
+	if ($sthSetup->execute($cLocalJson)) {
+		print "Status stored in setup table\n";
+	} else {
+		print "***** ERROR ***** Status not stored in setup table (" . length($cLocalJson) . " bytes): " . ($sthSetup->errstr() // "") . "\n";
+	}
 }
 
 sub check_dhcpEvent {
@@ -840,7 +887,7 @@ sub check_dhcpEvent {
 
 			if ((!defined $unit->{'hostname'} || $unit->{'hostname'} eq "") && $row->{'hostname'} ne "") {
 				if (!$updateHostname) {
-					$updateHostname = $conn->prepare("update unit set hostname = ?, lastSeen = now() where unitId = ?");
+					$updateHostname = $conn->prepare("update unit set unitType = 'dhcp_client', hostname = ?, lastSeen = now() where unitId = ?");
 				}
 				$updateHostname->execute($row->{'hostname'}, $unit->{'unitId'}) or die "execution failed: $sth->errstr()";
 				$bUnitUpdated = 1;
@@ -851,7 +898,7 @@ sub check_dhcpEvent {
 
 			if (!$unit->{'ipAddress'} && $row->{'yourIp'} > 0) {
 				if (!$updateIp) {
-					$updateIp = $conn->prepare("update unit set ipAddress = ?, lastSeen = now() where unitId = ?");
+					$updateIp = $conn->prepare("update unit set unitType = 'dhcp_client', ipAddress = ?, lastSeen = now() where unitId = ?");
 				}
 
 				$updateIp->execute($row->{'yourIp'}, $unit->{'unitId'}) or die "execution failed: $sth->errstr()";
@@ -866,14 +913,14 @@ sub check_dhcpEvent {
 			if (!$bUnitUpdated) {
 				#unit->lastSeen is not yet updated... do so.
 				if (!$updateUnit) {
-					$updateUnit = $conn->prepare("update unit set lastSeen = now() where unitId = ?");
+					$updateUnit = $conn->prepare("update unit set unitType = 'dhcp_client', lastSeen = now() where unitId = ?");
 				}
 				$updateUnit->execute($unit->{'unitId'}) or die "execution failed: $sth->errstr()";
 			}
 
 		} else {
 			if (!$insert) {
-				$insert = $conn->prepare("insert into unit (mac, ipAddress, hostname, lastSeen, dhcpClientId) value (UNHEX(?), inet_aton(?), ?, now(), b'0000000')");
+				$insert = $conn->prepare("insert into unit (unitType, mac, ipAddress, hostname, lastSeen, dhcpClientId) value ('dhcp_client', UNHEX(?), inet_aton(?), ?, now(), b'0000000')");
 			}
 			$insert->execute(uc($mac), $row->{'yourIp'}, $row->{'hostname'}) or die "execution failed: $sth->errstr()";
 		}

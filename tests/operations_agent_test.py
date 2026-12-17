@@ -145,6 +145,16 @@ class DiagnosticRetryTest(unittest.TestCase):
     def test_invalid_and_exhausted_requests_do_not_execute(self):
         self.assertIn('Unknown', agent.diagnostic_feedback({}, {}, 0))
         self.assertIn('exhausted', agent.diagnostic_feedback('large_logs', {}, 3))
+        # Disk/log checks only for disk-related issues or measured pressure.
+        firewall = 'service:tarasec-node-firewall.service'
+        calm = {'resource_pressure': {'triggered': False}}
+        offered = agent.remaining_diagnostics({}, 0, firewall, calm)
+        self.assertFalse(agent.DISK_DIAGNOSTICS & set(offered))
+        self.assertIn('firewall_input', offered)
+        self.assertIn('does not apply', agent.diagnostic_feedback('large_logs', {}, 0, firewall, calm))
+        self.assertIn('large_logs', agent.remaining_diagnostics({}, 0, 'resource:pressure', calm))
+        self.assertIn('large_logs', agent.remaining_diagnostics({}, 0, firewall, {'resource_pressure': {'triggered': True}}))
+        self.assertIsNone(agent.diagnostic_feedback('large_logs', {}, 0, firewall, {'resource_pressure': {'triggered': True}}))
         self.assertEqual(agent.remaining_diagnostics({}, 3), {})
 
 if __name__ == '__main__':

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 1,
+  "version": 2,
   "unknown_action": "send_inhouse_ai",
   "entries": {
     "service:*": {
@@ -9,6 +9,16 @@
       "source": "operations_agent.py: systemctl list-units",
       "handling": "Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.",
       "verification": "systemctl reports the unit as no longer failed."
+    },
+    "service:tarasec-gateway-app.service": {
+      "title": "Hosted gateway app poller failed",
+      "action": "send_inhouse_ai",
+      "source": "operations_agent.py: failed systemd units",
+      "handling": "Inspect the service and timer evidence first. Identify whether the failure is a missing executable/configuration, local database or schema prerequisite, or account-service connectivity problem. Repair only the confirmed cause, then run the poller once and verify its timer succeeds. If a prerequisite or provider-side failure needs an administrator, hand it over with the evidence and the exact proposed repair; do not report a blind restart as a fix.",
+      "verification": "A fresh service check no longer reports tarasec-gateway-app.service as failed.",
+      "evidence": [
+        "gateway_app_service"
+      ]
     },
     "resource:pressure": {
       "title": "Disk or memory over the configured threshold",
@@ -33,7 +43,8 @@
     },
     "upgrade_task:*": {
       "title": "The daily upgrade withheld a task",
-      "action": "send_inhouse_ai",
+      "severity": "info",
+      "action": "send_to_owner",
       "source": "operations_upgrade.py: managed upgrade state (withheld_tasks)",
       "handling": "The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.",
       "verification": "The next daily upgrade run no longer withholds the task."
@@ -55,24 +66,71 @@
     },
     "upgrade_task:ssh-key": {
       "title": "Administrator SSH key needs manual installation",
-      "action": "send_inhouse_ai",
+      "severity": "info",
+      "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-key",
       "handling": "Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.",
       "verification": "The next daily upgrade run no longer withholds the task."
     },
     "upgrade_task:ssh-auth": {
       "title": "SSH login controls need local testing",
-      "action": "send_inhouse_ai",
+      "severity": "info",
+      "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-auth",
       "handling": "Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).",
       "verification": "The next daily upgrade run no longer withholds the task."
     },
     "upgrade_task:ssh-window": {
       "title": "Timed SSH window needs local testing",
-      "action": "send_inhouse_ai",
+      "severity": "info",
+      "action": "send_to_owner",
+      "severity": "warning",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-window",
       "handling": "Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).",
       "verification": "The next daily upgrade run no longer withholds the task."
+    },
+    "ssh_policy:closed_honeypot": {
+      "title": "Optional honeypot for closed Google SSH windows",
+      "action": "send_to_owner",
+      "severity": "warning",
+      "source": "operations_issues.py: local SSH and honeypot policy",
+      "handling": "Choose Yes for guided setup, No to keep the current behaviour, or use the manual AI prompt in local Gatekeeper Issues. A reply never changes firewall rules. See docs/SSH_PORT_MIGRATION.md.",
+      "verification": "A local decision to decline is remembered. An explicit SSH_CLOSED_HONEYPOT setting resolves the question. Test routing separately."
+    },
+    "firmware:*": {
+      "title": "Firmware updates are available",
+      "action": "send_to_owner",
+      "severity": "warning",
+      "source": "operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)",
+      "handling": "Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.",
+      "verification": "Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update.",
+      "evidence": [
+        "firmware_updates"
+      ]
+    },
+    "package_update:*": {
+      "title": "Operating system package updates are available",
+      "action": "send_to_owner",
+      "severity": "warning",
+      "source": "misc/crontasks.pl: apt-check minute-report handoff",
+      "handling": "Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release, so this first waits for that run. If updates remain afterwards: sudo tarasec upgrade installs them at once; held-back packages need apt-get install of the named packages; phased updates arrive by themselves within days. Check /var/lib/tarasec/upgrade/state.json (os_packages) for the nightly result.",
+      "verification": "A fresh package check reports no pending updates, or the remaining updates and the policy blocker are recorded for the administrator.",
+      "evidence": [
+        "package_updates"
+      ],
+      "handled_by": "nightly_upgrade"
+    },
+    "firewall_logging:*": {
+      "title": "Firewall or rsyslog logging needs attention",
+      "action": "send_inhouse_ai",
+      "severity": "warning",
+      "source": "misc/crontasks.pl: firewall LOG and rsyslog forwarding status",
+      "handling": "Inspect the current firewall LOG rule, rsyslog service, configured destinations, and node role. Missing log forwarding is a warning unless accompanied by evidence of an active attack or broken firewall policy. Correct only the logging configuration while preserving traffic rules; if safe repair cannot be verified, escalate with evidence and the exact proposed change.",
+      "verification": "A fresh status report confirms required firewall logging and forwarding to the configured central DB server.",
+      "evidence": [
+        "firewall_logging"
+      ],
+      "escalate_after": 2
     },
     "deployment:*": {
       "title": "Deployment inventory finding",
@@ -166,18 +224,18 @@
       "verification": "The next server manager assessment no longer reports the finding."
     },
     "security_check:broad_vpn_input_acceptance": {
-      "title": "All IPv4 traffic from the VPN interface is accepted",
+      "title": "All IPv4 traffic from the control interface is accepted",
       "action": "send_inhouse_ai",
       "evidence": [
         "firewall_input"
       ],
       "escalate_after": 2,
       "source": "agent_approval_worker.py: health()",
-      "handling": "The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.",
+      "handling": "The rule -A INPUT -i <CONTROL_INTERFACE> -j ACCEPT lets every control-network peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.",
       "verification": "The next server manager assessment no longer reports the finding."
     },
     "security_check:broad_vpn_ipv6_input_acceptance": {
-      "title": "All IPv6 traffic from the VPN interface is accepted",
+      "title": "All IPv6 traffic from the control interface is accepted",
       "action": "send_inhouse_ai",
       "evidence": [
         "firewall_input"
@@ -242,20 +300,6 @@
       "escalate_after": 2,
       "source": "status_issues.pm: per-minute status report (crontasks.pl)",
       "handling": "Many queries run at the same time. The diagnostic shows which user and command they belong to; a long-running group usually means a slow query or a stuck worker. Restart the stuck worker; report slow queries with the table involved.",
-      "verification": "The next per-minute status report no longer lists the problem."
-    },
-    "status:security_updates": {
-      "title": "Security updates are waiting",
-      "action": "send_inhouse_ai",
-      "source": "status_issues.pm: per-minute status report (crontasks.pl)",
-      "handling": "Install the security updates in the unit's maintenance window (apt-get upgrade under the owner's policy), then check whether a reboot is required; the agent's reboot routine handles that.",
-      "verification": "The next per-minute status report no longer lists the problem."
-    },
-    "status:updates": {
-      "title": "Many updates are waiting",
-      "action": "send_inhouse_ai",
-      "source": "status_issues.pm: per-minute status report (crontasks.pl)",
-      "handling": "Install the waiting updates in the unit's maintenance window under the owner's policy, then check whether a reboot is required.",
       "verification": "The next per-minute status report no longer lists the problem."
     },
     "status:system_update": {

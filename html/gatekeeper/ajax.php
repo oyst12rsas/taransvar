@@ -277,7 +277,8 @@ function activeUnits()
 {
     // Only known local units qualify. Recent source traffic and NAT assignments
     // provide activity even when DHCP/unit.lastSeen has not been refreshed.
-    $sql = "SELECT U.unitId, COALESCE(U.description, '') AS description,
+    $sql = "SELECT U.unitId, COALESCE(U.unitType, 'network_unit') AS unitType,
+        COALESCE(U.description, '') AS description,
         A.lastSeen, COALESCE(HEX(U.mac), '') AS mac, COALESCE(U.vci, '') AS vci,
         COALESCE(INET_NTOA(U.ipAddress), '') AS ip, COALESCE(U.hostname, '') AS hostname,
         COALESCE(HEX(U.dhcpClientId), '') AS dhcpClientId
@@ -306,13 +307,15 @@ function activeUnits()
         return;
     }
     // Replace the snapshot so clients which age out also disappear.
-    $html = '<tr><th>Hostname</th><th>DHCP Client ID</th><th>Vendor</th><th>Nickname</th><th>Mac</th><th>Last seen</th><th>Last IP</th><th>Ports</th></tr>';
+    $html = '<tr><th>Hostname</th><th>Type</th><th>DHCP Client ID</th><th>Vendor</th><th>Nickname</th><th>Mac</th><th>Last seen</th><th>Last IP</th><th>Ports</th></tr>';
     $escape = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8'); };
     $count = 0;
     while ($row = $result->fetch_assoc()) {
         $id = (int)$row['unitId'];
         $mac = $row['mac'];
         if (strlen($mac) > 12 && substr($mac, 12) === '00000000000000000000') $mac = substr($mac, 0, 12);
+        $types = ['dhcp_client' => 'DHCP client', 'hotspot_client' => 'Hotspot client', 'network_unit' => 'Network unit'];
+        $unitType = $types[(string)$row['unitType']] ?? 'Network unit';
         // The generated non-DHCP placeholder is not an owner-assigned nickname.
         $displayName = trim((string)$row['description']);
         if ($displayName === '' || strcasecmp($displayName, 'Unknown not via DHCP?') === 0) {
@@ -320,7 +323,7 @@ function activeUnits()
         }
         if ($displayName === '') $displayName = (string)$row['ip'];
         $cells = [
-            $escape($row['hostname']), $escape($row['dhcpClientId']), $escape($row['vci']),
+            $escape($row['hostname']), $escape($unitType), $escape($row['dhcpClientId']), $escape($row['vci']),
             $escape($displayName).' <a href="index.php?f=edtDesc&amp;id='.$id.'">[Edit]</a>',
             $escape($mac), $escape($row['lastSeen']), $escape($row['ip']),
             '<a href="index.php?f=showPorts&amp;id='.$id.'">[Show]</a>'

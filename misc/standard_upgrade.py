@@ -52,7 +52,19 @@ DEMO_UNITS = ('tarasec-demo4-hotspot.service', 'tarasec-demo5-gateway.service',
 
 
 def run(argv, **kwargs):
-    return subprocess.run([str(a) for a in argv], check=True, **kwargs)
+    kwargs.setdefault('check', True)
+    return subprocess.run([str(a) for a in argv], **kwargs)
+
+
+def disarm_rollback(unit):
+    """Cancel a systemd-run rollback timer. Stopping a transient timer unloads its
+    never-started service, so "not loaded" is expected and not an error."""
+    run(['systemctl', 'stop', unit + '.timer'], check=False)
+    run(['systemctl', 'stop', unit + '.service'], check=False, stderr=subprocess.DEVNULL)
+    state = run(['systemctl', 'show', unit + '.timer', '--property=ActiveState', '--value'],
+                capture_output=True, text=True, check=False).stdout.strip()
+    if state in ('active', 'activating'):
+        raise ValueError('Rollback timer ' + unit + '.timer is still armed; stop it before confirming')
 
 
 def atomic(path, text, mode=0o600):
@@ -295,6 +307,7 @@ def feature_guidance(name, root=Path('/')):
             'Gatekeeper is the web interface for units, issues, reports and administration.',
             'Yes backs up and updates the installed web files while preserving the database connection settings.',
             'Choose yes on a server already hosting Gatekeeper to make the current pages available.',
+            'It also sets up phone-app linking. The app can always connect; seeing data needs Google sign-in and an administrator approval.',
         ),
         'operations': (
             'The operations agent monitors this server and can perform maintenance allowed by its configured policy.',
@@ -439,15 +452,14 @@ def require_ssh_key_password(directory):
         print('  ssh -o ControlMaster=no -o ControlPath=none YOUR_SSH_ALIAS')
         print('It must accept your key AND ask for the SERVER ACCOUNT password. A private-key passphrase is not this password.')
         confirm_verified('Confirm the NEW key-plus-account-password login succeeded', lambda: feature_guidance('ssh-auth'))
-        run(['systemctl', 'stop', unit + '.timer'])
-        run(['systemctl', 'stop', unit + '.service'])
+        disarm_rollback(unit)
         if ssh_auth_policy(user).get('authenticationmethods') != 'publickey,password':
             raise ValueError('SSH policy changed or rollback already ran; retry verification')
     except BaseException:
         # Restore immediately on failure, refusal or Ctrl+C. Timer remains a fallback
         # if the session disappears before restoration can run.
         run(['/bin/sh', rollback])
-        run(['systemctl', 'stop', unit + '.timer'])
+        disarm_rollback(unit)
         raise
     return {'authentication_methods': 'publickey,password', 'changed': True, 'new_login_confirmed': True}
 
@@ -625,6 +637,29 @@ def existing_honeypot_setup(cfg):
         return False
 
 
+def unit_active(unit):
+    return subprocess.run(['systemctl', 'is-active', '--quiet', unit], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+
+
+def node_coordinator_active():
+    """The node coordinator runs the approval jobs itself and disables their standalone timers."""
+    return unit_active('tarasec-node-coordinator.service')
+
+
+def approval_scheduling_active():
+    """SSH approvals and approval-worker runs are scheduled, by the coordinator or by their timers."""
+    return node_coordinator_active() or all(
+        unit_active(timer) for timer in ('tarasec-agent-approvals.timer', 'tarasec-ssh-approval-poll.timer'))
+
+
+def ssh_window_enabled(root=Path('/')):
+    """The owner has turned on Google-authorized SSH reopening on this node (tested locally first)."""
+    policy = settings(root / 'etc/tarasec-server-manager.conf')
+    return (policy.get('SSH_GOOGLE_REOPEN_ENABLED', '').lower() in ('yes', 'on', 'true', '1')
+            and (root / 'etc/tarasec/agent-enrollment.json').is_file())
+
+
 def ssh_window_current(root=Path('/')):
     """Read-only deployment check; never reconcile or open/close an SSH lease."""
     policy = settings(root / 'etc/tarasec-server-manager.conf')
@@ -637,8 +672,8 @@ def ssh_window_current(root=Path('/')):
                 return False
         port = settings(root / 'etc/tarasecfw.conf').get('SSH_PORT', '22')
         if not port.isdigit() or not 1 <= int(port) <= 65535: return False
-        for timer in ('tarasec-agent-approvals.timer', 'tarasec-ssh-approval-poll.timer'):
-            run(['systemctl', 'is-active', '--quiet', timer], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        if not approval_scheduling_active():
+            return False
         for tool in ('iptables', 'ip6tables'):
             run([tool, '-w', '5', '-C', 'INPUT', '-p', 'tcp', '--dport', port,
                  '-m', 'conntrack', '--ctstate', 'NEW', '-j', 'TARASEC_SSH_GOOGLE'],
@@ -646,6 +681,30 @@ def ssh_window_current(root=Path('/')):
         return True
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+MANAGED_CONTROLLER = Path('/usr/local/lib/tarasec-upgrade')
+
+
+def refresh_managed_controller(controller=MANAGED_CONTROLLER, source=None):
+    """After a successful standalone run, bring an enrolled unit's upgrade controller to the same code.
+
+    `sudo tarasec upgrade` on a managed unit runs this installed controller, and only a
+    verified managed release refreshed it. A standalone upgrade could therefore leave it
+    behind (e.g. an old gateway activity check reporting busy forever, so no managed
+    upgrade could ever run). Refresh only an existing controller; never enroll a unit.
+    """
+    source = Path(source or REPO / 'misc')
+    if not (controller / 'managed_upgrade.py').is_file():
+        return False
+    for path in sorted(source.glob('*.py')):
+        target = controller / path.name
+        temporary = target.with_name('.' + path.name + '.tmp')
+        shutil.copyfile(path, temporary)
+        temporary.chmod(0o644)
+        temporary.replace(target)
+    print('Upgrade controller in ' + str(controller) + ' refreshed from this checkout.')
+    return True
 
 
 def operations_installed():
@@ -914,7 +973,25 @@ def operations_central_database(root=Path('/')):
                      capture_output=True, text=True, timeout=15)
         value = result.stdout.strip()
         return True if value == '1' else False if value == '0' else None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def local_hotspot_enabled(root=Path('/')):
+    """The hotspot flag controls endpoint inventory workers, not VPN routing."""
+    try:
+        if not (root / 'var/lib/mysql/taransvar').is_dir(): return False
+        managed = root / 'etc/tarasec/managed-upgrade.json'
+        roles = json.loads(managed.read_text()).get('roles', [])
+        if not isinstance(roles, list) or 'gateway' not in roles: return False
+        client = shutil.which('mariadb') or shutil.which('mysql')
+        if not client: return None
+        result = run([client, '--batch', '--skip-column-names', 'taransvar', '-e',
+                      'SELECT CAST(hotspot AS UNSIGNED) FROM setup LIMIT 1'],
+                     capture_output=True, text=True, timeout=15)
+        value = result.stdout.strip()
+        return True if value == '1' else False if value == '0' else None
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
 
 
@@ -1200,6 +1277,40 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
         if cleanup.returncode:
             print('Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic')
+        # Archive jobs set up on this machine follow the repo's scripts and policy too.
+        for job in ('traffic', 'statuslog'):
+            archive = subprocess.run(['bash', str(REPO / f'misc/install_{job}_archive.sh'), '--automatic'])
+            if archive.returncode:
+                print(f'The {job} archive job was NOT updated. Retry: sudo bash misc/install_{job}_archive.sh --automatic')
+        # Managed upgrades apply features without passing the mode step, so the
+        # old migration timer is retired here as well.
+        retire_migration_timer()
+        # The NetBird input guard (#555) only came with a firewall.sh run, so
+        # machines set up before it kept accepting everything from the VPN.
+        # This is the runtime step because managed upgrades rerun it whenever
+        # misc/ changes (the gatekeeper step only reruns for html/). The guard's
+        # one-minute timer opens 8091 once the hotspot listener is enabled.
+        # --automatic: only where AUTO_FIREWALL_FIXES allows it (default: demo yes).
+        if Path('/etc/tarasecfw.conf').exists():
+            guard = subprocess.run(['bash', str(REPO / 'misc/install_vpn_input_guard.sh'), '--automatic'])
+            if guard.returncode:
+                # The installer's last step runs the guard, so this also reports a guard
+                # that installed but failed; journalctl shows the guard's own error.
+                print('The NetBird input guard was NOT installed or failed its first run. '
+                      f"Retry: sudo bash {REPO / 'misc/install_vpn_input_guard.sh'} "
+                      '(errors: journalctl -u tarasec-vpn-input-guard)')
+        # Nodes with the two-minute node firewall timer run a root-owned copy of
+        # firewall.sh; refresh it so firewall fixes reach the timer (no-op elsewhere).
+        if Path('/etc/systemd/system/tarasec-node-firewall.service').exists():
+            node = subprocess.run(['bash', str(REPO / 'misc/install_node_firewall.sh'), '--refresh'])
+            if node.returncode:
+                print('The node firewall copy was NOT refreshed. Retry: sudo bash '
+                      f"{REPO / 'misc/install_node_firewall.sh'} --refresh")
+        # Both upgrade paths pass here; old backups are not left to fill the disk.
+        prune_upgrade_backups_safely(in_progress=backup_folder_of(directory))
+        report = subprocess.run(['bash', str(REPO / 'misc/install_server_ai_report.sh'), '--automatic'])
+        if report.returncode:
+            print('The server AI report service was NOT updated. Retry: sudo bash misc/install_server_ai_report.sh --automatic')
         # The manager SSH timer runs a separate installed copy; refresh it when present.
         if Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php').exists():
             run(['bash', REPO / 'misc/setup_manager_ssh.sh', '--refresh-only'])
@@ -1244,6 +1355,12 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Hotspot gateways register and report to the central server on 8091.
         if operations_central_database() is True:
             run(['python3', REPO / 'misc/install_hotspot_listener.py'])
+        # Every machine with Gatekeeper can be linked from the phone app.
+        run(['bash', REPO / 'misc/install_app_link.sh'])
+        if local_hotspot_enabled() is True:
+            # Keep DHCP-observed hotspot devices in the same unit inventory
+            # that records registered VPN peers.
+            run(['bash', REPO / 'misc/setup_node_app_services.sh'])
     elif name == 'operations':
         backup(Path('/usr/local/lib/tarasec-operations'), directory)
         backup(Path('/etc/tarasec/operations-agent.json'), directory)
@@ -1310,11 +1427,100 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         raise PendingVerification('SSH staged with rollback armed. Verify a NEW login and complete the printed recovery checks; upgrade does not cancel rollback')
 
 
-def disable_production_migration_timer():
-    # Older installations have an independent scheduler that must not bypass
-    # the per-upgrade production confirmation required by the standard command.
+BACKUP_KEEP_NEWEST = 10
+BACKUP_KEEP_DAYS = 7
+ROLLBACK_GRACE_SECONDS = 3600
+OPERATIONS_CONFIG = Path('/etc/tarasec/operations-agent.json')
+
+
+def backup_disk_level(path):
+    """'red', 'yellow' or 'green' by the same rule as the disk dot: used/total,
+    yellow from the agent's maintenance threshold (default 85%), red from its
+    critical threshold (default 90%)."""
+    config = {}
+    try:
+        config = json.loads(OPERATIONS_CONFIG.read_text()).get('resource_protection') or {}
+    except (OSError, ValueError, AttributeError):
+        pass
+    yellow = float(config.get('disk_used_percent', 85))
+    red = float(config.get('disk_critical_percent', 90))
+    usage = shutil.disk_usage(path)
+    percent = 100.0 * usage.used / usage.total if usage.total else 100.0
+    return 'red' if percent >= red else 'yellow' if percent >= yellow else 'green'
+
+
+def prune_upgrade_backups(directory=None, state=None, now=None, level=None, in_progress=None):
+    """Delete old upgrade backup folders, more strictly as the disk fills.
+    green:  keep every folder the upgrade state names (the backups a rollback
+            would use), the BACKUP_KEEP_NEWEST newest and anything younger
+            than BACKUP_KEEP_DAYS;
+    yellow: keep only the newest folder;
+    red:    keep none.
+    Always kept: a folder holding a restore script written in the last hour,
+    which an armed rollback may still run.
+    `in_progress` is the folder the running upgrade is still writing; it stays
+    until the upgrade has finished, when this runs again without it. Upgrades
+    hold the upgrade lock, so no other upgrade writes a backup meanwhile."""
+    directory = Path(directory or STATE.parent / 'backups')
+    if not directory.is_dir() or directory.is_symlink():
+        return {'removed': 0, 'freed_bytes': 0, 'level': level}
+    level = level or backup_disk_level(directory)
+    now = time.time() if now is None else now
+    text = json.dumps(load_state() if state is None else state)
+    referenced = {Path(m).name for m in re.findall(r'/backups/([^"/\\]+)', text)}
+    folders = sorted((p for p in directory.iterdir() if p.is_dir() and not p.is_symlink()),
+                     key=lambda p: p.lstat().st_mtime, reverse=True)
+    removed = freed = 0
+    for index, folder in enumerate(folders):
+        if in_progress is not None and folder.name == Path(in_progress).name:
+            continue
+        # An armed rollback (SSH policy: ten minutes) runs a restore script from
+        # its backup folder. Whatever the disk, that folder must outlive it.
+        if any(now - f.lstat().st_mtime < ROLLBACK_GRACE_SECONDS
+               for f in folder.rglob('restore-*.sh') if f.is_file() and not f.is_symlink()):
+            continue
+        if level == 'green' and (index < BACKUP_KEEP_NEWEST or folder.name in referenced
+                                 or now - folder.lstat().st_mtime < BACKUP_KEEP_DAYS * 86400):
+            continue
+        if level == 'yellow' and index == 0:
+            continue
+        size = sum(f.lstat().st_size for f in folder.rglob('*') if f.is_file() and not f.is_symlink())
+        shutil.rmtree(folder)
+        removed += 1
+        freed += size
+    if removed:
+        print('Removed %d upgrade backup folder(s), %.0f MiB (disk %s).' % (removed, freed / 1048576, level))
+    return {'removed': removed, 'freed_bytes': freed, 'level': level}
+
+
+def backup_folder_of(path):
+    """The top-level backup folder that `path` lies in, or None."""
+    root = (STATE.parent / 'backups').absolute()
+    path = Path(path).absolute()
+    while path.parent != path:
+        if path.parent == root:
+            return path
+        path = path.parent
+    return None
+
+
+def prune_upgrade_backups_safely(in_progress=None):
+    # A cleanup problem must be visible but must not stop or fail the upgrade.
+    try:
+        return prune_upgrade_backups(in_progress=in_progress)
+    except (OSError, ValueError) as error:
+        print('Old upgrade backups were NOT pruned: ' + str(error))
+
+
+def retire_migration_timer():
+    # Older installations have an independent scheduler that runs upgrade_db.pl
+    # from the checkout it was installed from. Upgrade applies migrations itself,
+    # so that timer only bypasses production confirmation, and in any mode it
+    # fails every five minutes once its checkout is behind the database.
     if Path('/etc/systemd/system/tarasec-db-migrate.timer').exists():
         run(['systemctl', 'disable', '--now', 'tarasec-db-migrate.timer'])
+        subprocess.run(['systemctl', 'reset-failed', 'tarasec-db-migrate.service'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def source_revision():
@@ -1485,6 +1691,8 @@ def main(argv=None):
     parser.add_argument('--review-declined', action='store_true')
     parser.add_argument('--configure-ssh-window', action='store_true',
                         help='Enable Google-controlled SSH access only, from the console')
+    parser.add_argument('--configure-ssh-auth', action='store_true',
+                        help='Require both SSH key and account password only; rollback armed until a new login is confirmed')
     parser.add_argument('--configure-operations', action='store_true', help='Resume model/activity setup and activation of the existing operations agent only')
     parser.add_argument('--configure-activity', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--status', action='store_true', help='Read status without changing anything')
@@ -1492,8 +1700,29 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.standalone and any((args.enable_daily, args.assign_roles, args.mode,
                                 args.configure_activity, args.configure_operations,
-                                args.configure_ssh_window, args.interactive)):
+                                args.configure_ssh_window, args.configure_ssh_auth, args.interactive)):
         parser.error('--standalone is a local owner-run upgrade')
+    if args.configure_ssh_auth:
+        # Managed units withhold ssh-auth (requires_local_testing) and refuse --interactive,
+        # so this is the owner's only way to apply it there.
+        if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
+                args.mode, args.roles, args.review_declined, args.configure_operations,
+                args.configure_activity, args.configure_ssh_window, args.status, args.plan)):
+            parser.error('--configure-ssh-auth must be used on its own')
+        if os.geteuid() != 0 or not sys.stdin.isatty():
+            parser.error('Run --configure-ssh-auth with sudo in an interactive terminal')
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        with (STATE.parent / 'upgrade.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+            try:
+                answer = apply_feature('ssh-auth', STATE.parent / 'backups' / stamp)
+            except FeaturePostponed as error:
+                print(error)
+                return 1
+        print('SSH now requires both key and account password.' if (answer or {}).get('changed')
+              else 'SSH already requires both key and account password; no change needed.')
+        return 0
     if args.configure_ssh_window:
         if any((args.enable_daily, args.interactive, args.assign_roles, args.automatic,
                 args.mode, args.roles, args.review_declined, args.configure_operations,
@@ -1521,8 +1750,12 @@ def main(argv=None):
     print('Mode: ' + old_mode + '; profile: TaraSec core with existing optional functions')
     applicable = [f for f in FEATURES if set(roles) & f[2]]
     if args.standalone:
-        applicable = [feature for feature in applicable
-                      if feature[0] in ('database', 'runtime', 'taralink', 'gatekeeper')]
+        # Core steps, plus an operations agent that is already installed: a standalone
+        # run refreshes what is there (never a first install), so no part of the node
+        # is left running older code than the checkout it was upgraded from.
+        standalone_steps = ('database', 'runtime', 'taralink', 'gatekeeper') + (
+            ('operations',) if operations_installed() else ())
+        applicable = [feature for feature in applicable if feature[0] in standalone_steps]
     for name, title, _ in applicable:
         prior = state['features'].get(name, {})
         print(f"  {name}: {title} [{prior.get('status', 'not recorded')}; risk: {upgrade_risk(name, release_info(REPO), state)}]")
@@ -1626,8 +1859,8 @@ def main(argv=None):
             state['history'].append({'time': stamp, 'mode': mode, 'previous_mode': old_mode})
         if not args.standalone and mode == 'demo':
             print('Running in demo mode. To switch to production, run: sudo tarasec upgrade --interactive --mode production')
-        if not args.standalone and mode == 'production':
-            disable_production_migration_timer()
+        if not args.standalone:
+            retire_migration_timer()
         state['roles'] = roles
         state['mode'] = mode
         save(state)
@@ -1712,6 +1945,11 @@ def main(argv=None):
             state['history'].append({'time': stamp, 'feature': name, 'status': record['status']})
             save(state)
             if failed: break
+        if args.standalone and not failed:
+            refresh_managed_controller()
+        if not failed:
+            # Finished: this run's own backup now follows the disk rules too.
+            prune_upgrade_backups_safely()
         print('Upgrade ' + ('stopped; fix the reported prerequisite and rerun.' if failed else 'finished.'))
         if any(r.get('status') == 'partial' for r in state['features'].values()):
             print('Configuration warnings remain; optional components were left unchanged.')

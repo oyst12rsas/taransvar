@@ -30,7 +30,8 @@ PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dm
                        'misc/worker_conntrack.pl', 'misc/systemd/worker_read_dmesg.service',
                        'misc/systemd/worker_conntrack.service'),
          'database': ('misc/install.sql',), 'runtime': ('misc/',),
-         'taralink': ('taralink/',), 'gatekeeper': ('html/',),
+         'taralink': ('taralink/',), 'gatekeeper': ('html/', 'misc/install_app_link.sh', 'misc/setup_gateway_app_account.sh',
+                        'misc/gateway_app_poll.php', 'misc/gateway_app_link.sql'),
          'google': ('misc/install_agent_approvals.sh', 'misc/ssh_port_setup.py', 'misc/ssh_honeypot_route.py', 'misc/agent_approval_worker.py', 'misc/ssh_device_enrollment.py', 'misc/ssh_enrollment_source.py',
                     'misc/ssh_google_window.py', 'misc/ssh_approval_poll.py',
                     'misc/ssh_security_evidence.py', 'misc/local_manager_policy.py',
@@ -88,6 +89,8 @@ def scheduler_notice(status, reason, **extra):
 
 
 BUSY_RETRY_SECONDS = 3600
+# A test unit asks this often whether another test unit has approved a candidate it should install.
+FOLLOW_INTERVAL_SECONDS = 900
 # A fleet unit waiting for a candidate under test asks again this often, so a release the test
 # units verify in the nightly window reaches the fleet the same night instead of the next one.
 PROMOTION_RETRY_SECONDS = 1800
@@ -97,10 +100,14 @@ LOCK_WAIT_SECONDS = 120
 class Busy(Exception): pass
 
 
-def busy_notice(reason):
+def busy_notice(reason, quiet_wait=False):
     # Busy is never a failure: it does not hold other machines, and is retried in an hour.
-    scheduler_notice('waiting', reason, retry_at=time.time()+BUSY_RETRY_SECONDS)
-    print('Daily upgrade busy, retrying in one hour: '+reason)
+    # quiet_wait: busy because of local activity. The minute check then starts the upgrade in
+    # the first quiet minute, at any time of day, instead of waiting for the hourly retry.
+    scheduler_notice('waiting', reason, retry_at=time.time()+BUSY_RETRY_SECONDS,
+                     **({'waiting_for_quiet': True} if quiet_wait else {}))
+    print('Daily upgrade busy, retrying at the first quiet minute (at the latest in one hour): '+reason
+          if quiet_wait else 'Daily upgrade busy, retrying in one hour: '+reason)
 
 
 def wait_for_lock(lock):
@@ -112,15 +119,69 @@ def wait_for_lock(lock):
             time.sleep(1)
 
 
-def retry_when_due():
-    """Called by the minute health check: start the daily service once when a busy retry is due."""
+def retry_when_due(policy=None):
+    """Called by the minute health check: start the daily service once when a busy retry is due.
+
+    A wait for local quiet does not have to sit out the hour: whenever the same local quiet check
+    the daily run uses passes, the upgrade starts at once. People may be busy all night, and a
+    quiet afternoon (everyone at work or school, a link down) is as good a time as 03:00."""
     try: scheduler = json.loads(STATE.read_text()).get('managed_upgrade', {}).get('scheduler', {})
     except (OSError, ValueError): return False
     due = scheduler.get('retry_at')
-    if scheduler.get('status') != 'waiting' or type(due) not in (int, float) or time.time() < due: return False
+    if scheduler.get('status') != 'waiting' or type(due) not in (int, float): return False
+    if time.time() < due:
+        if scheduler.get('waiting_for_quiet') is not True or policy is None: return False
+        try:
+            if not quiet(policy): return False
+        except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError):
+            return False
     # Claim it first, so a run which ends without a new notice is not started every minute.
     scheduler_notice('waiting', str(scheduler.get('reason', ''))[:300])
     subprocess.run(['systemctl', 'start', '--no-block', 'tarasec-managed-upgrade.service'], check=False)
+    return True
+
+
+def remember_rollout_role(decision):
+    """Keep whether central treats this unit as a test unit (canary) or fleet unit, outside the
+    release receipt (which each run replaces), so the minute check knows whether to follow."""
+    role = decision.get('cohort') if isinstance(decision, dict) else None
+    if role not in ('canary', 'fleet'): return
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    with (STATE.parent/'receipt.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {'features': {}, 'history': []}
+        if state.get('rollout_role') != role:
+            state['rollout_role'] = role
+            atomic(STATE, state)
+
+
+def follow_when_due(policy, now=None):
+    """Called by the minute health check on a test unit: every FOLLOW_INTERVAL_SECONDS ask central
+    (without nominating anything) whether a candidate another test unit approved is due, and if
+    so start one run that installs exactly that candidate."""
+    now = time.time() if now is None else now
+    try: state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    except (OSError, ValueError): return False
+    if state.get('rollout_role') != 'canary': return False
+    last = state.get('follow_checked_at')
+    if type(last) in (int, float) and 0 <= now - last < FOLLOW_INTERVAL_SECONDS: return False
+    with (STATE.parent/'receipt.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fresh = json.loads(STATE.read_text()) if STATE.exists() else {}
+        fresh['follow_checked_at'] = now
+        atomic(STATE, fresh)
+    try: decision = gate(policy, '', 0)
+    except Exception: return False  # central unreachable: ask again next interval
+    remember_rollout_role(decision)
+    target, pickup = decision.get('target_revision'), decision.get('pickup_at')
+    if (decision.get('cohort') != 'canary' or decision.get('allowed') is not True
+            or not isinstance(target, str) or not SHA.fullmatch(target)
+            or type(pickup) not in (int, float) or now < pickup):
+        return False
+    # Installed or tried already: a failed candidate is retried by the nightly run, not every 15 min.
+    if state.get('managed_upgrade', {}).get('revision') == target: return False
+    subprocess.run(['systemd-run', '--no-block', '--unit', 'tarasec-managed-follow-'+str(int(now)),
+                    '/usr/bin/python3', str(INSTALL/'managed_upgrade.py'), 'follow'], check=False)
     return True
 
 
@@ -190,6 +251,22 @@ def quiet(policy):
     return not session_activity(safe_run, {'reboot_session_idle_seconds': 300})['blockers']
 
 
+def maintain_ssh_window(u, policy, result, backup):
+    """Keep an owner-enabled SSH window current; a failure is a failure, not a withheld task."""
+    try:
+        if healthy('ssh-window', u, policy):
+            return
+        apply_component('ssh-window', u, policy, backup)
+        if not healthy('ssh-window', u, policy):
+            raise ValueError('SSH window still differs from the release after refresh')
+    except Prerequisite as error:
+        result['pending'].append({'component': 'ssh-window', 'reason': str(error)})
+        result['withheld_tasks'].append({'component': 'ssh-window', 'state': 'requires_local_testing'})
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        result['failed'].append({'component': 'ssh-window',
+                                 'reason': str(getattr(error, 'safe_reason', type(error).__name__))[:160]})
+
+
 def feature_plan(policy, release, cohort='fleet'):
     tasks = release.get('managed_tasks', {})
     if not isinstance(tasks, dict): raise ValueError('Invalid release task catalog')
@@ -233,6 +310,14 @@ def component_unchanged(policy, old, revision, name, digest):
     try:
         return not git(policy,'diff','--name-only',previous,revision,'--',*paths,capture_output=True).stdout.strip()
     except (OSError,subprocess.SubprocessError): return False
+
+
+def start_approval_worker(u):
+    """Run the approval worker once now. With the node coordinator, it schedules the worker."""
+    if u.node_coordinator_active():
+        return
+    run(['systemctl','restart','tarasec-agent-approvals.timer'])
+    run(['systemctl','start','tarasec-agent-approvals.service'])
 
 
 def active(*units):
@@ -315,7 +400,8 @@ def healthy(name, u, policy):
                     if (installed/n).read_bytes() != (u.REPO/'misc'/n).read_bytes(): differing.append(n)
                 except OSError: differing.append(n)
             return unhealthy(name, 'approval worker differs from release: '+(', '.join(differing[:6]) or 'unknown files'))
-        if not active('tarasec-agent-approvals.timer'): return unhealthy(name, 'tarasec-agent-approvals.timer inactive')
+        if not (u.node_coordinator_active() or active('tarasec-agent-approvals.timer')):
+            return unhealthy(name, 'neither tarasec-node-coordinator.service nor tarasec-agent-approvals.timer active')
         try:
             snapshot=json.loads(Path('/var/lib/tarasec/agent-status.json').read_text())
             age=time.time()-float(snapshot.get('checked_at',0) or 0)
@@ -358,8 +444,7 @@ def apply_component(name, u, policy, backup):
         run(['bash', u.REPO/'misc/install_agent_approvals.sh', '--no-enrollment'])
         answer=u.refresh_google(backup)
         if not answer.get('pending_configuration'):
-            run(['systemctl','restart','tarasec-agent-approvals.timer'])
-            run(['systemctl','start','tarasec-agent-approvals.service'])
+            start_approval_worker(u)
         return answer
     if name == 'honeypot':
         cfg = u.settings(Path('/etc/tarasecfw.conf'))
@@ -393,11 +478,13 @@ def apply_component(name, u, policy, backup):
     if name == 'ssh-auth':
         raise Prerequisite('First key-plus-password login and recovery verification required; existing verified policy is maintained without prompts')
     if name == 'ssh-window':
-        cfg = u.settings(Path('/etc/tarasec-server-manager.conf'))
-        if cfg.get('SSH_GOOGLE_REOPEN_ENABLED', '').lower() not in ('yes', 'true', '1'):
+        if not u.ssh_window_enabled():
             raise Prerequisite('Google/TOTP reopening and recovery console must be verified once before closing SSH')
+        # The window runs on the approval worker. Keep its code current even when the
+        # owner declined the Google web login; update-only never enrolls or reschedules.
+        run(['bash', u.REPO/'misc/install_agent_approvals.sh', '--update-only'])
         run(['python3', '/usr/local/lib/tarasec/ssh_google_window.py', 'reconcile'])
-        return {'existing_window_policy': 'reconciled'}
+        return {'existing_window_policy': 'reconciled', 'approval_worker': 'updated'}
     if name == 'database' and not Path('/var/lib/mysql/taransvar').exists():
         raise Prerequisite('Initial local TaraSec database and credentials must be provisioned')
     if name == 'gatekeeper' and not Path('/var/www/html/dbfunc.php').exists():
@@ -405,8 +492,7 @@ def apply_component(name, u, policy, backup):
     answer=u.apply_feature(name,backup)
     if name=='taralink': run(['systemctl','enable','--now','taralink.service'])
     if name=='google' and not (isinstance(answer,dict) and answer.get('pending_configuration')):
-        run(['systemctl','restart','tarasec-agent-approvals.timer'])
-        run(['systemctl','start','tarasec-agent-approvals.service'])
+        start_approval_worker(u)
     return answer
 
 
@@ -430,16 +516,6 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
         state = u.load_state()
         state['managed_upgrade'] = result
         record(result)
-        for task in excluded:
-            name=task['component']
-            try:
-                current=healthy(name,u,policy)
-                old=state.get('features',{}).get(name,{})
-                effective_only=name in ('database','ssh-key','ssh-auth','ssh-window')
-                if current and (effective_only or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
-                    continue
-            except (OSError,ValueError,KeyError,subprocess.SubprocessError): pass
-            result['withheld_tasks'].append(task)
         for name in selected:
             old = state.setdefault('features', {}).get(name, {})
             content = fingerprint(repo, name)
@@ -466,6 +542,23 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 result['failed'].append({'component':name,
                     'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]})
                 break
+        # Withheld tasks are judged after the installers: a task that is already in place
+        # (ssh-window) checks files the runtime installs, and before it has run they are
+        # still the previous release's, so the task looked withheld after every change.
+        for task in excluded:
+            name=task['component']
+            if name == 'ssh-window' and name not in policy.get('excluded_features', []) and u.ssh_window_enabled():
+                # The owner turned it on after testing it locally: keep it current, report real failures.
+                maintain_ssh_window(u, policy, result, backup/name)
+                continue
+            try:
+                current=healthy(name,u,policy)
+                old=state.get('features',{}).get(name,{})
+                effective_only=name in ('database','ssh-key','ssh-auth','ssh-window')
+                if current and (effective_only or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
+                    continue
+            except (OSError,ValueError,KeyError,subprocess.SubprocessError): pass
+            result['withheld_tasks'].append(task)
         result.update(status='failed' if result['failed'] else 'pending' if result['pending'] else 'verified', checked_at=time.time())
         if result['status'] == 'verified':
             # Recheck the whole eligible set after all installers have finished.
@@ -479,6 +572,11 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
             result['verified_at'] = prior.get('verified_at', time.time()) if prior.get('revision') == revision else time.time()
         if result['failed']: note_failure(result)
         record(result)
+        if result['status'] == 'verified':
+            # Verified: this run's own backup now follows the disk rules too.
+            # An older standard_upgrade (mixed releases) has no pruning yet.
+            prune = getattr(u, 'prune_upgrade_backups_safely', None)
+            if prune: prune()
         if result['status']=='verified' and 'runtime' in selected and INSTALL.exists():
             for source in (repo/'misc').glob('*.py'):
                 shutil.copyfile(source,INSTALL/source.name);(INSTALL/source.name).chmod(0o644)
@@ -640,7 +738,126 @@ def manual_promotion_wait(decision, offered):
     return reason == 'Eligible pinned release' and decision.get('target_revision') != offered
 
 
-def daily(policy, *, manual=False):
+# OS packages are installed at the start of the nightly window, before the TaraSec release,
+# so apt/needrestart service restarts never collide with a release or its health checks.
+# Ubuntu's own apt-daily-upgrade.timer is switched off on managed units for the same reason.
+OS_PACKAGES_INTERVAL = 20 * 3600
+APT = '/usr/bin/apt-get'
+APT_OPTIONS = ('-q', '-y', '-o', 'DPkg::Lock::Timeout=300', '-o', 'Dpkg::Options::=--force-confdef',
+               '-o', 'Dpkg::Options::=--force-confold')
+UPGRADED = re.compile(r'^(\d+) upgraded, (\d+) newly installed, (\d+) to remove and (\d+) not upgraded', re.M)
+
+
+def record_os_packages(result):
+    """Keep the nightly package result next to the release result (state and software.json)."""
+    with (STATE.parent/'receipt.lock').open('w') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {'features': {}, 'history': []}
+        state['os_packages'] = result
+        atomic(STATE, state)
+        software = STATE.parent/'software.json'
+        data = json.loads(software.read_text()) if software.exists() else {}
+        data['os_packages'] = result
+        atomic(software, data, 0o644)
+
+
+def ubuntu_upgrade_timer_off():
+    """Managed units install packages in the nightly window, not at Ubuntu's own time."""
+    unit = 'apt-daily-upgrade.timer'
+    probe = subprocess.run(['systemctl', 'is-enabled', unit], capture_output=True, text=True)
+    if probe.stdout.strip() in ('enabled', 'static', 'enabled-runtime'):
+        subprocess.run(['systemctl', 'disable', '--now', unit], capture_output=True, text=True)
+
+
+KERNEL_ROOT = Path('/')
+
+
+def kernel_module(running=None):
+    """After a package upgrade: build tarakernel for a newly installed kernel.
+
+    The kernel package's DKMS hook (AUTOINSTALL) normally builds it during apt. This
+    checks that it did and builds it explicitly when it did not, so the reboot that
+    follows boots a kernel with a module, and a failed build is recorded with its cause
+    instead of only blocking the reboot. Never loads the module or reboots: reboot
+    maintenance reboots when the node is quiet and verifies the module after boot.
+    """
+    from operations_reboot import newest_kernel, dkms_installed
+    def check(argv, timeout):
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            return {'exit_code': done.returncode, 'output': (done.stdout or '') + (done.stderr or '')}
+        except (OSError, subprocess.SubprocessError):
+            return {'exit_code': 127, 'output': ''}
+    running = running or os.uname().release
+    newest = newest_kernel(check, KERNEL_ROOT)
+    if not newest or newest == running or check(['dpkg', '--compare-versions', newest, 'gt', running], 10)['exit_code']:
+        return {'status': 'no_new_kernel', 'running': running}
+    result = {'kernel': newest, 'running': running}
+    if dkms_installed(check, newest):
+        return dict(result, status='built', built_by='dkms_autoinstall')
+    if not (KERNEL_ROOT / 'lib/modules' / newest / 'build/Makefile').is_file():
+        return dict(result, status='failed', reason='headers for ' + newest + ' are not installed')
+    build = check(['dkms', 'autoinstall', '-k', newest], 1200)
+    if build['exit_code'] == 0 and dkms_installed(check, newest):
+        return dict(result, status='built', built_by='explicit_dkms_autoinstall')
+    tail = [line for line in build['output'].splitlines() if line.strip()][-3:]
+    return dict(result, status='failed', reason='dkms autoinstall failed (exit ' + str(build['exit_code']) + ')',
+                output_tail=[line[:200] for line in tail])
+
+
+def os_packages(policy, manual=False, now=None):
+    """Install pending OS package updates once a day, first thing in the nightly run.
+
+    Never removes packages and keeps local configuration files. A failure is recorded and
+    shown, never raised: the TaraSec release still runs. Returns the result, or None when
+    nothing was due (or the owner switched it off with "os_packages": false).
+    """
+    if policy.get('os_packages') is False or os.geteuid() != 0: return None
+    now = time.time() if now is None else now
+    try: last = json.loads(STATE.read_text()).get('os_packages', {}) if STATE.exists() else {}
+    except ValueError: last = {}
+    tried = last.get('attempted_at') if isinstance(last, dict) else None
+    if not manual and type(tried) in (int, float) and 0 <= now - tried < OS_PACKAGES_INTERVAL: return None
+    if not manual:
+        try:
+            if not quiet(policy): return None
+        except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError):
+            return None  # no activity evidence: try again on the next run
+    ubuntu_upgrade_timer_off()
+    env = dict(os.environ, DEBIAN_FRONTEND='noninteractive', NEEDRESTART_MODE='a', APT_LISTCHANGES_FRONTEND='none')
+    result = {'attempted_at': now}
+    # The minute health check skips while this lock is held: needrestart restarts services.
+    with (STATE.parent/'upgrade.lock').open('w') as lock:
+        wait_for_lock(lock)
+        try:
+            refresh = subprocess.run([APT, *APT_OPTIONS, 'update'], env=env, capture_output=True, text=True, timeout=600)
+            if refresh.returncode:
+                result.update(status='failed', reason='apt-get update failed', exit_code=refresh.returncode)
+            else:
+                upgrade = subprocess.run([APT, *APT_OPTIONS, '--with-new-pkgs', 'upgrade'], env=env,
+                                         capture_output=True, text=True, timeout=1800)
+                counts = UPGRADED.search(upgrade.stdout or '')
+                if counts:
+                    result.update(upgraded=int(counts.group(1)) + int(counts.group(2)), held_back=int(counts.group(4)))
+                result.update(status='ok' if upgrade.returncode == 0 else 'failed', exit_code=upgrade.returncode)
+                if upgrade.returncode: result['reason'] = 'apt-get upgrade failed'
+                else: result['kernel_module'] = kernel_module()
+        except (OSError, subprocess.SubprocessError) as error:
+            result.update(status='failed', reason=type(error).__name__)
+    result['finished_at'] = time.time()
+    record_os_packages(result)
+    print('OS packages: ' + result['status'] + ('; ' + str(result['upgraded']) + ' installed' if 'upgraded' in result else '')
+          + ('; ' + result['reason'] if result.get('reason') else ''))
+    module = result.get('kernel_module') or {}
+    if module.get('kernel'):
+        print('tarakernel for ' + module['kernel'] + ': ' + module['status']
+              + ('; ' + module['reason'] if module.get('reason') else ''))
+    return result
+
+
+def daily(policy, *, manual=False, follow=False):
+    # follow: a test unit installing the candidate another test unit approved. It asks central
+    # without offering its fetched main, so it never nominates a newer candidate during the day.
     from operations_agent import trusted
     from operations_gateway_wifi import is_gateway
     if Path('/etc/tarasec-operations-feed/tokens.json').is_file():
@@ -648,6 +865,9 @@ def daily(policy, *, manual=False):
         except DailyBlocked as error:
             if not manual: raise
             print('Manual upgrade: continuing without the central identity refresh ('+str(error)+').')
+    if not follow:
+        try: os_packages(policy, manual)
+        except Busy as error: print('OS packages postponed: '+str(error))
     before = json.loads(STATE.read_text()).get('managed_upgrade', {}) if STATE.exists() else {}
     origin=daily_step('Source repository lookup',git,policy,'remote','get-url','origin',capture_output=True).stdout.strip()
     if origin not in ('https://github.com/oyst12rsas/taransvar.git','https://github.com/oyst12rsas/taransvar','git@github.com:oyst12rsas/taransvar.git'):
@@ -657,7 +877,10 @@ def daily(policy, *, manual=False):
     if not SHA.fullmatch(offered): raise ValueError('Invalid source revision')
     manifest = json.loads(daily_step('Release manifest lookup',git,policy, 'show', offered+':release.json', capture_output=True).stdout)
     central_unavailable = False
-    try: decision = daily_step('Central rollout evidence',gate,policy, offered, manifest['version'])
+    ask_revision, ask_version = ('', 0) if follow else (offered, manifest['version'])
+    try:
+        decision = daily_step('Central rollout evidence',gate,policy, ask_revision, ask_version)
+        remember_rollout_role(decision)
     except DailyBlocked as error:
         if not manual: raise
         # The owner ran this by hand. Missing or unreachable central evidence is
@@ -721,7 +944,7 @@ def daily(policy, *, manual=False):
     gateway = is_gateway(trusted)
     unblocked = (manual or test_unit) and not gateway
     if not unblocked and not daily_step('Local activity evidence',quiet,policy):
-        busy_notice('Waiting for quiet activity and inactive sessions')
+        busy_notice('Waiting for quiet activity and inactive sessions', quiet_wait=True)
         return 0
     if manual and collab_frozen(policy):
         # The owner asked for this run: an open freeze is reported, not obeyed.
@@ -738,7 +961,7 @@ def daily(policy, *, manual=False):
         if central_unavailable:
             latest = decision
         else:
-            try: latest=daily_step('Central rollout recheck',gate,policy,offered,manifest['version'])
+            try: latest=daily_step('Central rollout recheck',gate,policy,ask_revision,ask_version)
             except DailyBlocked:
                 if not manual_run: raise
                 latest = decision  # Central went away mid-run: a manual run keeps its decision.
@@ -754,7 +977,7 @@ def daily(policy, *, manual=False):
             standalone_hint(manual)
             return 0
         if not unblocked and not daily_step('Local activity recheck',quiet,policy):
-            busy_notice('Activity started before dispatch')
+            busy_notice('Activity started before dispatch', quiet_wait=True)
             return 0
         # Execute only a controller from a revision which has passed this unit's central gate.
         try:
@@ -893,12 +1116,13 @@ def enroll_locked(source, roles, admin_user, reassign=False):
     Path('/etc/systemd/system/tarasec-managed-health.service').write_text('[Unit]\nDescription=Verify the deployed TaraSec release\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/usr/bin/python3 /usr/local/lib/tarasec-upgrade/managed_upgrade.py check\nTimeoutStartSec=60\n')
     Path('/etc/systemd/system/tarasec-managed-health.timer').write_text('[Unit]\nDescription=Observe staged TaraSec release health every minute\n[Timer]\nOnBootSec=2min\nOnUnitInactiveSec=60s\n[Install]\nWantedBy=timers.target\n')
     run(['systemctl', 'daemon-reload']); run(['systemctl','enable','--now','tarasec-managed-upgrade.timer','tarasec-managed-health.timer'])
+    if policy.get('os_packages') is not False: ubuntu_upgrade_timer_off()
     print('Daily maintenance enabled: 03:00–03:10 Europe/Oslo. Roles retained. Central rollout policy selects test units and holds fleet promotion.')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('daily','manual','apply','check'))
+    parser.add_argument('command', choices=('daily','manual','apply','check','follow'))
     parser.add_argument('--revision'); parser.add_argument('--generation', type=int, default=0)
     parser.add_argument('--cohort',choices=('canary','fleet','manual'),default='fleet')
     args=parser.parse_args(argv)
@@ -907,7 +1131,7 @@ def main(argv=None):
     if policy.get('enabled') is not True: return 0
     if args.command=='check':
         answer=check_health(policy)
-        retry_when_due()
+        if not retry_when_due(policy): follow_when_due(policy)
         return answer
     if args.command=='apply':
         if not args.revision or not SHA.fullmatch(args.revision): raise ValueError('Invalid pinned revision')
@@ -920,7 +1144,7 @@ def main(argv=None):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with (STATE.parent/'daily.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try: return daily(policy, manual=args.command == 'manual')
+        try: return daily(policy, manual=args.command == 'manual', follow=args.command == 'follow')
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # No credential-bearing command output is published.
             reason=str(error) if isinstance(error,DailyBlocked) else type(error).__name__+'; local setup or central evidence unavailable'

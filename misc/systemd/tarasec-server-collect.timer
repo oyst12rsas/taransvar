@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the TaraSec managed server checks every minute
+
+[Timer]
+OnBootSec=1min
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

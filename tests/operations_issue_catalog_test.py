@@ -26,6 +26,44 @@ class ShippedCatalogTests(unittest.TestCase):
     def setUp(self):
         self.catalog = load(local_path=None)
 
+    def test_ssh_decoy_question_is_yellow_private_and_remembers_no(self):
+        from operations_issues import check_ssh_decoy_choice, SSH_DECOY_CHOICE, settle, report
+        with tempfile.TemporaryDirectory() as tmp:
+            def trusted(path):
+                return Path(tmp) / path.name
+            state = {}
+            fw = Path(tmp) / 'tarasecfw.conf'
+            policy = Path(tmp) / 'tarasec-server-manager.conf'
+            policy.write_text('SSH_GOOGLE_REOPEN_ENABLED=yes\n')
+            base = 'SSH_HONEYPOT="on"\nSSH_PORT="5822"\nSSH_HONEYPOT_DEMO_NODE_TOKEN=PRIVATE\n'
+            for extra in ('SSH_CLOSED_HONEYPOT=no', 'SSH_CLOSED_HONEYPOT=yes',
+                          'ALLOW_SSH=0', 'SSH_HONEYPOT_PORT=5822', 'SSH_HONEYPOT=off'):
+                fw.write_text(base + extra)
+                check_ssh_decoy_choice(state, 100, trusted)
+                self.assertFalse(state.get('issues'))
+            fw.write_text(base)
+            check_ssh_decoy_choice(state, 101, trusted)
+            annotate(state, self.catalog, [])
+            check_ssh_decoy_choice(state, 102, trusted)
+            item = report(state, {})[0]
+            self.assertEqual((item['status'], item['severity'], item['action']),
+                             ('with_owner', 'warning', 'send_to_owner'))
+            self.assertNotIn('PRIVATE', json.dumps(item))
+            self.assertIsNone(choose_issue(state, 200, requested=True))
+            self.assertEqual(len(item['history']), 2)
+            policy.unlink()
+            check_ssh_decoy_choice(state, 103, trusted)
+            self.assertEqual(state['issues'][SSH_DECOY_CHOICE]['status'], 'with_owner')
+            policy.write_text('SSH_GOOGLE_REOPEN_ENABLED=yes\n')
+            fw.write_text(base + 'SSH_CLOSED_HONEYPOT=yes')
+            check_ssh_decoy_choice(state, 104, trusted)
+            self.assertEqual(state['issues'][SSH_DECOY_CHOICE]['status'], 'solved')
+            fw.write_text(base)
+            check_ssh_decoy_choice(state, 105, trusted)
+            self.assertTrue(settle(state, SSH_DECOY_CHOICE, 106))
+            check_ssh_decoy_choice(state, 107, trusted)
+            self.assertEqual(state['issues'][SSH_DECOY_CHOICE]['status'], 'settled')
+
     def test_every_observed_category_has_an_entry(self):
         categories = set()
         for path in MISC.glob('*.py'):
@@ -61,9 +99,14 @@ class ShippedCatalogTests(unittest.TestCase):
                 self.assertTrue((ROOT / doc).is_file(), pattern + ' refers to missing ' + doc)
 
     def test_shipped_defaults_keep_today_behaviour(self):
-        # Only being_tested tasks are ignored by default; everything else still goes to the AI.
+        # being_tested tasks are ignored; work only a person may do (by-hand tasks, firmware,
+        # updates the nightly run left behind) goes to the owner; everything else to the AI.
         actions = {p: e['action'] for p, e in self.catalog['entries'].items()}
-        self.assertEqual({p for p, a in actions.items() if a != 'send_inhouse_ai'}, {'upgrade_task:operations'})
+        self.assertEqual({p for p, a in actions.items() if a == 'ignore'}, {'upgrade_task:operations'})
+        self.assertEqual({p for p, a in actions.items() if a == 'send_to_owner'},
+                         {'upgrade_task:*', 'upgrade_task:ssh-key', 'upgrade_task:ssh-auth', 'upgrade_task:ssh-window',
+                          'firmware:*', 'package_update:*', 'ssh_policy:closed_honeypot'})
+        self.assertEqual(self.catalog['entries']['package_update:*']['handled_by'], 'nightly_upgrade')
         self.assertEqual(self.catalog['unknown_action'], 'send_inhouse_ai')
 
     def test_generated_document_is_current(self):
@@ -75,6 +118,15 @@ class ShippedCatalogTests(unittest.TestCase):
         self.assertEqual(resolve(self.catalog, 'upgrade_task:new-thing', [])['entry'], 'upgrade_task:*')
         unknown = resolve(self.catalog, 'brand_new:finding', [])
         self.assertEqual((unknown['action'], unknown['entry']), ('send_inhouse_ai', None))
+
+    def test_issue_missing_from_the_catalog_does_not_block_annotation(self):
+        # Audi: an open issue whose key had no catalog entry raised KeyError('severity')
+        # in annotate() and blocked the operations agent at the issue_catalog stage.
+        state = {'issues': {'brand_new:finding': {'key': 'brand_new:finding', 'status': 'open'}}}
+        annotate(state, self.catalog, [])
+        item = state['issues']['brand_new:finding']
+        self.assertEqual((item['action'], item['severity'], item['catalog_entry']), ('send_inhouse_ai', 'critical', None))
+        self.assertEqual(resolve(self.catalog, 'brand_new:finding', [])['escalate_after'], 3)
 
 
 class LocalCatalogTests(unittest.TestCase):
@@ -264,6 +316,23 @@ class WithheldUpgradeTaskTests(unittest.TestCase):
             self.maintain(2000 + 1, **result)
             self.assertEqual(self.state['issues']['upgrade_task:tarakernel']['status'], 'open', result)
 
+
+    def test_managed_unit_retires_notice_issues_from_before_enrollment(self):
+        from operations_issues import observe, hand_to_owner
+        observe(self.state, 'upgrade', {'upgrade-coordination-v1': 'Install upgrade coordination',
+                                        'ssh-honeypot-refresh-v5': 'Refresh an existing honeypot'}, 500)
+        hand_to_owner(self.state['issues']['upgrade:ssh-honeypot-refresh-v5'], 600, 'test')
+        self.maintain(2000)
+        self.assertEqual(self.state['issues']['upgrade:upgrade-coordination-v1']['status'], 'solved')
+        owner = self.state['issues']['upgrade:ssh-honeypot-refresh-v5']
+        self.assertEqual(owner['status'], 'with_owner')
+        self.assertIs(owner['detected'], False, 'the owner case shows it can be settled')
+
+    def test_managed_unit_retires_notice_issues_without_a_fresh_result(self):
+        from operations_issues import observe
+        observe(self.state, 'upgrade', {'upgrade-coordination-v1': 'Install upgrade coordination'}, 500)
+        self.maintain(2000, checked_at=2000 - upgrade.MANAGED_MAX_AGE - 1)
+        self.assertEqual(self.state['issues']['upgrade:upgrade-coordination-v1']['status'], 'solved')
 
 if __name__ == '__main__':
     unittest.main()

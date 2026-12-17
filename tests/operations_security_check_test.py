@@ -64,7 +64,7 @@ class FirewallInputDiagnosticTest(unittest.TestCase):
             conf = Path(folder) / 'tarasecfw.conf'
             conf.write_text('WAN_INTERFACE="wt9"\nSSH_PORT=4810\n')
             result = firewall_input(runner, conf)
-        self.assertEqual((result['vpn_interface'], result['ssh_port']), ('wt9', '4810'))
+        self.assertEqual((result['control_interface'], result['ssh_port']), ('wt9', '4810'))
         self.assertEqual({argv[0] for argv in calls}, {'/usr/sbin/iptables', '/usr/sbin/ip6tables', '/usr/bin/ss'})
         for argv in calls:
             self.assertFalse({'-D', '-I', '-A', '-F', '-P', '--flush', '-X'} & set(argv), argv)
@@ -75,7 +75,7 @@ class FirewallInputDiagnosticTest(unittest.TestCase):
             conf = Path(folder) / 'tarasecfw.conf'
             conf.write_text('WAN_INTERFACE=wt0; rm -rf /\nSSH_PORT=22x\n')
             result = firewall_input(lambda argv, timeout: {'exit_code': 0, 'output': ''}, conf)
-        self.assertEqual((result['vpn_interface'], result['ssh_port']), ('wt0', '22'))
+        self.assertEqual((result['control_interface'], result['ssh_port']), ('wt0', '22'))
 
     def test_dispatch_and_missing_executable(self):
         def runner(argv, timeout):

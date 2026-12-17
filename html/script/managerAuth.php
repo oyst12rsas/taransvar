@@ -164,7 +164,7 @@ try {
             managerHtmlReply(404, 'Verification link is no longer valid', 'This verification link was not found, has expired, or belongs to a rejected request.');
         }
         if (empty($row['emailVerifiedTime'])) {
-            $stmt = $conn->prepare("UPDATE managerRequest SET emailVerifiedTime=NOW(), active=IF(gatewayApprovedTime IS NOT NULL AND credentialHash IS NOT NULL,b'1',active) WHERE managerRequestId=?");
+            $stmt = $conn->prepare("UPDATE managerRequest SET emailVerifiedTime=NOW(), expires=IF(gatewayApprovedTime IS NOT NULL AND credentialHash IS NOT NULL,NULL,expires), active=IF(gatewayApprovedTime IS NOT NULL AND credentialHash IS NOT NULL,b'1',active) WHERE managerRequestId=?");
             $requestId = (int)$row['managerRequestId'];
             $stmt->bind_param('i', $requestId);
             $stmt->execute();

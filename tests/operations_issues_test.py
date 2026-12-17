@@ -3,7 +3,8 @@ from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
 import json
-from operations_issues import observe, progress, report, shadowed_loopback_findings
+from operations_issues import observe, progress, report, shadowed_loopback_findings, firmware_update_findings
+from types import SimpleNamespace
 from operations_schedule import choose_trigger
 
 class IssueTests(unittest.TestCase):
@@ -75,6 +76,28 @@ class IssueTests(unittest.TestCase):
         self.assertNotIn('SECRET', str(first))
         self.assertEqual(report(state, {item['incarnation']: 41})[0]['history'], [])
 
+    def test_report_without_receipts_stays_within_status_column(self):
+        # A DB server reports only to itself and never gets a receipt, so every
+        # issue keeps its unacknowledged history; the minute report must still
+        # fit the 64 KiB TEXT column it is stored in.
+        state = {}
+        names = {'svc%02d' % i: 'Failed ' + 'x' * 400 for i in range(40)}
+        observe(state, 'service', names, 1)
+        for i in range(30):
+            state.update(status='needs_escalation', last_action_result={'exit_code': i},
+                         task_state={'next_check': 'Continue repair or verify ' + 'y' * 200})
+            progress(state, i + 2)
+        observe(state, 'service', {k: v for k, v in list(names.items())[:3]}, 40)
+        issues = report(state, {})
+        self.assertLess(len(json.dumps(issues)), 56000)
+        # Open cases come before solved ones when something must be left out.
+        self.assertEqual({i['key'] for i in issues if i['status'] not in ('solved', 'settled')},
+                         {'service:svc00', 'service:svc01', 'service:svc02'})
+        # History is a prefix from the receipt, so later receipts cannot skip events.
+        for item in issues:
+            ids = [e['event_id'] for e in item['history']]
+            self.assertEqual(ids, list(range(1, len(ids) + 1)))
+
     def test_other_check_cannot_close_issue(self):
         state = {}
         observe(state, 'deployment', {'missing': 'Missing'}, 1)
@@ -107,7 +130,7 @@ class IssueTests(unittest.TestCase):
         view = report(state, {item['incarnation']:'1'})[0]
         self.assertEqual(view['history'], [])
         self.assertIn('a.service', view['verification_needed'])
-        self.assertIn('no repair result', view['status_explanation'])
+        self.assertIn('queued for automatic', view['status_explanation'])
 
     def test_read_only_command_is_not_a_successful_repair(self):
         state = {}
@@ -115,3 +138,34 @@ class IssueTests(unittest.TestCase):
         state.update(status='command_executed', last_action_result={'read_only':True,'exit_code':0})
         progress(state, 2)
         self.assertEqual(state['issues']['service:a']['status'], 'pending')
+
+
+class FirmwareTests(unittest.TestCase):
+    """Firmware updates are N/A in a virtual machine: its firmware is the host's."""
+    def fake(self, vm, upgrades):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv[0])
+            if argv[0] == 'systemd-detect-virt':
+                return SimpleNamespace(returncode=0 if vm else 1, stdout='')
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                {'Devices': [{'Name': 'disk', 'Releases': [{}]}] * upgrades}))
+        return run, calls
+
+    def test_physical_server_reports_available_firmware(self):
+        run, calls = self.fake(vm=False, upgrades=2)
+        self.assertEqual(firmware_update_findings(run), {'available': '2 device firmware upgrade(s) are available'})
+        self.assertIn('fwupdmgr', calls)
+
+    def test_virtual_machine_has_no_firmware_issue_and_skips_fwupd(self):
+        run, calls = self.fake(vm=True, upgrades=2)
+        self.assertEqual(firmware_update_findings(run), {})
+        self.assertNotIn('fwupdmgr', calls)
+
+    def test_missing_detect_virt_falls_back_to_fwupd(self):
+        def run(argv, **kwargs):
+            if argv[0] == 'systemd-detect-virt':
+                raise FileNotFoundError(argv[0])
+            return SimpleNamespace(returncode=0, stdout='{"Devices": []}')
+        self.assertEqual(firmware_update_findings(run), {})

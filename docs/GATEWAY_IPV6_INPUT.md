@@ -7,15 +7,15 @@ therefore survive every reload.
 
 The new helper validates configuration and the candidate IPv6 filter transaction
 before the existing IPv4 setup changes rules. It atomically rebuilds its owned
-`TARASEC_IPV6_INPUT` chain, removes exact blanket acceptance for WAN_INTERFACE,
+`TARASEC_IPV6_INPUT` chain, removes exact blanket acceptance for CONTROL_INTERFACE,
 appends its INPUT hook after existing rules and sets INPUT policy DROP. It does
 not flush IPv6 forwarding, NAT, NetBird ACLs, or existing source/timed SSH gates.
 Explicit earlier owner rules retain their order and may further allow or deny.
-The usual `netfilter-persistent save` then persists the resulting IPv6 rules.
+The usual `netfilter-persistent save` then persists the resulting IPv6 rules. `CONTROL_INTERFACE` is the route used to reach the DB server and partner services; `WAN_INTERFACE` remains the physical uplink.
 
 The owned policy permits loopback, established/related traffic, ICMPv6 error/link
 configuration traffic and DHCPv6 client replies. Echo requests follow ALLOW_PING.
-ALLOW_WEB and configured TCP_PORTS/UDP_PORTS open services only on WAN_INTERFACE.
+ALLOW_WEB and configured TCP_PORTS/UDP_PORTS open services only on CONTROL_INTERFACE.
 SSH_PORT is excluded from TCP_PORTS; it requires ALLOW_SSH plus explicit
 SSH_ALLOWED_IPV6_SOURCES (comma-separated IPv6 hosts/CIDRs). IPv4 SSH sources do
 not grant IPv6 access. Existing SSH gates run first and may still deny these

@@ -1,5 +1,6 @@
-"""Gateway-only activity policy based on authenticated, associated Wi-Fi clients."""
+"""Gateway activity policy based on meaningful authenticated hotspot data use."""
 import json
+import os
 import re
 from pathlib import Path
 import time
@@ -10,6 +11,24 @@ MAC = re.compile(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')
 INTERFACE = re.compile(r'[A-Za-z0-9_.:-]{1,15}')
 INACTIVE = re.compile(r'^\s*inactive time:\s*(\d+)\s*ms\s*$')
 IDLE_SECONDS = 120
+ACCOUNTING_WINDOW_SECONDS = IDLE_SECONDS
+MEANINGFUL_USAGE_MIB_PER_MINUTE = 0.25
+NDSCTL_CANDIDATES = ('/usr/bin/ndsctl', '/usr/sbin/ndsctl')
+MARIADB_CANDIDATES = ('/usr/bin/mariadb', '/usr/bin/mysql')
+# Background phone checks and keepalives should not block gateway maintenance.
+# Count only authenticated users transferring at least 256 KiB in a usage
+# minute. userusage rows are measured byte deltas, not request or association
+# events, and ordinary phone background traffic does not extend the idle timer.
+ACCOUNTING_SQL = (
+    "SELECT COUNT(DISTINCT active_minutes.user), COALESCE(TIMESTAMPDIFF(SECOND, "
+    "STR_TO_DATE(MAX(activity_minute), '%Y-%m-%d %H:%i'), NOW()), -1) FROM ("
+    "SELECT u.user, u.yyyymmddhh AS activity_minute "
+    "FROM userusage u WHERE u.mb > 0 AND EXISTS ("
+    "SELECT 1 FROM session s WHERE s.username = u.user AND s.ip = u.ip AND s.active = 1) "
+    "AND u.yyyymmddhh >= DATE_FORMAT(NOW() - INTERVAL "
+    + str(ACCOUNTING_WINDOW_SECONDS + 60) + " SECOND, '%Y-%m-%d %H:%i') "
+    + "GROUP BY u.user, u.yyyymmddhh HAVING SUM(u.mb) >= "
+    + str(MEANINGFUL_USAGE_MIB_PER_MINUTE) + ") active_minutes")
 
 
 def is_gateway(trusted):
@@ -106,38 +125,79 @@ def _station_inactivity(raw):
 
 
 def sample(run, trusted, now=None):
-    """Fail closed unless ndsctl and iw both provide a current client snapshot.
+    """Busy only while a logged-in user has meaningful data use; otherwise quiet.
 
-    A gateway is quiet when no authenticated, associated Wi-Fi station has sent
-    a frame in the preceding two minutes. No DB, demo-feed, or login-session
-    activity is consulted by this policy.
+    Only logged-in users with meaningful measured data use count. Radio frames,
+    client association, and low-volume background requests do not keep the
+    gateway busy. Hotspot accounting blocks maintenance when an active user
+    transfers at least 256 KiB in a usage minute and the two-minute idle period
+    has not elapsed. Low-volume usage does not extend the timer. Missing evidence
+    alone does not make it busy.
     """
     now = time.time() if now is None else now
+    sample = {'checked_at': now, 'complete': True, 'active_demo': False,
+              'meaningful_traffic': False, 'quiet_for_seconds': IDLE_SECONDS,
+              'activity_policy': 'gateway_authenticated_wifi_meaningful_usage',
+              'hotspot_installed': any(os.path.lexists(c) for c in NDSCTL_CANDIDATES),
+              'authenticated_wifi_clients': 0, 'recent_wifi_clients': 0,
+              'accounting_active_users': 0,
+              'accounting_minimum_mib_per_minute': MEANINGFUL_USAGE_MIB_PER_MINUTE,
+              'accounting_window_seconds': 60,
+              'evidence': []}
+    busy_quiet_for = []
     try:
-        ndsctl = _tool('ndsctl', trusted, ('/usr/bin/ndsctl', '/usr/sbin/ndsctl'))
-        iw = _tool('iw', trusted, ('/usr/sbin/iw', '/usr/bin/iw'))
-        status = run([ndsctl, 'status'], 5)
-        if status['exit_code'] != 0:
-            raise ValueError('openNDS status is unavailable')
-        interface = _interface(status['output'])
-        clients = run([ndsctl, 'json'], 5)
-        if clients['exit_code'] != 0:
-            raise ValueError('openNDS client list is unavailable')
-        authenticated = _authenticated_macs(clients['output'])
-        stations = run([iw, 'dev', interface, 'station', 'dump'], 5)
-        if stations['exit_code'] != 0:
-            raise ValueError('Wi-Fi station activity is unavailable')
-        activity = _station_inactivity(stations['output'])
-        ages = [activity[mac] // 1000 for mac in authenticated if mac in activity]
-        recent = [age for age in ages if age < IDLE_SECONDS]
-        quiet_for = min(ages) if ages else IDLE_SECONDS
-        return {'checked_at': now, 'complete': True, 'active_demo': False,
-                'meaningful_traffic': bool(recent), 'quiet_for_seconds': quiet_for,
-                'activity_policy': 'gateway_authenticated_wifi_only',
-                'authenticated_wifi_clients': len(ages),
-                'recent_wifi_clients': len(recent)}
+        wifi = _wifi_stations(run, trusted)
+        sample['evidence'].append('wifi')
+        sample.update(authenticated_wifi_clients=wifi['authenticated'], recent_wifi_clients=wifi['recent'])
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-        return {'checked_at': now, 'complete': False,
-                'activity_policy': 'gateway_authenticated_wifi_only',
-                'reason': 'gateway_wifi_activity_unavailable',
-                'diagnostic': str(error)[:160]}
+        sample['wifi_diagnostic'] = str(error)[:160]
+    try:
+        users, age = _accounting(run, trusted)
+        sample['evidence'].append('accounting')
+        sample['accounting_active_users'] = users
+        if users:
+            busy_quiet_for.append(max(0, age - 60))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        sample['accounting_diagnostic'] = str(error)[:160]
+    if busy_quiet_for:
+        quiet_for = min(busy_quiet_for)
+        sample.update(meaningful_traffic=quiet_for < IDLE_SECONDS,
+                      quiet_for_seconds=quiet_for)
+    return sample
+
+
+def _wifi_stations(run, trusted):
+    """Authenticated Wi-Fi stations and how many sent a frame in the last two minutes."""
+    ndsctl = _tool('ndsctl', trusted, NDSCTL_CANDIDATES)
+    iw = _tool('iw', trusted, ('/usr/sbin/iw', '/usr/bin/iw'))
+    status = run([ndsctl, 'status'], 5)
+    if status['exit_code'] != 0:
+        raise ValueError('openNDS status is unavailable')
+    interface = _interface(status['output'])
+    clients = run([ndsctl, 'json'], 5)
+    if clients['exit_code'] != 0:
+        raise ValueError('openNDS client list is unavailable')
+    authenticated = _authenticated_macs(clients['output'])
+    stations = run([iw, 'dev', interface, 'station', 'dump'], 5)
+    if stations['exit_code'] != 0:
+        raise ValueError('Wi-Fi station activity is unavailable')
+    activity = _station_inactivity(stations['output'])
+    ages = [activity[mac] // 1000 for mac in authenticated if mac in activity]
+    recent = [age for age in ages if age < IDLE_SECONDS]
+    return {'authenticated': len(ages), 'recent': len(recent),
+            'quiet_for': min(recent) if recent else IDLE_SECONDS}
+
+
+def _accounting(run, trusted):
+    """(logged-in users with recent data use, seconds since the newest usage minute began)."""
+    client = _tool('mariadb', trusted, MARIADB_CANDIDATES)
+    result = run([client, '-N', '-B', 'taransvar', '-e', ACCOUNTING_SQL], 10)
+    if result['exit_code'] != 0:
+        raise ValueError('Hotspot accounting is unavailable')
+    fields = result['output'].split()
+    if len(fields) != 2:
+        raise ValueError('Unexpected accounting answer')
+    users, age = int(fields[0]), int(fields[1])
+    if users < 0 or (users and age < 0):
+        raise ValueError('Invalid accounting answer')
+    return users, age

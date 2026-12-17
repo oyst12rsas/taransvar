@@ -600,7 +600,7 @@ static unsigned int module_ip4_pre_routing_handler(void *priv, struct sk_buff *s
 							pr_warn("tarakernel: ***** ERROR **** cMsg buffer is too short. %zu bytes required (currently %zu)\n", strlen(cMsg)+1, sizeof(cMsg));
 
 					if (!dropFromLogging(pPacket))
-						pr_info("tarakernel: PR infected: %s", cMsg);
+						tk_debug_ratelimited(2, "PR infected: %s", cMsg);
 				}
 
 			    if (bDropping)

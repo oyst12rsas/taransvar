@@ -5,6 +5,8 @@ on:
       - 'html/script/operationsActivity*.php'
       - 'html/gatekeeper/func/operationsStatusView.php'
       - 'tests/operations_status_view_test.php'
+      - 'tests/remote_unit_issue_links_test.php'
+      - 'html/gatekeeper/func/unitsMore.php'
       - 'misc/operations_deployment.py'
       - 'tests/operations_deployment_test.py'
       - 'misc/operations_policy.py'
@@ -47,5 +49,6 @@ jobs:
       - run: python3 -m json.tool misc/operations-agent.json.example >/dev/null
       - run: bash -n misc/install_operations_agent.sh misc/configure_operations_activity.sh misc/configure_operations_local_activity.sh
       - run: php tests/operations_status_view_test.php
+      - run: php tests/remote_unit_issue_links_test.php
       - run: php -n tests/operations_activity_auth_test.php
       - run: php -l html/script/operationsActivity.php && php -l html/script/operationsActivityAuth.php && php -l html/gatekeeper/func/operationsStatusView.php

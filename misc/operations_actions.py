@@ -222,6 +222,57 @@ def prune_upgrade_dumps(directory=Path('/var/lib/tarasec/upgrade'), keep=2):
     return result
 
 
+RECLAIM_MIN_FREE_BYTES = 256 * 1024 * 1024
+RECLAIM_MARGIN_BYTES = 512 * 1024 * 1024
+RECLAIM_TIMEOUT_SECONDS = 1800
+# Tables with their own .ibd file (SPACE <> 0): rebuilding one in the shared
+# ibdata1 would free nothing on disk.
+RECLAIM_QUERY = (
+    "SELECT t.table_name, t.data_length + t.index_length, t.data_free "
+    "FROM information_schema.tables t "
+    "JOIN information_schema.INNODB_SYS_TABLES s ON s.NAME = CONCAT(t.table_schema, '/', t.table_name) "
+    "WHERE t.table_schema = 'taransvar' AND t.engine = 'InnoDB' AND s.SPACE <> 0 "
+    "AND t.data_free >= " + str(RECLAIM_MIN_FREE_BYTES) + " ORDER BY t.data_free DESC LIMIT 5")
+
+
+def reclaim_table_space(run, available_bytes, mariadb='/usr/bin/mariadb'):
+    """Rebuild at most one TaraSec table whose file is mostly empty space after deletions.
+
+    Deleting rows (retention) makes InnoDB pages reusable but never shrinks the file;
+    OPTIMIZE TABLE (an online rebuild) does. It writes a fresh copy of the live rows
+    first, so a table is only chosen when free disk covers twice its live size plus a
+    margin. One table per call keeps each run bounded; the caller repeats while the
+    disk stays above its threshold.
+    """
+    result = {'status': 'nothing_to_reclaim', 'table': None}
+    listing = run([mariadb, '-N', '-B', '-e', RECLAIM_QUERY], 60)
+    if listing.get('exit_code') != 0:
+        return dict(result, status='database_unavailable')
+    candidates = []
+    for line in (listing.get('output') or '').splitlines():
+        fields = line.split('\t')
+        if len(fields) != 3 or not re.fullmatch(r'[A-Za-z0-9_]{1,64}', fields[0]):
+            continue
+        try:
+            used, free = int(fields[1]), int(fields[2])
+        except ValueError:
+            continue
+        candidates.append((fields[0], used, free))
+    for table, used, free in candidates:
+        needed = 2 * used + RECLAIM_MARGIN_BYTES
+        if available_bytes < needed:
+            result = dict(result, status='insufficient_disk_for_rebuild', table=table,
+                          live_bytes=used, reclaimable_bytes=free, needed_bytes=needed)
+            continue
+        rebuilt = run([mariadb, '-N', '-B', 'taransvar', '-e', 'OPTIMIZE TABLE `' + table + '`'],
+                      RECLAIM_TIMEOUT_SECONDS)
+        output = rebuilt.get('output') or ''
+        ok = rebuilt.get('exit_code') == 0 and re.search(r'\tstatus\tOK\s*$', output, re.M) is not None
+        return {'status': 'rebuilt' if ok else 'rebuild_failed', 'table': table,
+                'live_bytes': used, 'reclaimable_bytes': free, 'exit_code': rebuilt.get('exit_code')}
+    return result
+
+
 def automatic_log_rotation(policy, evidence, state, now, run, save, record):
     """Apply installed retention rules before any model scheduling or budget check."""
     config = policy.get('resource_protection', {})
@@ -247,9 +298,15 @@ def automatic_log_rotation(policy, evidence, state, now, run, save, record):
         critical = after['disk_used_percent'] >= float(config.get('disk_critical_percent', 90))
         backup_result = prune_upgrade_dumps(keep=1 if critical else 2)
         after = pressure(config)
+    reclaim_result = None
+    if after['disk_used_percent'] >= float(config.get('disk_used_percent', 85)):
+        # Rows deleted by retention leave empty space inside table files; rebuild one.
+        reclaim_result = reclaim_table_space(run, after.get('disk_available_bytes', 0))
+        after = pressure(config)
     state['last_log_rotation'] = {
         'checked_at': now, 'exit_code': result['exit_code'],
         'upgrade_backup_cleanup': backup_result,
+        'table_space_reclaim': reclaim_result,
         'disk_used_percent_before': evidence['disk_used_percent'],
         'disk_used_percent_after': after['disk_used_percent'],
         'package_cache_exit_code': cache_result['exit_code'] if cache_result is not None else None,

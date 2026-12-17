@@ -1,4 +1,5 @@
 """Fixed read-only diagnostics. No model-supplied paths, commands or arguments."""
+import json
 import os
 from pathlib import Path
 import re
@@ -11,9 +12,13 @@ CATALOG = {
     'large_logs': 'Find the 20 largest regular log files; metadata only, no contents.',
     'storage_summary': 'Measure allocated space under /var/log and /var/lib.',
     'gateway_startup': 'Inspect gateway service execution metadata and executable accessibility.',
+    'gateway_app_service': 'Inspect the hosted account-link poller service, timer and executable metadata without reading credentials or logs.',
     'ssh_access': 'Read SSH listening/authentication settings, TCP listeners, IPv4/IPv6 filter rules and the app SSH window set. No changes, credentials or command execution from report text.',
     'sql_connections': 'Count local database connections by user, database, command and state, with the longest idle time, against max_connections and wait_timeout. No query text or credentials.',
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
+    'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
+    'firmware_updates': 'Read available firmware names and versions without device identifiers or serial numbers. Never install firmware.',
+    'firewall_logging': 'Read IPv4/IPv6 filter LOG rules in all chains, rsyslog service state and sanitized forwarding destinations. No firewall or logging changes.',
 }
 
 
@@ -82,6 +87,52 @@ def gateway_startup(run):
     return {'exit_code': result['exit_code'], 'properties': fields}
 
 
+def gateway_app_service(run):
+    """Inspect the service named by the issue, not the unrelated gateway API."""
+    def show(unit):
+        try:
+            result = run(['systemctl', 'show', unit, '--no-pager',
+                          '--property=LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,FragmentPath,ExecStart'], 10)
+        except OSError:
+            return {'exit_code': 127, 'properties': {}}
+        properties = {}
+        for line in result.get('output', '').splitlines():
+            key, _, value = line.partition('=')
+            if key == 'ExecStart':
+                match = re.search(r'\bpath=([^ ;]+)', value)
+                if match:
+                    executable = Path(match.group(1))
+                    properties['executable'] = {
+                        'path': str(executable), 'exists': executable.exists(),
+                        'executable_by_root': os.access(executable, os.X_OK)}
+            elif key in ('LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainCode',
+                         'ExecMainStatus', 'FragmentPath'):
+                properties[key] = value
+        return {'exit_code': result.get('exit_code'), 'properties': properties}
+    try:
+        journal = run(['/usr/bin/journalctl', '-u', 'tarasec-gateway-app.service',
+                       '-n', '20', '--no-pager', '-o', 'cat'], 10)
+        # The worker emits a fixed-format stage plus a bounded failure reason.
+        # Discard all other journal text because PHP/library errors may contain
+        # secrets. Only safe punctuation and words survive this allow-list.
+        safe_errors = []
+        for line in journal.get('output', '').splitlines()[-20:]:
+            match = re.fullmatch(
+                r"Hosted app collection unavailable at stage: ([a-z_]{1,40})\. "
+                r"(Hosted app collection failed(?:\. [A-Za-z0-9_.,:()' -]{1,300}"
+                r"|: [A-Za-z0-9_\\]+; check configuration and schema\.))",
+                line.strip())
+            if match:
+                safe_errors.append((match.group(1) + ': ' + match.group(2))[:400])
+        journal_evidence = {'exit_code': journal.get('exit_code'),
+                            'safe_failure_stages': safe_errors[-5:]}
+    except OSError:
+        journal_evidence = {'exit_code': 127, 'safe_failure_stages': []}
+    return {'service': show('tarasec-gateway-app.service'),
+            'timer': show('tarasec-gateway-app.timer'),
+            'recent_safe_failure_stages': journal_evidence}
+
+
 def ssh_access(run):
     """Fixed read-only commands; base SSH settings do not resolve Match rules."""
     def collect(argv):
@@ -121,18 +172,23 @@ def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
                     'truncated': len(output) > 8000}
         except OSError:
             return {'exit_code': 127, 'output': 'Diagnostic executable unavailable.', 'truncated': False}
-    interface, ssh_port = 'wt0', '22'
+    interface, legacy_interface, ssh_port = 'wt0', None, '22'
     try:
         for line in conf.read_text(errors='replace').splitlines():
             key, _, value = line.strip().partition('=')
             value = value.strip().strip('"\'')
-            if key == 'WAN_INTERFACE' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', value):
-                interface = value
+            if key in ('CONTROL_INTERFACE', 'WAN_INTERFACE') and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', value):
+                if key == 'CONTROL_INTERFACE':
+                    interface = value
+                elif key == 'WAN_INTERFACE':
+                    legacy_interface = value
             elif key == 'SSH_PORT' and re.fullmatch(r'[0-9]{1,5}', value):
                 ssh_port = value
     except OSError:
         pass
-    return {'vpn_interface': interface, 'ssh_port': ssh_port,
+    if interface == 'wt0' and legacy_interface and re.fullmatch(r'(?:wt[0-9]+|netbird[0-9]*)', legacy_interface):
+        interface = legacy_interface
+    return {'control_interface': interface, 'vpn_interface': interface, 'ssh_port': ssh_port,
             'ipv4_input': collect(['/usr/sbin/iptables', '-L', 'INPUT', '-v', '-n', '-x', '--line-numbers']),
             'ipv6_input': collect(['/usr/sbin/ip6tables', '-L', 'INPUT', '-v', '-n', '-x', '--line-numbers']),
             'ipv4_rules': collect(['/usr/sbin/iptables', '-S', 'INPUT']),
@@ -171,15 +227,93 @@ def sql_connections(run):
                      'connections and does not close them; wait_timeout closes idle ones after that many seconds.')}
 
 
+def package_updates(run):
+    """Read pending package changes and cache age; never mutate package state."""
+    simulation = run(['/usr/bin/apt-get', '-s', '--with-new-pkgs', 'upgrade'], 45)
+    cache = run(['/usr/bin/apt-get', 'indextargets', '--format', '$(IDENTIFIER)'], 10)
+    output = simulation.get('output', '')
+    return {'simulation_exit_code': simulation.get('exit_code'),
+            'simulation': output[:12000], 'truncated': len(output) > 12000,
+            'package_cache_readable': cache.get('exit_code') == 0,
+            'note': 'Simulation only; no package changes were made.'}
+
+
+def firmware_updates(run):
+    """Report firmware inventory while dropping serials, device IDs, and URLs."""
+    try:
+        result = run(['/usr/bin/fwupdmgr', 'get-upgrades', '--json'], 45)
+        if result.get('exit_code') != 0:
+            return {'available': None, 'exit_code': result.get('exit_code')}
+        data = json.loads(result.get('output', '')[:2 * 1024 * 1024])
+        devices = data.get('Devices') if isinstance(data, dict) else None
+        if not isinstance(devices, list) or len(devices) > 512:
+            return {'available': None, 'error': 'Firmware inventory shape is invalid.'}
+        items = []
+        for device in devices:
+            if not isinstance(device, dict):
+                continue
+            releases = device.get('Releases')
+            if not isinstance(releases, list) or not releases:
+                continue
+            release = releases[0] if isinstance(releases[0], dict) else {}
+            items.append({'device': str(device.get('Name', 'Unknown device'))[:120],
+                          'current_version': str(device.get('Version', 'unknown'))[:80],
+                          'available_version': str(release.get('Version', 'unknown'))[:80],
+                          'update_message': str(release.get('Summary', ''))[:240]})
+        return {'available': len(items), 'devices': items}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {'available': None, 'error': 'Firmware inventory could not be read.'}
+
+
+def firewall_logging(run, conf=Path('/etc/rsyslog.d')):
+    """Inspect logging without exposing credentials or changing traffic rules."""
+    ipv4 = run(['/usr/sbin/iptables', '-S'], 10)
+    ipv6 = run(['/usr/sbin/ip6tables', '-S'], 10)
+    service = run(['/usr/bin/systemctl', 'show', 'rsyslog', '--no-pager',
+                   '--property=LoadState,ActiveState,SubState,Result'], 10)
+    destinations = []
+    try:
+        for path in sorted(conf.glob('*.conf'))[:64]:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+                continue
+            for line in path.read_text(errors='replace').splitlines():
+                match = re.match(r'^\s*\*\.\*\s+@{1,2}([A-Za-z0-9_.:-]{1,253})(?:\s|$)', line)
+                if match:
+                    destinations.append(match.group(1))
+    except OSError:
+        pass
+    def log_rules(result):
+        output = result.get('output', '')
+        return [line[:500] for line in output.splitlines() if ' -j LOG' in line][:64]
+
+    properties = {}
+    for line in service.get('output', '').splitlines():
+        key, _, value = line.partition('=')
+        if key in ('LoadState', 'ActiveState', 'SubState', 'Result'):
+            properties[key] = value
+    return {'ipv4_filter_exit_code': ipv4.get('exit_code'), 'ipv4_log_rules': log_rules(ipv4),
+            'ipv6_filter_exit_code': ipv6.get('exit_code'), 'ipv6_log_rules': log_rules(ipv6),
+            'rsyslog': properties, 'forwarding_destinations': sorted(set(destinations)),
+            'note': 'Read-only inspection; firewall traffic rules were not changed.'}
+
+
 def diagnose(name, run):
     if name not in CATALOG:
         raise ValueError('Unknown read-only diagnostic')
     if name == 'ssh_access':
         return ssh_access(run)
+    if name == 'gateway_app_service':
+        return gateway_app_service(run)
     if name == 'firewall_input':
         return firewall_input(run)
     if name == 'sql_connections':
         return sql_connections(run)
+    if name == 'package_updates':
+        return package_updates(run)
+    if name == 'firmware_updates':
+        return firmware_updates(run)
+    if name == 'firewall_logging':
+        return firewall_logging(run)
     if name == 'deployment_status':
         from operations_deployment import deployment_inventory
         return deployment_inventory(run)

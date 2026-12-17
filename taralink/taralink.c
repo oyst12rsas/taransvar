@@ -116,6 +116,7 @@ void init_background_infecton_change_partner_notification(unsigned int ip, unsig
 unsigned int inet__aton(char *lpIp);
 int send_to_kernel(int fd, const void *data, size_t len);
 void insertHackReport(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, char *cCategory, char *cInfo, unsigned int nRemoteUnitId, unsigned int nInfectionId, unsigned int nSeverity, unsigned int nBotnetId);
+void insertHackReportForUnit(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, char *cCategory, char *cInfo, unsigned int nRemoteUnitId, unsigned int nInfectionId, unsigned int nSeverity, unsigned int nBotnetId, unsigned int nIncidentUnitId);
 static int test_stmt_error(MYSQL_STMT * stmt, int status);  //Defined in module_traffic_report.c for now
 void urlencode(const char *src, char *dst, size_t dstsize);
 
@@ -523,9 +524,30 @@ void registerRemoteInfection(u_int32_t nSenderIp, char *lpMessage)
     unsigned short port = sPort;
     //unsigned int sentByIp = ip;
 
+	/* Newer senders append " unit=<unitId>" (THREAT_INFO_UNIT_TAG) to the
+	 * info text: the infected unit on the sender. Take it off the stored info
+	 * and use it to keep one hack report per remote unit. Reports without it
+	 * still work (the infection ID, then the source, decide the incident). */
+	unsigned int nRemoteUnit = 0;
+	char *lpUnitTag = NULL;
+	for (char *lpFind = strstr(cInfo, THREAT_INFO_UNIT_TAG); lpFind; lpFind = strstr(lpFind + 1, THREAT_INFO_UNIT_TAG))
+		lpUnitTag = lpFind;    /* the last one is the sender's */
+	if (lpUnitTag)
+	{
+		char *lpDigits = lpUnitTag + strlen(THREAT_INFO_UNIT_TAG);
+		char *lpEnd = NULL;
+		unsigned long nParsedUnit = strtoul(lpDigits, &lpEnd, 10);
+		if (lpEnd != lpDigits && *lpEnd == '\0' && nParsedUnit > 0 && nParsedUnit <= UINT32_MAX)
+		{
+			nRemoteUnit = (unsigned int)nParsedUnit;
+			*lpUnitTag = '\0';
+		}
+	}
+
 	// Preserve unauthenticated evidence without silently promoting the sender
 	// to a trusted partner. Policy/AI can corroborate or reject it later.
-	insertHackReport(0 /*MYSQL *conn*/, ip, sPort, nSenderIp, "unverified_threat_info", cInfo, nOwnersId, nInfectionId, nSeverity, nBotnetId);
+	insertHackReportForUnit(0 /*MYSQL *conn*/, ip, sPort, nSenderIp, "unverified_threat_info", cInfo,
+	                        nRemoteUnit ? nRemoteUnit : nOwnersId, nInfectionId, nSeverity, nBotnetId, nRemoteUnit);
 }
 
 void handle_udp(int udp_fd)

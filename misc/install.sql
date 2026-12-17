@@ -767,8 +767,38 @@ UPDATE setup SET dbVersion = 105;
 ALTER TABLE setup ALTER COLUMN hotspot SET DEFAULT b'0';
 UPDATE setup SET dbVersion = 106;
 
+#version 107 (261212)
+# The 7-day expiry only limits how long a manager request may stay pending.
+# Once a request is email-verified, gateway-approved and credentialled, the
+# grant lasts until revoked. Clear the leftover expiry on completed grants.
+UPDATE managerRequest SET expires = NULL
+WHERE emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL
+  AND credentialHash IS NOT NULL AND rejectedTime IS NULL;
+UPDATE setup SET dbVersion = 107;
+
+#version 108 (261214)
+# One hack report per incident: a repeat from the same reporter about the same
+# source and category refreshes lastSeen on the existing report (report.php and
+# taralink insertHackReport). This index keeps that lookup off a full scan.
+CREATE INDEX idx_hackreport_incident ON hackReport (ip, sentByIp, hrCategory, lastSeen);
+UPDATE setup SET dbVersion = 108;
+
+#version 109 (261215)
+# Status-log archive and retention select old rows by created. Without this
+# index each batch scans the whole partnerRouterStatusLog table.
+CREATE INDEX idx_statuslog_created ON partnerRouterStatusLog (created, ip);
+UPDATE setup SET dbVersion = 109;
+
+#version 110 (261215)
+# Keep DHCP and authenticated hotspot clients classified in the canonical
+# client inventory. VPN routers remain in partnerRouter.
+ALTER TABLE unit
+  ADD COLUMN unitType varchar(24) NOT NULL DEFAULT 'network_unit' AFTER lastSeen;
+UPDATE unit SET unitType=IF(mac IS NULL, 'network_unit', 'dhcp_client');
+UPDATE setup SET dbVersion = 110;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 107;
+#update setup set dbVersion = 111;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

@@ -27,10 +27,17 @@ function upgradeRolloutUnitProblems(array $r, string $candidate, int $generation
     if ($healthAge===null || $healthAge<0 || $healthAge>180) $problems[]='Health check is stale ('.($healthAge===null ? 'never reported' : upgradeRolloutAge(max(0,$healthAge)).' old').')';
     elseif (($h['ok']??false)!==true) $problems[]='Health check is failing';
     if (($m['scheduler']['status']??'')==='blocked') $problems[]='Upgrade scheduler is blocked: '.substr((string)($m['scheduler']['reason']??'no reason given'),0,120);
-    if ((string)($r['knl']??'')!=='1') $problems[]='Kernel module is not running';
-    if ((string)($r['lnk']??'')!=='1') $problems[]='taralink is not running';
     return $problems;
 }
+/** Shown on the rollout page but never holding the fleet: often unrelated to the release (a reboot is pending, say). */
+function upgradeRolloutUnitWarnings(array $r): array {
+    if (!$r) return [];
+    $warnings=[];
+    if ((string)($r['knl']??'')!=='1') $warnings[]='Warning: kernel module is not running';
+    if ((string)($r['lnk']??'')!=='1') $warnings[]='Warning: taralink is not running';
+    return $warnings;
+}
+
 /**
  * Optional observation period before promotion. Default none: a candidate promotes as soon as
  * enough test units report it verified and healthy after installation and none is failing.
@@ -42,14 +49,10 @@ function upgradeRolloutSoakSeconds(array $policy): int {
     $s=is_numeric($policy['soak_seconds']??null) ? (int)$policy['soak_seconds'] : 0;
     return in_array($s,[82800,86400],true) ? 0 : max(0,$s);
 }
-/**
- * How long an unpromoted candidate pins the test units before newer source may replace it.
- * Independent of the (now optional) observation period, so a candidate is never replaced
- * while test units are still installing it.
- */
-function upgradeRolloutStaleSeconds(): int { return 82800; }
 /** A test unit that started the candidate but has no verified or failed result after this long is failing it. */
 function upgradeRolloutRunningTimeout(): int { return 2400; }
+/** Test units install a candidate on their own this long after the first test unit is ready on it. */
+function upgradeRolloutPickupSeconds(): int { return 1800; }
 /** A test unit that reported within this period counts as online for the required-unit count. */
 function upgradeRolloutOnlineSeconds(): int { return 1800; }
 /**
@@ -154,12 +157,17 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
                 }
             } else unset($state['running_since'][$test]);
             $state['units'][$test]=$problems;
+            $state['warnings'][$test]=upgradeRolloutUnitWarnings($r);
         }
+        $state['warnings']=array_intersect_key($state['warnings']??[],array_flip($tests));
         // A unit removed from the test list no longer holds the fleet.
         $state['failing']=array_intersect_key($state['failing']??[],array_flip($tests));
         $state['running_since']=array_intersect_key($state['running_since']??[],array_flip($tests));
         // Enough healthy units promote; a failing test unit still holds (see below).
         $ready=count($tests)-count(array_filter($state['units']));
+        // The first test unit ready on the candidate approves it for the other test units,
+        // which install it on their own from upgradeRolloutPickupSeconds() later.
+        if ($ready>=1&&!$state['failing']) $state['approved_at']??=$now;
         $healthy=$ready>=$required;
         if (!$healthy || $state['failing'] || $now-($state['last_observed_at']??0)>180) unset($state['healthy_since']);
         if ($healthy&&!$state['failing']) $state['healthy_since']??=$now;
@@ -175,20 +183,22 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     } else unset($state['required']);
     $state['units_checked_at']=$now;
     $isTest=in_array($ip,$tests,true);
-    // A candidate that has not been promoted within one soak period is replaced by newer source.
-    // Otherwise stuck test units pin themselves to an old candidate that can never be promoted,
-    // and fixes to the upgrader itself (which ship inside the candidate) can never reach them.
-    // A candidate in a healthy observation run is never replaced, so it can still promote.
-    $stale=$candidate!==''&&!isset($state['healthy_since'])
-        &&$now-(int)($state['candidate_at']??$now)>=upgradeRolloutStaleSeconds();
+    // The newest revision wins: a test unit offering newer main replaces an unpromoted candidate
+    // straight away, so test units are never sent back to an older revision than they fetched,
+    // and the units the owner upgrades by hand count for the candidate they install.
+    // A unit offers the main head it has just fetched, so a different offer is newer source.
+    // Only a candidate in a configured observation period (soak_seconds above zero) with enough
+    // healthy units is kept, so it can still finish; with the default of no period it has
+    // already promoted at that point.
+    $observing=isset($state['healthy_since'])&&upgradeRolloutSoakSeconds($policy)>0&&empty($state['failing']);
     if ($isTest&&preg_match('/^[a-f0-9]{40}$/D',$offered)&&$version>0
         && ($candidate===''||($state['stable_revision']??'')===$candidate
-            || ((!empty($state['failing'])||$stale)&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
+            || (!$observing&&$version>=($state['candidate_version']??0))) && $offered!==$candidate) {
         // A promoted release that has since failed must not go back out to the fleet.
         if (!empty($state['failing'])&&($state['stable_revision']??'')===$candidate) unset($state['stable_revision'],$state['stable_version']);
         $state['candidate_revision']=$offered;$state['candidate_version']=$version;$state['candidate_at']=$now;
         $detail='Candidate '.substr($offered,0,9).' nominated; the other test units install it at their next daily run';
-        unset($state['healthy_since'],$state['failing'],$state['failure_seen'],$state['running_since']);$state['last_observed_at']=$now;
+        unset($state['healthy_since'],$state['failing'],$state['failure_seen'],$state['running_since'],$state['approved_at']);$state['last_observed_at']=$now;
     }
     if (!empty($state['failing'])) {
         $state['failed']=true;
@@ -199,7 +209,10 @@ function upgradeRolloutEvaluate(array $policy, array &$state, array $reports, st
     // Tells a fleet unit that is already on the fleet release to ask again soon: the candidate
     // can promote within minutes of the test units' nightly run, and the fleet takes it the same night.
     $pending=!$isTest&&($state['candidate_revision']??'')!==''&&($state['candidate_revision']??'')!==($state['stable_revision']??'');
-    return array_replace($base,['allowed'=>$target!=='','target_revision'=>$target,
+    // Test units pick up a candidate another test unit has approved, without waiting for 03:00.
+    $pickup=$isTest&&isset($state['approved_at'])&&($state['stable_revision']??'')!==($state['candidate_revision']??'')
+        ? ['pickup_at'=>(int)$state['approved_at']+upgradeRolloutPickupSeconds()] : [];
+    return array_replace($base,$pickup,['allowed'=>$target!=='','target_revision'=>$target,
         'cohort'=>$isTest?'canary':'fleet','reason'=>$target!==''?'Eligible pinned release':'Waiting for healthy test machines and observation period',
         'detail'=>$detail,'promotion_pending'=>$pending]);
 }

@@ -1,4 +1,4 @@
-"""Red problems from the per-minute status report become cases; the SQL diagnostic reads only counts."""
+"""Red problems from the minute handoff become cases; the SQL diagnostic reads only counts."""
 import json
 import sys
 import unittest
@@ -8,7 +8,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
 import operations_diagnostics  # noqa: E402
 import operations_issues  # noqa: E402
-from operations_issues import observe, status_report_findings  # noqa: E402
+from operations_issues import observe, node_status_findings  # noqa: E402
 
 NOW = 1_800_000_000
 ISSUES = [
@@ -21,51 +21,52 @@ ISSUES = [
 ]
 
 
-def database(checked, status, exit_code=0):
-    calls = []
+class Handoff:
+    """The root-only minute handoff (/var/lib/tarasec/operations-observations.json)."""
+    def __init__(self, data, uid=0, mode=0o100600):
+        self.text = data if isinstance(data, str) else json.dumps(data)
+        self.uid, self.mode = uid, mode
 
-    def run(argv, timeout):
-        calls.append(argv)
-        return {'exit_code': exit_code, 'output': f'{checked}\t{json.dumps(status)}\n'}
-    run.calls = calls
-    return run
+    def stat(self):
+        return mock.Mock(st_uid=self.uid, st_mode=self.mode, st_size=len(self.text))
+
+    def read_text(self):
+        return self.text
+
+
+def status_findings(data, now=NOW, **kw):
+    found = node_status_findings(now, path=Handoff(data, **kw))
+    return None if found is None else found['status']
 
 
 class StatusReportFindings(unittest.TestCase):
-    def setUp(self):
-        patcher = mock.patch('shutil.which', lambda name: '/usr/bin/' + name)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def test_red_problems_become_findings(self):
-        run = database(NOW - 60, {'sqlConns': '142', 'issues': ISSUES})
-        findings = status_report_findings(run, NOW)
+        findings = status_findings({'checked_at': NOW - 60, 'issues': ISSUES})
         self.assertEqual(findings, {'sql_connections': 'SQL connections: 142 SQL connections are open (running and sleeping).'})
-        self.assertIn('networkStatus', run.calls[0][-1])
-        self.assertIn('taransvar', run.calls[0])
 
-    def test_problems_the_agent_checks_itself_are_not_doubled(self):
-        findings = status_report_findings(database(NOW, {'issues': ISSUES}), NOW)
-        self.assertNotIn('reboot_required', findings)
-        self.assertNotIn('services', findings)
+    def test_problems_other_checks_cover_are_not_doubled(self):
+        findings = status_findings({'checked_at': NOW, 'issues': ISSUES + [
+            {'key': 'security_updates', 'severity': 'red', 'title': 'Security updates', 'message': '2.'}]})
+        for key in ('reboot_required', 'services', 'security_updates'):
+            self.assertNotIn(key, findings)
 
     def test_no_fresh_list_is_no_evidence(self):
-        self.assertIsNone(status_report_findings(database(NOW - 600, {'issues': ISSUES}), NOW))
-        self.assertIsNone(status_report_findings(database(NOW, {'sqlConns': '142'}), NOW))  # older reporter
-        self.assertIsNone(status_report_findings(database(NOW, {'issues': ISSUES}, exit_code=1), NOW))
-        self.assertIsNone(status_report_findings(lambda argv, timeout: {'exit_code': 0, 'output': 'garbage'}, NOW))
-        with mock.patch('shutil.which', lambda name: None):
-            self.assertIsNone(status_report_findings(database(NOW, {'issues': ISSUES}), NOW))
+        self.assertIsNone(node_status_findings(NOW, path=Handoff({'checked_at': NOW - 600, 'issues': ISSUES})))
+        self.assertIsNone(status_findings({'checked_at': NOW, 'updates': '0;0'}))  # older reporter
+        self.assertIsNone(node_status_findings(NOW, path=Handoff('garbage')))
+        self.assertIsNone(node_status_findings(NOW, path=Handoff({'checked_at': NOW, 'issues': ISSUES}, uid=1000)))
+        self.assertIsNone(node_status_findings(NOW, path=Handoff({'checked_at': NOW, 'issues': ISSUES}, mode=0o100666)))
 
     def test_case_opens_and_closes_with_the_report(self):
         state = {}
-        observe(state, 'status', status_report_findings(database(NOW, {'issues': ISSUES}), NOW), NOW)
+        observe(state, 'status', status_findings({'checked_at': NOW, 'issues': ISSUES}), NOW)
         self.assertEqual(state['issues']['status:sql_connections']['status'], 'open')
-        observe(state, 'status', status_report_findings(database(NOW + 60, {'issues': []}), NOW + 60), NOW + 60)
+        observe(state, 'status', status_findings({'checked_at': NOW + 60, 'issues': []}, now=NOW + 60), NOW + 60)
         self.assertEqual(state['issues']['status:sql_connections']['status'], 'solved')
 
-    def test_covered_keys_match_the_agents_own_checks(self):
-        self.assertEqual(operations_issues.STATUS_KEYS_COVERED, {'reboot_required', 'services'})
+    def test_covered_keys(self):
+        self.assertEqual(operations_issues.STATUS_KEYS_COVERED,
+                         {'reboot_required', 'services', 'updates', 'security_updates'})
 
 
 class SqlConnectionsDiagnostic(unittest.TestCase):

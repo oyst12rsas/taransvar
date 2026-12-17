@@ -116,8 +116,10 @@ class EscalationTests(unittest.TestCase):
             progress(state, now=100)
         for key in (VPN, VPN6):
             item = state['issues'][key]
-            self.assertEqual(item['status'], 'blocked', key)
-            self.assertEqual(item['blocker'], 'No progress after collecting firewall_input', key)
+            # Nowhere else to escalate: each case goes to the owner, with the worker's reason.
+            self.assertEqual(item['status'], 'with_owner', key)
+            self.assertIn('No progress after collecting firewall_input', item['blocker'], key)
+            self.assertEqual([e['kind'] for e in item['history']][-2:], ['progress', 'handed_to_owner'], key)
 
     def test_a_solved_issue_starts_over(self):
         catalog = load(local_path=None)

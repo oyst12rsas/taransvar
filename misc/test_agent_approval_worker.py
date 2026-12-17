@@ -24,6 +24,35 @@ def evidence(gateway=False):
     }
 
 
+def unit_evidence(is_gateway="0", status="203", enabled="enabled", executable=False, persistent=True):
+    return {
+        "tarasecfw_selected_fields": {"IS_GATEWAY": is_gateway},
+        "services": {
+            "tarasec-gateway.service": {
+                "stdout": "ActiveState=failed\nResult=exit-code\nExecMainStatus=" + status + "\n",
+                "enabled": {"stdout": enabled + "\n"}, "executable": {"executable": executable}},
+            "netfilter-persistent.service": {
+                "stdout": "ActiveState=" + ("active" if persistent else "inactive") + "\n",
+                "enabled": {"stdout": ("enabled" if persistent else "disabled") + "\n"}},
+        },
+    }
+
+
+class ObsoleteGatewayUnitTests(unittest.TestCase):
+    def test_failed_unit_on_non_gateway_is_obsolete_whatever_the_exit_status(self):
+        # gouda: not a gateway, unit enabled and failed with status 1 since boot.
+        self.assertTrue(worker.obsolete_unit_candidate(unit_evidence(status="203")))
+        self.assertTrue(worker.obsolete_unit_candidate(unit_evidence(status="1", executable=True)))
+
+    def test_gateway_disabled_unit_or_missing_persistent_rules_are_not_candidates(self):
+        self.assertFalse(worker.obsolete_unit_candidate(unit_evidence(is_gateway="1", status="1")))
+        self.assertFalse(worker.obsolete_unit_candidate(unit_evidence(status="1", enabled="disabled")))
+        self.assertFalse(worker.obsolete_unit_candidate(unit_evidence(status="1", persistent=False)))
+        running = unit_evidence(status="0")
+        running["services"]["tarasec-gateway.service"]["stdout"] = "ActiveState=active\n"
+        self.assertFalse(worker.obsolete_unit_candidate(running))
+
+
 class SocketActivatedSshTests(unittest.TestCase):
     """Ubuntu's ssh.socket: systemd owns the port and /run/sshd appears only once sshd starts."""
     def concerns(self, listener_owner, syntax):

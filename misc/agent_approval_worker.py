@@ -420,7 +420,7 @@ def health(evidence):
             concerns.append("Honeypot listener missing")
     if "authenticationmethods any" in auth and "passwordauthentication yes" in auth:
         concerns.append("Password alone may authenticate")
-    interface = fields.get("WAN_INTERFACE", "wt0")
+    interface = fields.get("CONTROL_INTERFACE") or fields.get("WAN_INTERFACE", "wt0")
     all_vpn = "-A INPUT -i " + interface + " -j ACCEPT"
     if all_vpn in rules:
         concerns.append("Broad VPN INPUT acceptance")
@@ -444,15 +444,17 @@ def health(evidence):
 
 
 def obsolete_unit_candidate(evidence):
+    # A non-gateway has no use for tarasec-gateway.service (netfilter-persistent loads
+    # its rules), so a failed, enabled unit is obsolete whatever its exit status: a
+    # missing program (203) or a script that runs and fails (1). Disabling it runs
+    # nothing and leaves live rules unchanged.
     fields = evidence["tarasecfw_selected_fields"]
     gateway = evidence["services"]["tarasec-gateway.service"]
     persistent = evidence["services"]["netfilter-persistent.service"]
     return (
         fields.get("IS_GATEWAY") == "0"
         and "ActiveState=failed" in gateway.get("stdout", "")
-        and "ExecMainStatus=203" in gateway.get("stdout", "")
         and gateway.get("enabled", {}).get("stdout", "").strip() == "enabled"
-        and gateway.get("executable", {}).get("executable") is False
         and persistent.get("enabled", {}).get("stdout", "").strip() == "enabled"
         and "ActiveState=active" in persistent.get("stdout", "")
     )
@@ -585,13 +587,27 @@ def main():
         pending.append("Approval service unavailable; check agent journal")
         raise
     finally:
+        if remote == "checking":
+            # Ended (stopped by systemd or an unexpected error) before the approval
+            # service answered: never leave the interim "checking" snapshot behind.
+            remote = "unavailable"
+            if heartbeat["status"] == "checking":
+                heartbeat["status"] = "failed"
+            pending.append("Agent run ended before the approval service answered; check agent journal")
         write_status_snapshot(dict(
             status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote),
             approval_heartbeat=heartbeat,
         ))
 
 
+def stop_on_sigterm(signum, frame):
+    # systemd stops a run past TimeoutStartSec with SIGTERM. Exit through
+    # SystemExit so the final status snapshot in main() is still written.
+    sys.exit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop_on_sigterm)
     try:
         result = main()
         if isinstance(result, int):

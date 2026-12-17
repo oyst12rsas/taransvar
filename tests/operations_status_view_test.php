@@ -36,6 +36,13 @@ checkOperationsView(strpos(implode(' ', operationsStatusIssues($agent)), 'Decisi
     'Exhausted correction must give an actionable reason');
 checkOperationsView(strpos(operationsStatusDetails($agent), 'inspect &lt;logs&gt;') !== false,
     'Decision feedback must be escaped');
+// The worker's interim "checking" snapshot is a run in progress while fresh, an issue once it outlives a run.
+$running = agentStatusView(array('status' => 'checking', 'age_seconds' => 20));
+checkOperationsView($running['color'] === 'green' && !$running['issue'], 'A fresh checking snapshot must not raise an issue');
+$finding = agentStatusView(array('status' => 'checking', 'age_seconds' => 20, 'pending_operator_messages' => array('VPN input is broad')));
+checkOperationsView($finding['issue'] && $finding['reason'] === 'VPN input is broad', 'Local findings must still show during a run');
+checkOperationsView(agentStatusView(array('status' => 'checking', 'age_seconds' => 170))['issue'], 'A checking snapshot older than a run must raise an issue');
+checkOperationsView(agentStatusView(array('status' => 'checking'))['issue'], 'Without an age, checking must stay an issue');
 // A stale assessment names the approval worker's state when the node reports it.
 $staleView = agentStatusView(array('status' => 'stale', 'age_seconds' => 28432, 'worker' => array('timer_activestate' => 'inactive', 'timer_unitfilestate' => 'enabled', 'service_result' => 'success', 'service_last_run_age' => 28400)));
 checkOperationsView(strpos($staleView['reason'], 'approval timer is inactive (enabled)') !== false, 'Stale assessment must name an inactive approval timer');
