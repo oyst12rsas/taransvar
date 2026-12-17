@@ -172,15 +172,16 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
             addUnitIssue($issues, 'yellow', 'Firewall logging', 'Rsyslog forwarding is configured, but not to the primary DB server (100.68.126.0).');
     }
     $missing = [];
+    // A field the server marks as not applicable (na) was removed above: it is not missing.
     foreach (array('updates', 'lstUp', 'ld', 'df', 'mem', 'srvcNtOk') as $field)
-        if (!array_key_exists($field, $status)) $missing[] = $field;
-    if (($status['role'] ?? '') !== 'global_db' && !array_key_exists('rsyslog', $status))
+        if (!array_key_exists($field, $status) && !isset($na[$field])) $missing[] = $field;
+    if (($status['role'] ?? '') !== 'global_db' && !array_key_exists('rsyslog', $status) && !isset($na['rsyslog']))
         $missing[] = 'rsyslog';
     // Gateway maintenance uses authenticated hotspot accounting instead of the
     // generic routed-flow counter. That counter can be unavailable while its
     // conntrack baseline is forming, so do not report it as a missing gateway
     // status field.
-    if (($status['role'] ?? '') !== 'gateway' && !isset($status['unitActivity']['clients']))
+    if (($status['role'] ?? '') !== 'gateway' && !isset($status['unitActivity']['clients']) && !isset($na['usr']))
         $missing[] = 'unitActivity.clients';
     if ($missing)
         addUnitIssue($issues, 'yellow', 'Status reporting', 'Status reporter is missing or has unavailable data for: '.implode(', ', $missing).'.');
