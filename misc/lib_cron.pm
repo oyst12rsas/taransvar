@@ -22,6 +22,7 @@ our @EXPORT = qw( getActiveLink setCronLibDbh runningAsCron runningBootCheck sav
 use autodie;
 use DBI;
 use func;
+use lib_pending_delivery qw(delivery_expired delivery_host host_blocked note_result);
 
 my $dbh = 0;
 
@@ -429,7 +430,7 @@ sub is_valid_ipv4 {
 
 sub sendPendingWgets {
 	my $dbh = getConnection();
-	my $szSQL = "select wgetId, url, category, regardingId from pendingWget where handled is null";
+	my $szSQL = "select wgetId, url, category, regardingId, TIMESTAMPDIFF(SECOND, created, NOW()) as ageSeconds from pendingWget where handled is null and (category is null or category <> 'AssistanceRequest' or created > NOW() - INTERVAL 8 DAY) order by wgetId";
     my $sth = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
 	$sth->execute() or die "execution failed: $sth->errstr()";
 	my $dbhUpdate = 0;
@@ -455,12 +456,19 @@ my $http = HTTP::Tiny->new(
     timeout => 20,
 );
 
+my %hostState;
 while (my $row = $sth->fetchrow_hashref()) {
 
     my $url    = $row->{url};
     my $wgetId = $row->{wgetId};
 
+    # Old requests stay stored as undelivered, but are no longer sent.
+    next if delivery_expired($url, $row->{category}, $row->{ageSeconds});
+    my $host = delivery_host($url);
+    next if host_blocked(\%hostState, $host);
+
     my $response = $http->get($url);
+    note_result(\%hostState, $host, $response->{success}, $response->{status});
 
     my $reply;
 
