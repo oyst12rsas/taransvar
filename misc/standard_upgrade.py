@@ -307,6 +307,7 @@ def feature_guidance(name, root=Path('/')):
             'Gatekeeper is the web interface for units, issues, reports and administration.',
             'Yes backs up and updates the installed web files while preserving the database connection settings.',
             'Choose yes on a server already hosting Gatekeeper to make the current pages available.',
+            'It also sets up phone-app linking. The app can always connect; seeing data needs Google sign-in and an administrator approval.',
         ),
         'operations': (
             'The operations agent monitors this server and can perform maintenance allowed by its configured policy.',
@@ -1354,6 +1355,8 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Hotspot gateways register and report to the central server on 8091.
         if operations_central_database() is True:
             run(['python3', REPO / 'misc/install_hotspot_listener.py'])
+        # Every machine with Gatekeeper can be linked from the phone app.
+        run(['bash', REPO / 'misc/install_app_link.sh'])
         if local_hotspot_enabled() is True:
             # Keep DHCP-observed hotspot devices in the same unit inventory
             # that records registered VPN peers.
