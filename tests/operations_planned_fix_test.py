@@ -133,6 +133,34 @@ class ClosedByUpdateTest(unittest.TestCase):
         self.item = lambda: self.state['issues']['service:x.service']
         hand_to_owner(self.item(), 1100, 'The AI found no permitted way to fix this and handed it to you.')
 
+    def test_legacy_clear_case_requires_complete_recheck_then_uses_verified_time(self):
+        item = self.item()
+        item.update(detected=False, checked_at=2100, verification_checked_at=2100)
+        observe(self.state, 'service', {}, now=6000, complete=False)
+        plan_tick(self.state, 6000)
+        self.assertEqual(item['status'], 'with_owner')
+        observe(self.state, 'service', {}, now=6001)
+        plan_tick(self.state, 6001)
+        self.assertEqual(item['status'], 'solved')
+        self.assertEqual(item['undetected_at'], 2100)
+        self.assertEqual(item['verification_checked_at'], 6001)
+        self.assertEqual(item['history'][-1]['kind'], 'verified_solved')
+
+    def test_legacy_unverified_time_starts_now_and_recurrence_resets(self):
+        from copy import deepcopy
+        for stamp in (None, 999, 1050, 9000, 'bad', True):
+            with self.subTest(stamp=stamp):
+                state = deepcopy(self.state)
+                item = state['issues']['service:x.service']
+                item.update(detected=False, undetected_at=None, verification_checked_at=stamp)
+                observe(state, 'service', {}, now=6000)
+                observe(state, 'service', {}, now=6060)
+                self.assertEqual(item['undetected_at'], 6000)
+                observe(state, 'service', {'x.service': 'failed'}, now=6100)
+                plan_tick(state, 10000)
+                self.assertEqual(item['status'], 'with_owner')
+                self.assertNotIn('undetected_at', item)
+
     def test_an_update_after_the_handover_that_fixes_it_closes_it(self):
         self.state['update_facts'] = managed(last=2000)
         observe(self.state, 'service', {}, now=2100)
@@ -143,21 +171,17 @@ class ClosedByUpdateTest(unittest.TestCase):
         self.assertEqual(self.item()['history'][-1]['kind'], 'closed_by_update')
         self.assertIn('closed automatically', report(self.state, {})[0]['status_explanation'])
 
-    def test_gone_without_an_update_still_waits_for_the_owner(self):
+    def test_gone_without_an_update_closes_after_an_hour_of_fresh_checks(self):
         observe(self.state, 'service', {}, now=2100)
-        plan_tick(self.state, 2100 + 10 * HOUR)
+        plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE - 1)
         self.assertEqual(self.item()['status'], 'with_owner')
-        self.state['update_facts'] = managed(last=1050)                  # before the handover
-        plan_tick(self.state, 2100 + 10 * HOUR)
-        self.assertEqual(self.item()['status'], 'with_owner')
+        plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE)
+        self.assertEqual(self.item()['status'], 'solved')
 
-    def test_a_named_fix_release_must_be_installed(self):
+    def test_a_fresh_check_can_verify_a_manual_fix_before_the_named_release(self):
         self.item()['planned_fix'] = {'fixed_in_release': 13}
         self.state['update_facts'] = managed(last=2000, release=12)
         observe(self.state, 'service', {}, now=2100)
-        plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE)
-        self.assertEqual(self.item()['status'], 'with_owner')
-        self.state['update_facts'] = managed(last=2000, release=13)
         plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE)
         self.assertEqual(self.item()['status'], 'solved')
 
@@ -167,7 +191,7 @@ class ClosedByUpdateTest(unittest.TestCase):
         plan_tick(self.state, 2100 + SETTLE_AFTER_UPDATE)
         observe(self.state, 'service', {'x.service': 'Service failed: x.service'}, now=10000)
         self.assertEqual(self.item()['status'], 'with_owner')
-        self.assertIn('came back after an update', self.item()['owner_note'])
+        self.assertIn('after a verified recovery', self.item()['owner_note'])
         self.assertIsNone(choose_issue(self.state, 10 ** 6, requested=True))
 
     def test_back_after_a_week_is_an_ordinary_reopen(self):

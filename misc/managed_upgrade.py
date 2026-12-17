@@ -30,7 +30,8 @@ PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dm
                        'misc/worker_conntrack.pl', 'misc/systemd/worker_read_dmesg.service',
                        'misc/systemd/worker_conntrack.service'),
          'database': ('misc/install.sql',), 'runtime': ('misc/',),
-         'taralink': ('taralink/',), 'gatekeeper': ('html/',),
+         'taralink': ('taralink/',), 'gatekeeper': ('html/', 'misc/install_app_link.sh', 'misc/setup_gateway_app_account.sh',
+                        'misc/gateway_app_poll.php', 'misc/gateway_app_link.sql'),
          'google': ('misc/install_agent_approvals.sh', 'misc/ssh_port_setup.py', 'misc/ssh_honeypot_route.py', 'misc/agent_approval_worker.py', 'misc/ssh_device_enrollment.py', 'misc/ssh_enrollment_source.py',
                     'misc/ssh_google_window.py', 'misc/ssh_approval_poll.py',
                     'misc/ssh_security_evidence.py', 'misc/local_manager_policy.py',
@@ -250,6 +251,22 @@ def quiet(policy):
     return not session_activity(safe_run, {'reboot_session_idle_seconds': 300})['blockers']
 
 
+def maintain_ssh_window(u, policy, result, backup):
+    """Keep an owner-enabled SSH window current; a failure is a failure, not a withheld task."""
+    try:
+        if healthy('ssh-window', u, policy):
+            return
+        apply_component('ssh-window', u, policy, backup)
+        if not healthy('ssh-window', u, policy):
+            raise ValueError('SSH window still differs from the release after refresh')
+    except Prerequisite as error:
+        result['pending'].append({'component': 'ssh-window', 'reason': str(error)})
+        result['withheld_tasks'].append({'component': 'ssh-window', 'state': 'requires_local_testing'})
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        result['failed'].append({'component': 'ssh-window',
+                                 'reason': str(getattr(error, 'safe_reason', type(error).__name__))[:160]})
+
+
 def feature_plan(policy, release, cohort='fleet'):
     tasks = release.get('managed_tasks', {})
     if not isinstance(tasks, dict): raise ValueError('Invalid release task catalog')
@@ -293,6 +310,14 @@ def component_unchanged(policy, old, revision, name, digest):
     try:
         return not git(policy,'diff','--name-only',previous,revision,'--',*paths,capture_output=True).stdout.strip()
     except (OSError,subprocess.SubprocessError): return False
+
+
+def start_approval_worker(u):
+    """Run the approval worker once now. With the node coordinator, it schedules the worker."""
+    if u.node_coordinator_active():
+        return
+    run(['systemctl','restart','tarasec-agent-approvals.timer'])
+    run(['systemctl','start','tarasec-agent-approvals.service'])
 
 
 def active(*units):
@@ -375,7 +400,8 @@ def healthy(name, u, policy):
                     if (installed/n).read_bytes() != (u.REPO/'misc'/n).read_bytes(): differing.append(n)
                 except OSError: differing.append(n)
             return unhealthy(name, 'approval worker differs from release: '+(', '.join(differing[:6]) or 'unknown files'))
-        if not active('tarasec-agent-approvals.timer'): return unhealthy(name, 'tarasec-agent-approvals.timer inactive')
+        if not (u.node_coordinator_active() or active('tarasec-agent-approvals.timer')):
+            return unhealthy(name, 'neither tarasec-node-coordinator.service nor tarasec-agent-approvals.timer active')
         try:
             snapshot=json.loads(Path('/var/lib/tarasec/agent-status.json').read_text())
             age=time.time()-float(snapshot.get('checked_at',0) or 0)
@@ -418,8 +444,7 @@ def apply_component(name, u, policy, backup):
         run(['bash', u.REPO/'misc/install_agent_approvals.sh', '--no-enrollment'])
         answer=u.refresh_google(backup)
         if not answer.get('pending_configuration'):
-            run(['systemctl','restart','tarasec-agent-approvals.timer'])
-            run(['systemctl','start','tarasec-agent-approvals.service'])
+            start_approval_worker(u)
         return answer
     if name == 'honeypot':
         cfg = u.settings(Path('/etc/tarasecfw.conf'))
@@ -453,11 +478,13 @@ def apply_component(name, u, policy, backup):
     if name == 'ssh-auth':
         raise Prerequisite('First key-plus-password login and recovery verification required; existing verified policy is maintained without prompts')
     if name == 'ssh-window':
-        cfg = u.settings(Path('/etc/tarasec-server-manager.conf'))
-        if cfg.get('SSH_GOOGLE_REOPEN_ENABLED', '').lower() not in ('yes', 'true', '1'):
+        if not u.ssh_window_enabled():
             raise Prerequisite('Google/TOTP reopening and recovery console must be verified once before closing SSH')
+        # The window runs on the approval worker. Keep its code current even when the
+        # owner declined the Google web login; update-only never enrolls or reschedules.
+        run(['bash', u.REPO/'misc/install_agent_approvals.sh', '--update-only'])
         run(['python3', '/usr/local/lib/tarasec/ssh_google_window.py', 'reconcile'])
-        return {'existing_window_policy': 'reconciled'}
+        return {'existing_window_policy': 'reconciled', 'approval_worker': 'updated'}
     if name == 'database' and not Path('/var/lib/mysql/taransvar').exists():
         raise Prerequisite('Initial local TaraSec database and credentials must be provisioned')
     if name == 'gatekeeper' and not Path('/var/www/html/dbfunc.php').exists():
@@ -465,8 +492,7 @@ def apply_component(name, u, policy, backup):
     answer=u.apply_feature(name,backup)
     if name=='taralink': run(['systemctl','enable','--now','taralink.service'])
     if name=='google' and not (isinstance(answer,dict) and answer.get('pending_configuration')):
-        run(['systemctl','restart','tarasec-agent-approvals.timer'])
-        run(['systemctl','start','tarasec-agent-approvals.service'])
+        start_approval_worker(u)
     return answer
 
 
@@ -490,16 +516,6 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
         state = u.load_state()
         state['managed_upgrade'] = result
         record(result)
-        for task in excluded:
-            name=task['component']
-            try:
-                current=healthy(name,u,policy)
-                old=state.get('features',{}).get(name,{})
-                effective_only=name in ('database','ssh-key','ssh-auth','ssh-window')
-                if current and (effective_only or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
-                    continue
-            except (OSError,ValueError,KeyError,subprocess.SubprocessError): pass
-            result['withheld_tasks'].append(task)
         for name in selected:
             old = state.setdefault('features', {}).get(name, {})
             content = fingerprint(repo, name)
@@ -526,6 +542,23 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 result['failed'].append({'component':name,
                     'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]})
                 break
+        # Withheld tasks are judged after the installers: a task that is already in place
+        # (ssh-window) checks files the runtime installs, and before it has run they are
+        # still the previous release's, so the task looked withheld after every change.
+        for task in excluded:
+            name=task['component']
+            if name == 'ssh-window' and name not in policy.get('excluded_features', []) and u.ssh_window_enabled():
+                # The owner turned it on after testing it locally: keep it current, report real failures.
+                maintain_ssh_window(u, policy, result, backup/name)
+                continue
+            try:
+                current=healthy(name,u,policy)
+                old=state.get('features',{}).get(name,{})
+                effective_only=name in ('database','ssh-key','ssh-auth','ssh-window')
+                if current and (effective_only or component_unchanged(policy,old,revision,name,fingerprint(repo,name))):
+                    continue
+            except (OSError,ValueError,KeyError,subprocess.SubprocessError): pass
+            result['withheld_tasks'].append(task)
         result.update(status='failed' if result['failed'] else 'pending' if result['pending'] else 'verified', checked_at=time.time())
         if result['status'] == 'verified':
             # Recheck the whole eligible set after all installers have finished.
@@ -736,6 +769,42 @@ def ubuntu_upgrade_timer_off():
         subprocess.run(['systemctl', 'disable', '--now', unit], capture_output=True, text=True)
 
 
+KERNEL_ROOT = Path('/')
+
+
+def kernel_module(running=None):
+    """After a package upgrade: build tarakernel for a newly installed kernel.
+
+    The kernel package's DKMS hook (AUTOINSTALL) normally builds it during apt. This
+    checks that it did and builds it explicitly when it did not, so the reboot that
+    follows boots a kernel with a module, and a failed build is recorded with its cause
+    instead of only blocking the reboot. Never loads the module or reboots: reboot
+    maintenance reboots when the node is quiet and verifies the module after boot.
+    """
+    from operations_reboot import newest_kernel, dkms_installed
+    def check(argv, timeout):
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            return {'exit_code': done.returncode, 'output': (done.stdout or '') + (done.stderr or '')}
+        except (OSError, subprocess.SubprocessError):
+            return {'exit_code': 127, 'output': ''}
+    running = running or os.uname().release
+    newest = newest_kernel(check, KERNEL_ROOT)
+    if not newest or newest == running or check(['dpkg', '--compare-versions', newest, 'gt', running], 10)['exit_code']:
+        return {'status': 'no_new_kernel', 'running': running}
+    result = {'kernel': newest, 'running': running}
+    if dkms_installed(check, newest):
+        return dict(result, status='built', built_by='dkms_autoinstall')
+    if not (KERNEL_ROOT / 'lib/modules' / newest / 'build/Makefile').is_file():
+        return dict(result, status='failed', reason='headers for ' + newest + ' are not installed')
+    build = check(['dkms', 'autoinstall', '-k', newest], 1200)
+    if build['exit_code'] == 0 and dkms_installed(check, newest):
+        return dict(result, status='built', built_by='explicit_dkms_autoinstall')
+    tail = [line for line in build['output'].splitlines() if line.strip()][-3:]
+    return dict(result, status='failed', reason='dkms autoinstall failed (exit ' + str(build['exit_code']) + ')',
+                output_tail=[line[:200] for line in tail])
+
+
 def os_packages(policy, manual=False, now=None):
     """Install pending OS package updates once a day, first thing in the nightly run.
 
@@ -772,12 +841,17 @@ def os_packages(policy, manual=False, now=None):
                     result.update(upgraded=int(counts.group(1)) + int(counts.group(2)), held_back=int(counts.group(4)))
                 result.update(status='ok' if upgrade.returncode == 0 else 'failed', exit_code=upgrade.returncode)
                 if upgrade.returncode: result['reason'] = 'apt-get upgrade failed'
+                else: result['kernel_module'] = kernel_module()
         except (OSError, subprocess.SubprocessError) as error:
             result.update(status='failed', reason=type(error).__name__)
     result['finished_at'] = time.time()
     record_os_packages(result)
     print('OS packages: ' + result['status'] + ('; ' + str(result['upgraded']) + ' installed' if 'upgraded' in result else '')
           + ('; ' + result['reason'] if result.get('reason') else ''))
+    module = result.get('kernel_module') or {}
+    if module.get('kernel'):
+        print('tarakernel for ' + module['kernel'] + ': ' + module['status']
+              + ('; ' + module['reason'] if module.get('reason') else ''))
     return result
 
 

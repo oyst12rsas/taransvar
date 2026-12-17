@@ -10,6 +10,16 @@
       "handling": "Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.",
       "verification": "systemctl reports the unit as no longer failed."
     },
+    "service:tarasec-gateway-app.service": {
+      "title": "Hosted gateway app poller failed",
+      "action": "send_inhouse_ai",
+      "source": "operations_agent.py: failed systemd units",
+      "handling": "Inspect the service and timer evidence first. Identify whether the failure is a missing executable/configuration, local database or schema prerequisite, or account-service connectivity problem. Repair only the confirmed cause, then run the poller once and verify its timer succeeds. If a prerequisite or provider-side failure needs an administrator, hand it over with the evidence and the exact proposed repair; do not report a blind restart as a fix.",
+      "verification": "A fresh service check no longer reports tarasec-gateway-app.service as failed.",
+      "evidence": [
+        "gateway_app_service"
+      ]
+    },
     "resource:pressure": {
       "title": "Disk or memory over the configured threshold",
       "action": "send_inhouse_ai",
@@ -33,6 +43,7 @@
     },
     "upgrade_task:*": {
       "title": "The daily upgrade withheld a task",
+      "severity": "info",
       "action": "send_to_owner",
       "source": "operations_upgrade.py: managed upgrade state (withheld_tasks)",
       "handling": "The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.",
@@ -55,6 +66,7 @@
     },
     "upgrade_task:ssh-key": {
       "title": "Administrator SSH key needs manual installation",
+      "severity": "info",
       "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-key",
       "handling": "Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.",
@@ -62,6 +74,7 @@
     },
     "upgrade_task:ssh-auth": {
       "title": "SSH login controls need local testing",
+      "severity": "info",
       "action": "send_to_owner",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-auth",
       "handling": "Require both the administrator key and the account password: install the key first, then run `sudo tarasec upgrade --configure-ssh-auth` with a second session open, and confirm a new login that asks for both (docs/STANDARD_UPGRADE.md, docs/SSH_OPERATOR_CONTROLS.md).",
@@ -69,11 +82,20 @@
     },
     "upgrade_task:ssh-window": {
       "title": "Timed SSH window needs local testing",
+      "severity": "info",
       "action": "ignore",
       "source": "managed_upgrade.py: release.json managed_tasks.ssh-window",
       "handling": "Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).",
       "verification": "The next daily upgrade run no longer withholds the task.",
       "reason": "Optional: the timed Google SSH window is only turned on by the owner from the console (docs/google-ssh.md). Without it, SSH stays as configured."
+    },
+    "ssh_policy:closed_honeypot": {
+      "title": "Optional honeypot for closed Google SSH windows",
+      "action": "send_to_owner",
+      "severity": "warning",
+      "source": "operations_issues.py: local SSH and honeypot policy",
+      "handling": "Choose Yes for guided setup, No to keep the current behaviour, or use the manual AI prompt in local Gatekeeper Issues. A reply never changes firewall rules. See docs/SSH_PORT_MIGRATION.md.",
+      "verification": "A local decision to decline is remembered. An explicit SSH_CLOSED_HONEYPOT setting resolves the question. Test routing separately."
     },
     "firmware:*": {
       "title": "Firmware updates are available",

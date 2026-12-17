@@ -307,6 +307,7 @@ def feature_guidance(name, root=Path('/')):
             'Gatekeeper is the web interface for units, issues, reports and administration.',
             'Yes backs up and updates the installed web files while preserving the database connection settings.',
             'Choose yes on a server already hosting Gatekeeper to make the current pages available.',
+            'It also sets up phone-app linking. The app can always connect; seeing data needs Google sign-in and an administrator approval.',
         ),
         'operations': (
             'The operations agent monitors this server and can perform maintenance allowed by its configured policy.',
@@ -636,6 +637,29 @@ def existing_honeypot_setup(cfg):
         return False
 
 
+def unit_active(unit):
+    return subprocess.run(['systemctl', 'is-active', '--quiet', unit], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+
+
+def node_coordinator_active():
+    """The node coordinator runs the approval jobs itself and disables their standalone timers."""
+    return unit_active('tarasec-node-coordinator.service')
+
+
+def approval_scheduling_active():
+    """SSH approvals and approval-worker runs are scheduled, by the coordinator or by their timers."""
+    return node_coordinator_active() or all(
+        unit_active(timer) for timer in ('tarasec-agent-approvals.timer', 'tarasec-ssh-approval-poll.timer'))
+
+
+def ssh_window_enabled(root=Path('/')):
+    """The owner has turned on Google-authorized SSH reopening on this node (tested locally first)."""
+    policy = settings(root / 'etc/tarasec-server-manager.conf')
+    return (policy.get('SSH_GOOGLE_REOPEN_ENABLED', '').lower() in ('yes', 'on', 'true', '1')
+            and (root / 'etc/tarasec/agent-enrollment.json').is_file())
+
+
 def ssh_window_current(root=Path('/')):
     """Read-only deployment check; never reconcile or open/close an SSH lease."""
     policy = settings(root / 'etc/tarasec-server-manager.conf')
@@ -648,8 +672,8 @@ def ssh_window_current(root=Path('/')):
                 return False
         port = settings(root / 'etc/tarasecfw.conf').get('SSH_PORT', '22')
         if not port.isdigit() or not 1 <= int(port) <= 65535: return False
-        for timer in ('tarasec-agent-approvals.timer', 'tarasec-ssh-approval-poll.timer'):
-            run(['systemctl', 'is-active', '--quiet', timer], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        if not approval_scheduling_active():
+            return False
         for tool in ('iptables', 'ip6tables'):
             run([tool, '-w', '5', '-C', 'INPUT', '-p', 'tcp', '--dport', port,
                  '-m', 'conntrack', '--ctstate', 'NEW', '-j', 'TARASEC_SSH_GOOGLE'],
@@ -1331,6 +1355,8 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Hotspot gateways register and report to the central server on 8091.
         if operations_central_database() is True:
             run(['python3', REPO / 'misc/install_hotspot_listener.py'])
+        # Every machine with Gatekeeper can be linked from the phone app.
+        run(['bash', REPO / 'misc/install_app_link.sh'])
         if local_hotspot_enabled() is True:
             # Keep DHCP-observed hotspot devices in the same unit inventory
             # that records registered VPN peers.

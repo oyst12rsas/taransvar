@@ -652,21 +652,20 @@ sub reportStatus {
 		$json{"rsyslog"} = "log:n/a,rsyslog:n/a,setup:";
 	} else {
 		#Check log forwarding.
-		my $szIptablesLog = `sudo iptables -L -n -v --line-numbers | grep LOG`;
-		#Returns something like: 10       7  1430 LOG        0    --  *      *       0.0.0.0/0            0.0.0.0/0            limit: avg 10/min burst 20 LOG flags 0 level 4 prefix "TARASEC_squash: "
+		# Inspect the complete filter tables. The firewall now logs from scoped
+		# custom chains, and may have distinct IPv4 and IPv6 rules; parsing only
+		# the formatted IPv4 listing can report a false missing-LOG warning.
+		my $szIptablesLog = `sudo -n iptables-save -t filter 2>/dev/null`;
+		my $szIp6tablesLog = `sudo -n ip6tables-save -t filter 2>/dev/null`;
+		my $bLog4 = $szIptablesLog =~ /^-A \S+ .*?-j LOG .*?--log-prefix "TARASEC_/m ? 1 : 0;
+		my $bLog6 = $szIp6tablesLog =~ /^-A \S+ .*?-j LOG .*?--log-prefix "TARASEC_/m ? 1 : 0;
 		
 		my $szStatus = "";
 	
-		if ($szIptablesLog =~ /^\s*\d+\s+\d+\s+(\d+)\s+LOG\b.*?avg\s+(\d+)\/min\s+burst\s+(\d+).*?prefix\s+"([^"]+)"/m)
+		if ($isGateway)
 		{
-		    my ($bytes, $avg, $burst, $prefix) = ($1, $2, $3, $4);
-		    $prefix =~ s/:\s*$//;
-		    $szStatus = "log:1,byte:$bytes,avg:$avg,burst:$burst,prefix:$prefix";
-		}
-		elsif ($isGateway)
-		{
-			# A gateway is expected to have the firewall LOG rule.
-	   		$szStatus = "log:0";
+			# Gatekeeper requires both filter families on dual-stack gateways.
+			$szStatus = "log:".($bLog4 && $bLog6 ? 1 : 0).",log4:$bLog4,log6:$bLog6";
 		}
 		else
 		{

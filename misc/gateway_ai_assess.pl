@@ -93,6 +93,16 @@ sub validate_unit_identities {
     }
 }
 
+# Central may limit a gateway's assessment calls per day (aiGatewayPolicy.dailyCallLimit,
+# 0 = no limit). A used-up limit answers HTTP 429 daily_quota_exhausted: an expected skip
+# until the next day, not a failure the hourly timer would report every day.
+sub quota_exhausted {
+    my ($res) = @_;
+    return 0 unless ref($res) eq 'HASH' && ($res->{status} // 0) == 429;
+    my $body = eval { decode_json($res->{content} // '') };
+    return ref($body) eq 'HASH' && ($body->{error} // '') eq 'daily_quota_exhausted' ? 1 : 0;
+}
+
 my $cfg = read_tarasec_config();
 my $dbh = getConnection();
 
@@ -231,6 +241,11 @@ my $assessRes = post_json($http, "$base/aiGatewayAssess.php", {
     request_id=>$trace->{request_id},
     source_ip=>$trace->{source_ip} || 'unknown',
 });
+if (quota_exhausted($assessRes)) {
+    print "Daily gateway AI call limit reached; skipped until tomorrow.\n";
+    $dbh->disconnect();
+    exit 0;
+}
 die "Sponsored gateway AI call failed: ".response_detail($assessRes)."\n"
     unless $assessRes->{success};
 my $reply = eval { decode_json($assessRes->{content}//'') };

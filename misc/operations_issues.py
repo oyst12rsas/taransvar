@@ -19,8 +19,9 @@ REPORT_ISSUE_BYTES = 40000
 AI_ACTION = 'send_inhouse_ai'
 # Every case ends solved or with the owner (a human). "with_owner": the AI could
 # not take it further, so it is the owner's; the AI is not asked about it again.
-# "settled": the owner marked it settled. If its check finds the problem again,
-# that is a new issue with a new incarnation and its own history.
+# A fresh complete check that stays clear for an hour closes it automatically.
+# "settled": the owner marked an active issue settled. If it returns, it is a
+# new issue with a new incarnation and its own history.
 OWNER_STATES = ('with_owner', 'settled')
 CLOSED_STATES = ('solved', 'settled')
 # Owner rule: every assessment of an issue ends in a fix (verified by a fresh check),
@@ -62,7 +63,7 @@ def new_issue(identity, description, now, category, note=None):
 
 
 def hand_to_owner(item, now, reason, detail=None):
-    """The AI is done with this case: it is the owner's until the owner settles it."""
+    """The AI is done with this case: it belongs to the owner while still detected."""
     reason = str(reason or 'The AI could not take this further.')[:1000]
     item.update(status='with_owner', handed_at=now, owner_note=reason, blocker=reason,
                 next_action_at=None, detected=item.get('detected', True))
@@ -116,6 +117,7 @@ def round_steps(state):
 NIGHTLY_WAIT = 26 * 3600          # no nightly run in this time: stop waiting
 RELEASE_WAIT = 14 * 86400         # the named release has not arrived: stop waiting
 SETTLE_AFTER_UPDATE = 3600        # after an update, give the checks an hour
+OWNER_RECOVERY_SECONDS = 3600     # a fresh, sustained recovery closes an owner case
 CAME_BACK_DAYS = 7
 
 
@@ -165,12 +167,14 @@ def plan_tick(state, now=None):
             continue
         if status == 'with_owner':
             gone = item.get('undetected_at')
-            if (item.get('detected') is False and isinstance(gone, (int, float)) and now - gone >= SETTLE_AFTER_UPDATE
-                    and update_since(item, facts)):
-                item.update(status='solved', solved_at=now, closed_by_update_at=now, next_action_at=None,
+            if item.get('detected') is False and isinstance(gone, (int, float)) and now - gone >= OWNER_RECOVERY_SECONDS:
+                updated = update_since(item, facts)
+                item.update(status='solved', solved_at=now, next_action_at=None,
                             blocker=None, checked_at=now)
-                event(item, 'closed_by_update', now, {'release': facts.get('release'),
-                      'note': 'An update installed after the handover fixed this; closed automatically.'})
+                item['closed_by_update_at'] = now  # legacy field also anchors the recurrence window
+                event(item, 'closed_by_update' if updated else 'verified_solved', now, {
+                    'release': facts.get('release') if updated else None,
+                    'note': 'Fresh checks found this clear for an hour; closed automatically.'})
             continue
         waiting = waiting_for(item, facts, now)
         if waiting:
@@ -235,6 +239,36 @@ def event(issue, kind, now, detail):
     del history[:-HISTORY_LIMIT]
 
 
+# A timer-run unit can fail one run (a network blip) and succeed the next.
+# Only a failure that lasts this long becomes an issue or wakes the model.
+SERVICE_FAILURE_GRACE_SECONDS = 300
+
+
+def lasting_failures(state, failed, now, grace=SERVICE_FAILURE_GRACE_SECONDS):
+    """Units failed in every fresh snapshot for at least `grace` seconds.
+
+    `failed` is the complete list from one successful snapshot. A unit that is
+    no longer failed is forgotten, so a later failure starts a new count.
+    """
+    previous = state.get('service_failed_since')
+    previous = previous if isinstance(previous, dict) else {}
+    since = {}
+    for name in failed:
+        first = previous.get(name)
+        since[name] = first if isinstance(first, (int, float)) and first <= now else now
+    state['service_failed_since'] = since
+    issues = state.get('issues') if isinstance(state.get('issues'), dict) else {}
+
+    def tracked(name):
+        # A case that still sees the failure keeps its evidence: no solved/reopened churn.
+        # An owner case that has stopped seeing it waits for the grace like a new failure,
+        # so one failed run does not restart its hour-clear countdown.
+        item = issues.get('service:' + name)
+        return (isinstance(item, dict) and item.get('status') not in CLOSED_STATES
+                and item.get('detected') is not False)
+    return sorted(name for name, first in since.items() if now - first >= grace or tracked(name))
+
+
 def observe(state, category, findings, now=None, complete=True):
     """Only call with a fresh, successful check; absent evidence is not recovery."""
     now = time.time() if now is None else now
@@ -242,6 +276,19 @@ def observe(state, category, findings, now=None, complete=True):
     for item in issues.values():  # also trims histories saved before the limit existed
         if isinstance(item.get('history'), list):
             del item['history'][:-HISTORY_LIMIT]
+    if category == 'firmware' and 'available' in findings:
+        # Earlier versions put the changing upgrade count in the identity
+        # (firmware:4, firmware:1), leaving a trail of duplicate owner cases.
+        # Close those aliases only when the current, complete inventory confirms
+        # the stable canonical finding.
+        for identity, item in issues.items():
+            if (identity.startswith('firmware:') and identity.split(':', 1)[1].isdigit()
+                    and item.get('status') not in CLOSED_STATES):
+                item.update(status='solved', solved_at=now, checked_at=now,
+                            verification_checked_at=now, next_action_at=None,
+                            blocker=None, detected=False)
+                event(item, 'deduplicated', now,
+                      'Replaced by the stable firmware:available inventory finding.')
     for key, description in findings.items():
         identity = category + ':' + key
         item = issues.get(identity)
@@ -254,7 +301,7 @@ def observe(state, category, findings, now=None, complete=True):
         elif item['status'] == 'solved' and now - item.get('closed_by_update_at', -10 ** 12) < CAME_BACK_DAYS * 86400:
             # An update fixed it and it is back: the AI is not asked about it again.
             item.update(solved_at=None, detected=True)
-            hand_to_owner(item, now, 'It came back after an update had fixed it.')
+            hand_to_owner(item, now, 'It returned within seven days after a verified recovery.')
         elif item['status'] == 'solved':
             item.update(status='open', solved_at=None, next_action_at=now)
             event(item, 'reopened', now, description)
@@ -268,16 +315,74 @@ def observe(state, category, findings, now=None, complete=True):
         if not complete or not identity.startswith(category + ':') or identity.split(':', 1)[1] in findings:
             continue
         if item['status'] == 'with_owner':
-            # Only the owner closes a case they have: note that the check no longer finds it.
             if item.get('detected', True):
                 item.update(detected=False, undetected_at=now, checked_at=now, verification_checked_at=now)
-                event(item, 'no_longer_detected', now, 'Fresh ' + category + ' check no longer detects the issue; the owner can settle it.')
+                event(item, 'no_longer_detected', now, 'Fresh ' + category + ' check no longer detects the issue. Automatic closure follows an hour clear.')
+            elif item.get('detected') is False and item.get('undetected_at') is None:
+                # Older agents recorded the first clean check without starting the
+                # recovery timer. Only repair it on a complete, clean recheck.
+                since = item.get('verification_checked_at')
+                if (type(since) not in (int, float) or not 0 < since <= now
+                        or any(type(t) not in (int, float) or not t <= since
+                               for t in (item.get('last_seen_at', 0), item.get('handed_at', 0)))):
+                    since = now
+                item.update(undetected_at=since, checked_at=now, verification_checked_at=now)
+                event(item, 'recovery_timer_restored', now, {'clear_since': since})
             continue
         if item['status'] not in CLOSED_STATES:
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
                         blocker=None)
             item.pop('waiting_for', None)
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
+
+
+SSH_DECOY_CHOICE = 'ssh_policy:closed_honeypot'
+
+
+def check_ssh_decoy_choice(state, now, trusted):
+    """Ask once about an unset preference. Never execute or publish config text."""
+    item = state.get('issues', {}).get(SSH_DECOY_CHOICE)
+    if item and item['status'] == 'settled':
+        return  # A No is a durable preference, not a recurring failure.
+
+    def read_flags(path, names):
+        source = trusted(Path(path))
+        if source.stat().st_size > 262144:
+            raise ValueError('Oversize policy')
+        result = {}
+        for line in source.read_text().splitlines():
+            key, sep, raw = line.partition('=')
+            key = key.strip()
+            if sep and key in names:
+                result[key] = raw.split('#', 1)[0].strip().strip("'\"").lower()
+        return result
+
+    try:
+        cfg = read_flags('/etc/tarasecfw.conf', {'SSH_HONEYPOT', 'SSH_CLOSED_HONEYPOT',
+                         'SSH_PORT', 'SSH_HONEYPOT_PORT', 'ALLOW_SSH'})
+        policy = read_flags('/etc/tarasec-server-manager.conf', {'SSH_GOOGLE_REOPEN_ENABLED'})
+        port = int(cfg.get('SSH_PORT', '22'))
+        backend = int(cfg.get('SSH_HONEYPOT_PORT', '22'))
+    except (OSError, ValueError):
+        return  # Missing or unreadable policy is not a decision.
+    enabled = ('yes', 'on', '1', 'true')
+    eligible = (cfg.get('SSH_HONEYPOT') in enabled and cfg.get('ALLOW_SSH', '1') == '1'
+                and policy.get('SSH_GOOGLE_REOPEN_ENABLED') in enabled
+                and 1 <= port <= 65535 and 1 <= backend <= 65535 and port != backend
+                and 'SSH_CLOSED_HONEYPOT' not in cfg)
+    if not eligible:
+        if item and item['status'] not in CLOSED_STATES:
+            item.update(status='solved', solved_at=now, checked_at=now, detected=False,
+                        next_action_at=None, blocker=None)
+            event(item, 'verified_solved', now, 'The optional SSH routing question no longer applies.')
+        return
+    if item and item['status'] == 'with_owner':
+        return
+    observe(state, 'ssh_policy', {'closed_honeypot':
+            'Send new SSH connections to the honeypot while the Google window is closed?'}, now)
+    item = state['issues'][SSH_DECOY_CHOICE]
+    item.update(severity='warning', action='send_to_owner')
+    hand_to_owner(item, now, 'Optional routing choice. Current SSH access stays unchanged.')
 
 
 def shadowed_loopback_findings(run):
@@ -434,7 +539,7 @@ def firmware_update_findings(run=subprocess.run):
     available = sum(1 for device in devices
                     if isinstance(device, dict) and isinstance(device.get('Releases'), list)
                     and bool(device['Releases']))
-    return ({str(available): f'{available} device firmware upgrade(s) are available'}
+    return ({'available': f'{available} device firmware upgrade(s) are available'}
             if available else {})
 
 
@@ -506,7 +611,7 @@ def report(state, acknowledgements=None):
             'blocked': 'Progress is blocked; the recorded reason must be addressed.',
             'verification_pending': 'An action returned success; recovery has not yet been verified.',
             'solved': 'A fresh check no longer detected this condition.',
-            'with_owner': 'The AI could not take this further; it is with the owner until the owner settles it.',
+            'with_owner': 'The AI could not take this further; it is with the owner. A fresh check that stays clear for an hour closes it automatically.',
             'settled': 'The owner settled it. If its check finds the problem again, that is a new issue.'}.get(item['status'], 'Unknown lifecycle state.')
         public['verification_needed'] = {
             'service': 'Recheck ' + item['key'].split(':', 1)[1] + ' and confirm it is no longer failed.',
@@ -523,12 +628,15 @@ def report(state, acknowledgements=None):
         elif item.get('action') == 'ignore' and item['status'] not in CLOSED_STATES:
             public['status_explanation'] = 'Nothing to do on this unit' + (': ' + item['ignore_reason'] if item.get('ignore_reason') else '.')
         elif item.get('closed_by_update_at') and item['status'] == 'solved':
-            public['status_explanation'] = 'An update fixed this; it was closed automatically.'
+            public['status_explanation'] = 'Fresh checks found this clear for an hour; it was closed automatically.'
         if item['status'] == 'with_owner':
-            public['verification_needed'] = ('Settle it in Gatekeeper (Issues) or with operations_agent.py --settle '
-                                             + item['key'] + ' when it is done.')
+            public['verification_needed'] = ('If resolved, fresh checks close it after an hour. If it remains active, settle it in Gatekeeper (Issues) or with operations_agent.py --settle '
+                                             + item['key'] + ' after the repair.')
         elif item.get('verification') == 'manual':
             public['verification_needed'] = 'A server administrator must repeat the reported check and record the observed result in Gatekeeper → Report an issue.'
+        if item['key'] == SSH_DECOY_CHOICE and item['status'] == 'with_owner':
+            public['status_explanation'] = 'Optional SSH routing decision for this server.'
+            public['verification_needed'] = 'Choose Yes or No in local Gatekeeper Issues, or ask AI for manual guidance.'
         if item.get('verification') == 'reboot':
             public['maintenance_blockers'] = state.get('reboot', {}).get('blockers', [])
             public['maintenance_status'] = state.get('reboot', {}).get('status')

@@ -26,6 +26,44 @@ class ShippedCatalogTests(unittest.TestCase):
     def setUp(self):
         self.catalog = load(local_path=None)
 
+    def test_ssh_decoy_question_is_yellow_private_and_remembers_no(self):
+        from operations_issues import check_ssh_decoy_choice, SSH_DECOY_CHOICE, settle, report
+        with tempfile.TemporaryDirectory() as tmp:
+            def trusted(path):
+                return Path(tmp) / path.name
+            state = {}
+            fw = Path(tmp) / 'tarasecfw.conf'
+            policy = Path(tmp) / 'tarasec-server-manager.conf'
+            policy.write_text('SSH_GOOGLE_REOPEN_ENABLED=yes\n')
+            base = 'SSH_HONEYPOT="on"\nSSH_PORT="5822"\nSSH_HONEYPOT_DEMO_NODE_TOKEN=PRIVATE\n'
+            for extra in ('SSH_CLOSED_HONEYPOT=no', 'SSH_CLOSED_HONEYPOT=yes',
+                          'ALLOW_SSH=0', 'SSH_HONEYPOT_PORT=5822', 'SSH_HONEYPOT=off'):
+                fw.write_text(base + extra)
+                check_ssh_decoy_choice(state, 100, trusted)
+                self.assertFalse(state.get('issues'))
+            fw.write_text(base)
+            check_ssh_decoy_choice(state, 101, trusted)
+            annotate(state, self.catalog, [])
+            check_ssh_decoy_choice(state, 102, trusted)
+            item = report(state, {})[0]
+            self.assertEqual((item['status'], item['severity'], item['action']),
+                             ('with_owner', 'warning', 'send_to_owner'))
+            self.assertNotIn('PRIVATE', json.dumps(item))
+            self.assertIsNone(choose_issue(state, 200, requested=True))
+            self.assertEqual(len(item['history']), 2)
+            policy.unlink()
+            check_ssh_decoy_choice(state, 103, trusted)
+            self.assertEqual(state['issues'][SSH_DECOY_CHOICE]['status'], 'with_owner')
+            policy.write_text('SSH_GOOGLE_REOPEN_ENABLED=yes\n')
+            fw.write_text(base + 'SSH_CLOSED_HONEYPOT=yes')
+            check_ssh_decoy_choice(state, 104, trusted)
+            self.assertEqual(state['issues'][SSH_DECOY_CHOICE]['status'], 'solved')
+            fw.write_text(base)
+            check_ssh_decoy_choice(state, 105, trusted)
+            self.assertTrue(settle(state, SSH_DECOY_CHOICE, 106))
+            check_ssh_decoy_choice(state, 107, trusted)
+            self.assertEqual(state['issues'][SSH_DECOY_CHOICE]['status'], 'settled')
+
     def test_every_observed_category_has_an_entry(self):
         categories = set()
         for path in MISC.glob('*.py'):
@@ -69,7 +107,7 @@ class ShippedCatalogTests(unittest.TestCase):
                          {'upgrade_task:operations', 'upgrade_task:ssh-window'})
         self.assertEqual({p for p, a in actions.items() if a == 'send_to_owner'},
                          {'upgrade_task:*', 'upgrade_task:ssh-key', 'upgrade_task:ssh-auth',
-                          'firmware:*', 'package_update:*'})
+                          'firmware:*', 'package_update:*', 'ssh_policy:closed_honeypot'})
         self.assertEqual(self.catalog['entries']['package_update:*']['handled_by'], 'nightly_upgrade')
         self.assertEqual(self.catalog['unknown_action'], 'send_inhouse_ai')
 
@@ -82,6 +120,15 @@ class ShippedCatalogTests(unittest.TestCase):
         self.assertEqual(resolve(self.catalog, 'upgrade_task:new-thing', [])['entry'], 'upgrade_task:*')
         unknown = resolve(self.catalog, 'brand_new:finding', [])
         self.assertEqual((unknown['action'], unknown['entry']), ('send_inhouse_ai', None))
+
+    def test_issue_missing_from_the_catalog_does_not_block_annotation(self):
+        # Audi: an open issue whose key had no catalog entry raised KeyError('severity')
+        # in annotate() and blocked the operations agent at the issue_catalog stage.
+        state = {'issues': {'brand_new:finding': {'key': 'brand_new:finding', 'status': 'open'}}}
+        annotate(state, self.catalog, [])
+        item = state['issues']['brand_new:finding']
+        self.assertEqual((item['action'], item['severity'], item['catalog_entry']), ('send_inhouse_ai', 'critical', None))
+        self.assertEqual(resolve(self.catalog, 'brand_new:finding', [])['escalate_after'], 3)
 
 
 class LocalCatalogTests(unittest.TestCase):
