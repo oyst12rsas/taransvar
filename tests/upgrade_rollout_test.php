@@ -185,6 +185,14 @@ $b=upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9']);
 verify($b!==null&&str_contains($b['message'],'Blocked by: Bravo (Not running the candidate')&&str_contains($b['message'],'Charlie (Health check is failing; google: Post-deployment health failed (tarasec-agent-approvals.timer inactive))')&&str_contains($b['message'],'ready: Alpha'),'Fleet unit names each blocking test unit and why');
 $b=upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.3']);
 verify($b['severity']==='red'&&str_starts_with($b['message'],'This test unit holds fleet upgrades')&&str_contains($b['message'],'Also blocking: Bravo')&&!str_contains($b['message'],'Also blocking: Charlie'),'A blocking test unit is told it holds the fleet, and who else does');
+// A test unit that has not yet reached its scheduled install is not red: nobody needs to act.
+$sched=array_replace($bs,['approved_at'=>10000]);
+$b=upgradeRolloutBlockers($bp,$sched,$bu,['100.68.5.2'],true,10000+600);
+verify($b['severity']==='green'&&str_contains($b['message'],'in 20 min'),'A test unit waiting for its scheduled pickup gets no red dot');
+$b=upgradeRolloutBlockers($bp,$sched,$bu,['100.68.5.2'],true,10000+upgradeRolloutPickupSeconds()+upgradeRolloutRunningTimeout()+1);
+verify($b['severity']==='red','A test unit still off the candidate after pickup and the running timeout is red');
+verify(upgradeRolloutBlockers($bp,$sched,$bu,['100.68.5.3'],true,10000+600)['severity']==='red','A test unit with a real problem is red at once');
+verify(upgradeRolloutBlockers($bp,array_replace($sched,['failing'=>['100.68.5.2'=>true]]),$bu,['100.68.5.2'],true,10000+600)['severity']==='red','A failing test unit is red at once');
 verify(str_contains(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.1'])['message'],'This test unit is ready'),'A ready test unit is told it waits for the others');
 verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.9.9'])['severity']==='green'&&upgradeRolloutBlockers(array_replace($bp,[]),array_replace($bs,['failing'=>['100.68.5.3'=>true]]),$bu,['100.68.9.9'])['severity']==='green','Problems on other units are information on a fleet unit, not a warning');
 verify(upgradeRolloutBlockers($bp,$bs,$bu,['100.68.5.1'])['severity']==='green','A ready test unit waiting for others gets no warning');
