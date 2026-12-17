@@ -4,7 +4,8 @@
 Runs as root every minute, without network input:
   1. turns problems (failed services, failing checks, full disk, pending restart) into cases
   2. suggests a repair from the fixed list in this file; nothing else can ever be run
-  3. in mode "approve", runs a suggested repair after the owner approved it on their phone
+  3. in mode "approve", runs a suggested repair after the owner approved it on their phone;
+     in mode "auto", runs it by itself (restarting the whole server still waits for the owner)
   4. closes a case only when a fresh check no longer finds the problem
 
 The web service is not trusted: it can pass on a decision, but each decision is signed by a
@@ -29,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import managed_server as ms                                                              # noqa: E402
 
 OPS = Path(os.environ.get("TARASEC_SERVER_OPS", "/var/lib/tarasec-server-operations"))     # root only
-MODES = ("inspect", "approve")
+MODES = ("inspect", "approve", "auto")
 SETTLE_SECONDS = 120            # a problem must last this long before a repair is suggested
 ASK_SECONDS = 24 * 3600
 DECLINED_SECONDS = 24 * 3600
@@ -124,7 +125,8 @@ def repairs(key):
         return [] if not installed(name) else [{"title": f"Restart {name}", "argv": ["/usr/bin/systemctl", "restart", name],
                  "effect": "The service is stopped if it runs, and started again. Its users notice a short break."}]
     if key == "check:system.reboot":
-        return [{"title": "Restart the server", "argv": ["/usr/bin/systemctl", "reboot"],
+        # Takes every service on the server down for minutes: the owner chooses when, also in mode "auto".
+        return [{"title": "Restart the server", "argv": ["/usr/bin/systemctl", "reboot"], "owner": True,
                  "effect": "Everything on this server is unavailable for a few minutes. If it does not come back, "
                            "you need its console."}]
     if key == "check:system.disk":
@@ -226,6 +228,20 @@ def tick(config, now=None, notify=None, execute=run):
                 {"at": int(now), "title": ask["title"], "outcome": outcome, "exit_code": code}])[-10:]
         print(f"{key}: {ask['title']}: {outcome}" + ("" if code is None else f" (exit {code})"), flush=True)
 
+    def repair(key, ask, automatic=False):
+        case = cases[key]
+        state["running"] = {"key": key, "ask": ask, "boot": boot_id()}
+        save()                                          # before running, so that a crash cannot run it twice
+        code = execute(ask["argv"], RUN_SECONDS)["exit_code"]
+        state.pop("running")
+        attempt(key, ask, "done" if code == 0 else "failed", code)
+        case["ran"] = int(now)
+        if code != 0:
+            notify(f"{ask['title']} did not work", f"{case['title']}. The command ended with code {code}.", now)
+        elif automatic:
+            notify(f"Repaired: {ask['title']}", f"{case['title']} ({case['detail']}). The server did this by itself; "
+                   "the case closes when a fresh check no longer finds the problem.", now)
+
     # A repair that was running when this program or the server stopped is never repeated by itself.
     running = state.pop("running", None)
     if running:
@@ -261,7 +277,7 @@ def tick(config, now=None, notify=None, execute=run):
 
     for ask_id, ask in list(asks.items()):
         case = cases.get(ask["key"])
-        if mode != "approve" or case is None or case["status"] != "open" or now >= ask["expires"]:
+        if mode == "inspect" or case is None or case["status"] != "open" or now >= ask["expires"]:
             del asks[ask_id]
 
     decisions = ms.read_web("decisions.json") if asks else {}
@@ -282,14 +298,7 @@ def tick(config, now=None, notify=None, execute=run):
             case["never"] = sorted({*case.get("never", []), ask["hash"]})
             attempt(ask["key"], ask, "never")
         else:
-            state["running"] = {"key": ask["key"], "ask": ask, "boot": boot_id()}
-            save()                                      # before running, so that a crash cannot run it twice
-            code = execute(ask["argv"], RUN_SECONDS)["exit_code"]
-            state.pop("running")
-            attempt(ask["key"], ask, "done" if code == 0 else "failed", code)
-            case["ran"] = int(now)
-            if code != 0:
-                notify(f"{ask['title']} did not work", f"{case['title']}. The command ended with code {code}.", now)
+            repair(ask["key"], ask)
         save()
 
     for key, case in cases.items():
@@ -303,8 +312,17 @@ def tick(config, now=None, notify=None, execute=run):
             case["needs_person"] = True
             continue
         case["suggestions"] = [o["title"] for o in options]
-        if mode != "approve" or now - case["opened"] < SETTLE_SECONDS or now - case.get("ran", 0) < VERIFY_SECONDS:
+        if mode == "inspect" or now - case["opened"] < SETTLE_SECONDS or now - case.get("ran", 0) < VERIFY_SECONDS:
             continue
+        if mode == "auto":
+            # One repair per round, then a fresh check. Untried repairs first, so a second one gets its turn.
+            own = [o for o in options if not o.get("owner")]
+            done = {a["title"] for a in tried}
+            own.sort(key=lambda o: o["title"] in done)
+            if own:
+                repair(key, {"title": own[0]["title"], "argv": own[0]["argv"]}, automatic=True)
+                save()
+                continue
         for option in options:
             digest = argv_hash(option["argv"])
             if (now - case.get("declined", {}).get(digest, 0) < DECLINED_SECONDS
