@@ -91,7 +91,7 @@ void listServers(void)
 		sprintf(cBuf+strlen(cBuf), "%d-%d ", pServerArray[n].port, pServerArray[n].requests);
 	}
 
-	pr_info("tarakernel: Servers in array: %s\n", cBuf);
+	pr_debug("tarakernel: Servers in array: %s\n", cBuf);
 	kfree(cBuf);
 }
 
@@ -102,9 +102,9 @@ void listInspections(int nThelist)
 	
         if (!nThelist)
         {
-              pr_info("IP addresses to inspect: ");
+              pr_debug("IP addresses to inspect: ");
               listInspections(BLOCK_DESCRIPTIOR_INSPECT);    
-              pr_info("IP addresses to drop: ");
+              pr_debug("IP addresses to drop: ");
               listInspections(BLOCK_DESCRIPTIOR_DROP);
               return;
         }
@@ -129,7 +129,7 @@ void listInspections(int nThelist)
 
 void listHoneyports(void)
 {
-	pr_info("tarakernel: Don't know yet how to count honeyports...\n");
+	pr_debug("tarakernel: Don't know yet how to count honeyports...\n");
 }
 
 void listInfectionsPointerList(void)
@@ -164,7 +164,7 @@ void listInfectionsPointerList(void)
 	}
 
     int nBytesTaken = nCount * (sizeof(void*) + sizeof(struct _InfectionSpecification));
-	pr_info("tarakernel: Infections in pointer list (bytes taken by %d: %d): %s\n", nCount, nBytesTaken, cBuf);
+	pr_debug("tarakernel: Infections in pointer list (bytes taken by %d: %d): %s\n", nCount, nBytesTaken, cBuf);
 	
 }//listInfectionsPointerList()
 
@@ -199,7 +199,7 @@ void listInfections(void)
           lpShow = cBuf;
         else
           lpShow = "<too many to show>";
-	pr_info("tarakernel: Infections in array (bytes taken by %d: %d): %s\n", n, nBytesTaken, lpShow);
+	pr_debug("tarakernel: Infections in array (bytes taken by %d: %d): %s\n", n, nBytesTaken, lpShow);
 }//listInfections()
 
 
@@ -313,7 +313,7 @@ void storeColoredIp(int nBlockDescriptor, struct _ColoredIpSpecification *pEleme
 {
 	struct _ColoredIpSpecification cNewElement;
 	
-	pr_info("tarakernel: Storing setup element. element#: %d, size of struct: %ld, slots in array: %d (tot size: %ld),  max block size: %d\n",
+	pr_debug("tarakernel: Storing setup element. element#: %d, size of struct: %ld, slots in array: %d (tot size: %ld),  max block size: %d\n",
 	      pSetup->nElementsInArray[nBlockDescriptor]+1,
 	      sizeof(struct _ColoredIpSpecification),
 	      pSetup->nConfigurationArraySize[nBlockDescriptor],
@@ -330,14 +330,14 @@ void storeColoredListElement(int nBlockDescriptor, volatile uint32_t ipAddress)
 {
 	unsigned char* ipAddressBytes = (unsigned char*)&ipAddress;
 	void *pElement = pSetup->pConfiguration[nBlockDescriptor];
-	pr_info("tarakernel: About to store: %d.%d.%d.%d\n", (int)ipAddressBytes[3],
+	pr_debug("tarakernel: About to store: %d.%d.%d.%d\n", (int)ipAddressBytes[3],
 		(int)ipAddressBytes[2], (int)ipAddressBytes[1], (int)ipAddressBytes[0]);
 
 	if (!pElement)
 	{
 		//void *pArrayPointer;
 		struct _ColoredIpSpecification* servers;
-		pr_info("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
+		pr_debug("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
 	
 		switch (nBlockDescriptor) 
 		{
@@ -361,7 +361,7 @@ void storeColoredListElement(int nBlockDescriptor, volatile uint32_t ipAddress)
                         return;
                 }
 
-		pr_info("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[nBlockDescriptor], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[nBlockDescriptor]);
+		pr_debug("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[nBlockDescriptor], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[nBlockDescriptor]);
 
 		pElement = pSetup->pConfiguration[nBlockDescriptor] = servers;
 	}
@@ -419,12 +419,12 @@ int blackListed(__be32 ipAddress)
 		        u32 sip = ntohl(ipAddress);
         	        if (pSetup->cShowInstructions.bits.doTagging)
                         {		
-			        pr_info("tarakernel: Blacklisted address found: %u.%u.%u.%u(%08X)\n", IPADDRESS(sip), pCheckThis->ipAddress);
+			        pr_info_ratelimited("tarakernel: Blacklisted address found: %u.%u.%u.%u(%08X)\n", IPADDRESS(sip), pCheckThis->ipAddress);
 			        return 1;	//asdf
 			}
 			else
 			{
-			      pr_info("tarakernel: Blacklisted address found - BUT BLOCKING IS DISABLED: %u.%u.%u.%u(%08X)\n", IPADDRESS(sip), pCheckThis->ipAddress);
+			      pr_info_ratelimited("tarakernel: Blacklisted address found - BUT BLOCKING IS DISABLED: %u.%u.%u.%u(%08X)\n", IPADDRESS(sip), pCheckThis->ipAddress);
 			      return 0;
 			}
 		}
@@ -621,7 +621,7 @@ struct _InfectionSpecification *isInfected(volatile uint32_t ipAddress)
 		if (ipAddress == pInfectionArray[n].ipAddress)
 		{
 		        //NOTE! ******************* NEED TO FIX THE THREAT CATEGORIES *************
-		        pr_info("tarakernel: **** Traffic from infected unit! Threat category: %d\n", pInfectionArray[n].cThreat.category); 
+		        pr_info_ratelimited("tarakernel: **** Traffic from infected unit! Threat category: %d\n", pInfectionArray[n].cThreat.category); 
 		        return pInfectionArray[n].cThreat.category;
                 }
 	}
@@ -649,7 +649,7 @@ void removeInfectionFromPointerList(uint32_t ipAddress, uint32_t ipNettmask, sho
 			kfree(pDeleteThis);
 
 			if (pSetup->pConfigurationPointerList[BLOCK_DESCRIPTIOR_INFECTIONS])
-				pr_info("First infection in list is now %pI4\n", &((struct _Node*)pSetup->pConfigurationPointerList[BLOCK_DESCRIPTIOR_INFECTIONS])->cInfection.ipAddress);
+				pr_debug("First infection in list is now %pI4\n", &((struct _Node*)pSetup->pConfigurationPointerList[BLOCK_DESCRIPTIOR_INFECTIONS])->cInfection.ipAddress);
 			else
 				pr_info("tarakernel: Infection list is now empty.\n");
 
@@ -702,12 +702,12 @@ void storePartner(char *lpIP, char *lpNettmask)
         if (!pPartners)
 	{
 		//void *pArrayPointer;
-		pr_info("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS]);
+		pr_debug("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS]);
 	
 		pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_PARTNERS] = (int) C_SEGMENT_MAX_SIZE / sizeof(struct _PartnerSpecification)-1;
 
 		pPartners = (struct _PartnerSpecification*) kmalloc(pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_PARTNERS]*sizeof(struct _PartnerSpecification), GFP_KERNEL);
-		pr_info("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_PARTNERS]);
+		pr_debug("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_PARTNERS]);
 
 		pSetup->pConfiguration[BLOCK_DESCRIPTIOR_PARTNERS] = pPartners;
 	}
@@ -765,12 +765,12 @@ void storeInspectionDirective(int nBlockDescriptor, char *lpIP, char *lpNettmask
         if (!pInspections)
 	{
 		//void *pArrayPointer;
-		pr_info("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
+		pr_debug("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
 	
 		pSetup->nConfigurationArraySize[nBlockDescriptor] = (int) C_SEGMENT_MAX_SIZE / sizeof(struct _InspecitonSpecification)-1;
 
 		pInspections = (struct _InspecitonSpecification*) kmalloc(pSetup->nConfigurationArraySize[nBlockDescriptor]*sizeof(struct _InspecitonSpecification), GFP_KERNEL);
-		pr_info("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[nBlockDescriptor], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[nBlockDescriptor]);
+		pr_debug("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[nBlockDescriptor], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[nBlockDescriptor]);
 
 		pSetup->pConfiguration[nBlockDescriptor] = pInspections;
 	}
@@ -825,12 +825,12 @@ void storeHoneyport(char *lpPort, char *lpHandling)
         if (!pHoneyports)
 	{
 		//void *pArrayPointer;
-		pr_info("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_HONEYPORT]);
+		pr_debug("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_HONEYPORT]);
 	
 		pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_HONEYPORT] = (int) C_SEGMENT_MAX_SIZE / sizeof(struct _HoneyportSpecification)-1;
 
 		pHoneyports = (struct _HoneyportSpecification*) kmalloc(pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_HONEYPORT]*sizeof(struct _HoneyportSpecification), GFP_KERNEL);
-		pr_info("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_HONEYPORT], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_HONEYPORT]);
+		pr_debug("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_HONEYPORT], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_HONEYPORT]);
 
 		pSetup->pConfiguration[BLOCK_DESCRIPTIOR_HONEYPORT] = pHoneyports;
 	}
@@ -882,19 +882,19 @@ void storeAssistanceRequest(char *lpSpec)
 	//NOTE! This function is based on the generic storeInspectionDirective() 
 	struct _AssistanceRequest cNewElement;
 
-        pr_info("tarakernel: Storing assist request... \n");
+        pr_debug("tarakernel: Storing assist request... \n");
 
         struct _AssistanceRequest* pRequests = pSetup->pConfiguration[BLOCK_DESCRIPTIOR_ASSIST];
 
         if (!pRequests)
 	{
 		//void *pArrayPointer;
-		pr_info("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_ASSIST]);
+		pr_debug("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_ASSIST]);
 	
 		pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_ASSIST] = (int) C_SEGMENT_MAX_SIZE / sizeof(struct _AssistanceRequest)-1;
 
 		pRequests = (struct _AssistanceRequest*) kmalloc(pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_ASSIST]*sizeof(struct _AssistanceRequest), GFP_KERNEL);
-		pr_info("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_ASSIST], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_ASSIST]);
+		pr_debug("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_ASSIST], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_ASSIST]);
 
 		pSetup->pConfiguration[BLOCK_DESCRIPTIOR_ASSIST] = pRequests;
 	}
@@ -908,10 +908,10 @@ void storeAssistanceRequest(char *lpSpec)
 	while ((lpFound = strchr(lpSpec, '-')))
     	*lpFound = ' ';
 
-	pr_info("tarakernel: About to convert: %s\n", lpSpec);
+	pr_debug("tarakernel: About to convert: %s\n", lpSpec);
 	if (sscanf(lpSpec, "%s %u %u %u %u", cIP, &nPort, &nQuality, &nWantsSpoofed, &nActive) == 5)
 	{
-		pr_info("tarakernel: Able to convert...\n");
+		pr_debug("tarakernel: Able to convert...\n");
 	}
 	else
 	{
@@ -959,7 +959,7 @@ void storeAssistanceRequest(char *lpSpec)
 	}
 	else
 	{
-	        pr_info("********* Instructed to remove all matching assistance requests...\n");
+	        pr_debug("********* Instructed to remove all matching assistance requests...\n");
 		int n;
 		struct _AssistanceRequest *pArray = (struct _AssistanceRequest *)pSetup->pConfiguration[BLOCK_DESCRIPTIOR_ASSIST];
 
@@ -1017,7 +1017,7 @@ void *storeInstruction(int nBlockDescriptor, volatile uint32_t ipAddress, volati
 	if (!pElement)
 	{
 		void *pArrayPointer;
-		pr_info("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
+		pr_debug("tarakernel: Array doesn't exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
 	
 		switch (nBlockDescriptor) 
 		{
@@ -1027,7 +1027,7 @@ void *storeInstruction(int nBlockDescriptor, volatile uint32_t ipAddress, volati
 				pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_SERVERS] = (int) C_SEGMENT_MAX_SIZE / sizeof(struct _ServerSpecification)-1;
 
 				servers = (struct _ServerSpecification*) kmalloc(pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_SERVERS]*sizeof(struct _ServerSpecification), GFP_KERNEL);
-				pr_info("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[nBlockDescriptor], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_SERVERS]);
+				pr_debug("tarakernel: Array created for %s. Mem: %d elements: %d\n", cBlockDescriptor[nBlockDescriptor], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_SERVERS]);
 
 				pArrayPointer = servers;
 				break;
@@ -1046,7 +1046,7 @@ void *storeInstruction(int nBlockDescriptor, volatile uint32_t ipAddress, volati
 					pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_INFECTIONS] = (int) C_SEGMENT_MAX_SIZE / sizeof(struct _InfectionSpecification)-1;
 
 					infections = (struct _InfectionSpecification*) kmalloc(pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_INFECTIONS]*sizeof(struct _InfectionSpecification), GFP_KERNEL);
-					pr_info("tarakernel: Array created for %s. Bytes: %d elements: %d, element size: %ld\n", cBlockDescriptor[nBlockDescriptor], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_INFECTIONS], sizeof(struct _InfectionSpecification));
+					pr_debug("tarakernel: Array created for %s. Bytes: %d elements: %d, element size: %ld\n", cBlockDescriptor[nBlockDescriptor], C_SEGMENT_MAX_SIZE, pSetup->nConfigurationArraySize[BLOCK_DESCRIPTIOR_INFECTIONS], sizeof(struct _InfectionSpecification));
 					pArrayPointer = infections;
 				}
 				break;
@@ -1071,7 +1071,7 @@ void *storeInstruction(int nBlockDescriptor, volatile uint32_t ipAddress, volati
 	{
 		case BLOCK_DESCRIPTIOR_SERVERS:
 			storeServerInfo(port, lpQuality);
-			pr_info("tarakernel: Been storing server info\n");
+			pr_debug("tarakernel: Been storing server info\n");
 			break;
 
 		case BLOCK_DESCRIPTIOR_INFECTIONS:
@@ -1090,7 +1090,7 @@ void *storeInstruction(int nBlockDescriptor, volatile uint32_t ipAddress, volati
 
 void releaseConfiguration(void)
 {
-	pr_info("tarakernel: Should learn how to clean up the configuration properly/n");
+	pr_debug("tarakernel: Should learn how to clean up the configuration properly/n");
 /*	int n;
 	for (n=0;n<sizeof(pSetup->pConfiguration);n++)
 		if (pConfiguration[n])
