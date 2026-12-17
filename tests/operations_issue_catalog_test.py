@@ -119,6 +119,15 @@ class ShippedCatalogTests(unittest.TestCase):
         unknown = resolve(self.catalog, 'brand_new:finding', [])
         self.assertEqual((unknown['action'], unknown['entry']), ('send_inhouse_ai', None))
 
+    def test_issue_missing_from_the_catalog_does_not_block_annotation(self):
+        # Audi: an open issue whose key had no catalog entry raised KeyError('severity')
+        # in annotate() and blocked the operations agent at the issue_catalog stage.
+        state = {'issues': {'brand_new:finding': {'key': 'brand_new:finding', 'status': 'open'}}}
+        annotate(state, self.catalog, [])
+        item = state['issues']['brand_new:finding']
+        self.assertEqual((item['action'], item['severity'], item['catalog_entry']), ('send_inhouse_ai', 'critical', None))
+        self.assertEqual(resolve(self.catalog, 'brand_new:finding', [])['escalate_after'], 3)
+
 
 class LocalCatalogTests(unittest.TestCase):
     def setUp(self):
