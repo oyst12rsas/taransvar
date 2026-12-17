@@ -426,6 +426,11 @@ SECURITY_SNAPSHOT = Path('/var/lib/tarasec/agent-status.json')
 STATUS_OBSERVATIONS = Path('/var/lib/tarasec/operations-observations.json')
 
 
+# Status problems other checks already turn into cases: reboot:required,
+# service:* and package_update:* (from the same minute report).
+STATUS_KEYS_COVERED = {'reboot_required', 'services', 'updates', 'security_updates'}
+
+
 def node_status_findings(now, path=STATUS_OBSERVATIONS, max_age=180):
     """Parse the root-only minute-reporter handoff into actionable warning issues.
 
@@ -443,7 +448,19 @@ def node_status_findings(now, path=STATUS_OBSERVATIONS, max_age=180):
     if type(checked) not in (int, float) or not 0 <= now - checked <= max_age:
         return None
 
-    findings = {'package_update': None, 'firewall_logging': None}
+    findings = {'package_update': None, 'firewall_logging': None, 'status': None}
+    # Red problems the minute report found (status_issues.pm) become cases
+    # status:<key>. Yellow ones stay warnings on the Gatekeeper pages. A
+    # reporter that does not send the list yet gives no evidence (None).
+    issues = data.get('issues')
+    if isinstance(issues, list):
+        findings['status'] = {}
+        for issue in issues[:40]:
+            if (isinstance(issue, dict) and issue.get('severity') == 'red'
+                    and isinstance(issue.get('key'), str) and re.fullmatch(r'[a-z_]{1,40}', issue['key'])
+                    and issue['key'] not in STATUS_KEYS_COVERED):
+                findings['status'][issue['key']] = (str(issue.get('title', ''))[:80] + ': '
+                                                    + str(issue.get('message', ''))[:200])
     updates = data.get('updates')
     if isinstance(updates, str) and re.fullmatch(r'\d+;\d+', updates):
         total, security = (int(part) for part in updates.split(';'))

@@ -19,6 +19,7 @@ use lib_dhcp;
 use lib_cron;
 use lib_net;
 use upgrade_status qw(softwareForReport upgradeReceipt);
+use status_issues qw(status_issues);
 
 use POSIX qw(setsid);
 use Fcntl qw(:flock);
@@ -713,6 +714,10 @@ sub reportStatus {
 	}
 	$sthSessionScans->finish();
 
+	# The unit's problems, found once here: the Gatekeeper pages show this list
+	# and the operations agent opens a case for each red one (status_issues.pm).
+	$json{"issues"} = status_issues(\%json);
+
 	# The local Gatekeeper always sees SSH control gaps. Outside demo mode they
 	# stay on the unit and are not sent to DB servers.
 	my $cLocalJson = encode_json(\%json);
@@ -729,6 +734,8 @@ sub reportStatus {
 			updates => $json{"updates"},
 			rsyslog => $json{"rsyslog"},
 			globalDb1ip => $cSetup->{"Db1"},
+			# Red problems here become status:<key> cases (operations_issues.py).
+			issues => $json{"issues"},
 		);
 		my $observationPath = "$observationDir/operations-observations.json";
 		my $observationTemp = "$observationPath.$$.tmp";

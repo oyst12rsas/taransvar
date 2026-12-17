@@ -14,6 +14,8 @@ CATALOG = {
     'gateway_startup': 'Inspect gateway service execution metadata and executable accessibility.',
     'gateway_app_service': 'Inspect the hosted account-link poller service, timer and executable metadata without reading credentials or logs.',
     'ssh_access': 'Read SSH listening/authentication settings, TCP listeners, IPv4/IPv6 filter rules and the app SSH window set. No changes, credentials or command execution from report text.',
+    'top_processes': 'List the 15 processes using the most CPU, with user, CPU and memory share, run time and program name. No command lines or arguments.',
+    'sql_connections': 'Count local database connections by user, database, command and state, with the longest idle time, against max_connections and wait_timeout. No query text or credentials.',
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
     'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
     'firmware_updates': 'Read available firmware names and versions without device identifiers or serial numbers. Never install firmware.',
@@ -198,6 +200,52 @@ def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
                      'SSH gate chains; do not add rules that bypass them.')}
 
 
+SQL_CONNECTIONS = (
+    "SELECT user, IFNULL(db, ''), command, IFNULL(state, ''), COUNT(*), MAX(time)"
+    " FROM information_schema.processlist GROUP BY 1, 2, 3, 4 ORDER BY 5 DESC LIMIT 25;"
+    " SELECT 'max_connections', @@max_connections; SELECT 'wait_timeout', @@wait_timeout;"
+    " SELECT 'max_used_connections', VARIABLE_VALUE FROM information_schema.global_status"
+    " WHERE VARIABLE_NAME = 'MAX_USED_CONNECTIONS'")
+
+
+def sql_connections(run):
+    """Who holds the local database connections and for how long. Read-only."""
+    import shutil
+    client = shutil.which('mariadb') or shutil.which('mysql')
+    if not client:
+        return {'exit_code': 127, 'output': 'No mariadb/mysql client.'}
+    result = run([client, '--batch', '--skip-column-names', '-e', SQL_CONNECTIONS], 15)
+    groups, settings = [], {}
+    for line in result.get('output', '').splitlines():
+        cells = line.split('\t')
+        if len(cells) == 6:
+            groups.append(dict(zip(('user', 'db', 'command', 'state', 'connections', 'longest_seconds'),
+                                   [cell[:64] for cell in cells])))
+        elif len(cells) == 2:
+            settings[cells[0][:40]] = cells[1][:20]
+    return {'exit_code': result.get('exit_code'), 'groups': groups[:25], 'settings': settings,
+            'note': ('Many Sleep connections with a long idle time point to a program that opens '
+                     'connections and does not close them; wait_timeout closes idle ones after that many seconds.')}
+
+
+def top_processes(run):
+    """What keeps the CPU busy. Program names only: arguments can hold secrets."""
+    result = run(['/usr/bin/ps', '-eo', 'pid=,user=,pcpu=,pmem=,etimes=,stat=,comm=', '--sort=-pcpu'], 10)
+    processes = []
+    for line in result.get('output', '').splitlines()[:15]:
+        cells = line.split(None, 6)
+        if len(cells) == 7:
+            processes.append(dict(zip(('pid', 'user', 'cpu_percent', 'memory_percent', 'running_seconds', 'state', 'program'),
+                                      [cell[:32] for cell in cells])))
+    try:
+        load = Path('/proc/loadavg').read_text().split()[:3]
+    except OSError:
+        load = []
+    return {'exit_code': result.get('exit_code'), 'load_average': load, 'processes': processes,
+            'note': ('cpu_percent is the share since the process started, summed over CPUs. A program near the top '
+                     'that is not a TaraSec or system service is the likely cause; report it with its user.')}
+
+
 def package_updates(run):
     """Read pending package changes and cache age; never mutate package state."""
     simulation = run(['/usr/bin/apt-get', '-s', '--with-new-pkgs', 'upgrade'], 45)
@@ -277,6 +325,10 @@ def diagnose(name, run):
         return gateway_app_service(run)
     if name == 'firewall_input':
         return firewall_input(run)
+    if name == 'top_processes':
+        return top_processes(run)
+    if name == 'sql_connections':
+        return sql_connections(run)
     if name == 'package_updates':
         return package_updates(run)
     if name == 'firmware_updates':
