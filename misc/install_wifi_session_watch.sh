@@ -113,7 +113,9 @@ install -m 0755 "$WATCH_SRC" /usr/local/sbin/tarasec-wifi-session-watch
 install -m 0755 "$LOGOUT_SRC" /usr/local/sbin/tarasec-subscriber-logout
 install -m 0755 "$ACCOUNTING_SRC" /usr/local/sbin/tarasec-hotspot-accounting
 install -m 0755 "$USERS_SRC" /usr/local/sbin/tarasec-users
-/usr/local/sbin/tarasec-users --ensure-schema
+if [[ "${TARASEC_GUARDED_GATEWAY:-}" != 1 ]]; then
+    /usr/local/sbin/tarasec-users --ensure-schema
+fi
 
 cat > /etc/systemd/system/tarasec-wifi-session-watch.service <<EOF
 [Unit]

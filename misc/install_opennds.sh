@@ -175,10 +175,18 @@ else
     HOTSPOT_CIDR="192.168.50.0/24"
 fi
 
+# Do not expose the gateway's other web applications through the portal vhost.
+PORTAL_LOCATION=""
+if [[ "${TARASEC_GUARDED_GATEWAY:-}" = 1 ]]; then
+    PORTAL_LOCATION='<LocationMatch "^/(?!hotspot/(portal_login|portal_status|portal_global_bind|tarasec_identity|tarasec_hotspot_info)\.php$)">
+        Require all denied
+    </LocationMatch>'
+fi
 cat > /etc/apache2/conf-available/tarasec-captive-login.conf <<EOF
 Listen 8080
 <VirtualHost *:8080>
     DocumentRoot /var/www/html
+    $PORTAL_LOCATION
     <Directory /var/www/html/hotspot>
         Require ip $HOTSPOT_CIDR
         Options -Indexes

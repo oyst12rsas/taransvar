@@ -39,10 +39,8 @@ if ($username === '' || $password === '' || filter_var($clientIp, FILTER_VALIDAT
 if ($postedClientIp !== '' && (!filter_var($postedClientIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || !hash_equals($clientIp, $postedClientIp))) portalReply('Login failed', 'The hotspot client address did not match this connection. Please reconnect and try again.');
 
 $db = new CDb();
-$setup = $db->fetch('select inet_ntoa(internalIP) as internalIP from setup limit 1', array());
-$gatewayIp = ($setup && !empty($setup['internalIP'])) ? (string)$setup['internalIP'] : '192.168.50.1';
-$gatewayParts = explode('.', $gatewayIp); $clientParts = explode('.', $clientIp);
-if (count($gatewayParts) !== 4 || count($clientParts) !== 4 || array_slice($gatewayParts,0,3) !== array_slice($clientParts,0,3)) portalReply('Login failed', 'This login request did not originate from a TaraSec hotspot client address.');
+require_once __DIR__ . '/portal_network.php';
+if (!taraPortalClient(taraPortalGateway($db), $clientIp)) portalReply('Login failed', 'This login request did not originate from a TaraSec hotspot client address.');
 
 // Administrator identities are never hotspot identities. This explicit guard also
 // gives a clear error if somebody tries an administrator username.
