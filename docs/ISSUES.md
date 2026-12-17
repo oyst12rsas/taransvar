@@ -454,7 +454,28 @@ an operator with the evidence and the remaining blocker.
 
 - Action: `send_inhouse_ai`
 - Raised by: status_issues.pm: per-minute status report (crontasks.pl)
-- How to fix: Find the processes behind the load (ps, top in batch mode). Restart a runaway TaraSec worker; report anything else with the process and its owner.
+- Evidence collected first: `top_processes` (escalates after 3 assessments without progress)
+- How to fix: top_processes lists the processes behind the load. Restart a runaway TaraSec worker; report anything else with the program and its user. Disk and log checks do not explain load.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:cpu_usage`
+
+**CPU usage is high**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `top_processes` (escalates after 3 assessments without progress)
+- How to fix: top_processes lists what uses the CPU. Restart a runaway TaraSec worker; report anything else with the program and its user. Disk and log checks do not explain CPU use.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:cpu_io_wait`
+
+**The CPU waits for the disk**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `top_processes` (escalates after 3 assessments without progress)
+- How to fix: High I/O wait means processes wait for the disk. top_processes shows which programs are busy (state D is waiting for I/O). Report the program and its user; a full disk is a separate issue.
 - Solved when: The next per-minute status report no longer lists the problem.
 
 ### `status:active_users`

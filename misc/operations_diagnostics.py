@@ -14,6 +14,7 @@ CATALOG = {
     'gateway_startup': 'Inspect gateway service execution metadata and executable accessibility.',
     'gateway_app_service': 'Inspect the hosted account-link poller service, timer and executable metadata without reading credentials or logs.',
     'ssh_access': 'Read SSH listening/authentication settings, TCP listeners, IPv4/IPv6 filter rules and the app SSH window set. No changes, credentials or command execution from report text.',
+    'top_processes': 'List the 15 processes using the most CPU, with user, CPU and memory share, run time and program name. No command lines or arguments.',
     'sql_connections': 'Count local database connections by user, database, command and state, with the longest idle time, against max_connections and wait_timeout. No query text or credentials.',
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
     'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
@@ -227,6 +228,24 @@ def sql_connections(run):
                      'connections and does not close them; wait_timeout closes idle ones after that many seconds.')}
 
 
+def top_processes(run):
+    """What keeps the CPU busy. Program names only: arguments can hold secrets."""
+    result = run(['/usr/bin/ps', '-eo', 'pid=,user=,pcpu=,pmem=,etimes=,stat=,comm=', '--sort=-pcpu'], 10)
+    processes = []
+    for line in result.get('output', '').splitlines()[:15]:
+        cells = line.split(None, 6)
+        if len(cells) == 7:
+            processes.append(dict(zip(('pid', 'user', 'cpu_percent', 'memory_percent', 'running_seconds', 'state', 'program'),
+                                      [cell[:32] for cell in cells])))
+    try:
+        load = Path('/proc/loadavg').read_text().split()[:3]
+    except OSError:
+        load = []
+    return {'exit_code': result.get('exit_code'), 'load_average': load, 'processes': processes,
+            'note': ('cpu_percent is the share since the process started, summed over CPUs. A program near the top '
+                     'that is not a TaraSec or system service is the likely cause; report it with its user.')}
+
+
 def package_updates(run):
     """Read pending package changes and cache age; never mutate package state."""
     simulation = run(['/usr/bin/apt-get', '-s', '--with-new-pkgs', 'upgrade'], 45)
@@ -306,6 +325,8 @@ def diagnose(name, run):
         return gateway_app_service(run)
     if name == 'firewall_input':
         return firewall_input(run)
+    if name == 'top_processes':
+        return top_processes(run)
     if name == 'sql_connections':
         return sql_connections(run)
     if name == 'package_updates':

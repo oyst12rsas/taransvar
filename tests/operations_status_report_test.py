@@ -90,5 +90,25 @@ class SqlConnectionsDiagnostic(unittest.TestCase):
         self.assertIn('sql_connections', operations_diagnostics.CATALOG)
 
 
+class TopProcessesDiagnostic(unittest.TestCase):
+    def test_programs_without_arguments(self):
+        calls = []
+
+        def run(argv, timeout):
+            calls.append(argv)
+            return {'exit_code': 0, 'output': ' 4242 ubuntu 99.5 0.0 1200 R yes\n   17 root 0.3 0.1 99999 S tarakernel\n'}
+        result = operations_diagnostics.diagnose('top_processes', run)
+        self.assertEqual(result['processes'][0], {'pid': '4242', 'user': 'ubuntu', 'cpu_percent': '99.5', 'memory_percent': '0.0',
+                                                   'running_seconds': '1200', 'state': 'R', 'program': 'yes'})
+        self.assertIn('comm=', ' '.join(calls[0]))
+        self.assertNotIn('args', ' '.join(calls[0]))          # never command lines: they can hold secrets
+
+    def test_cpu_and_load_cases_collect_it_first(self):
+        entries = json.loads((Path(__file__).resolve().parents[1] / 'misc/operations_issue_catalog.json').read_text())['entries']
+        for key in ('status:server_load', 'status:cpu_usage', 'status:cpu_io_wait'):
+            self.assertEqual(entries[key]['evidence'], ['top_processes'], key)
+        self.assertIn('top_processes', operations_diagnostics.CATALOG)
+
+
 if __name__ == '__main__':
     unittest.main()
