@@ -198,6 +198,26 @@ def safe_runner(runner):
     return checked
 
 
+def newest_kernel(run, root=Path('/')):
+    """Newest kernel image in /boot, the one GRUB_DEFAULT=0 boots after update-grub."""
+    kernels = [p.name[8:] for p in (root / 'boot').glob('vmlinuz-*') if p.is_file()]
+    # Debian version ordering (lexical ordering puts 6.8.0-9 after 6.8.0-100).
+    newest = None
+    for candidate in kernels:
+        if newest is None or run(['dpkg', '--compare-versions', candidate, 'gt', newest], 10)['exit_code'] == 0:
+            newest = candidate
+    return newest
+
+
+def superseded(target, booted, run, root=Path('/')):
+    """True when a package upgrade after the reboot request installed a newer kernel
+    and the node booted it. The checkpoint target is then stale, not a boot fault:
+    module, service and functional checks still decide whether the boot is healthy."""
+    return (booted != target and (root / 'boot' / ('vmlinuz-' + booted)).is_file()
+            and newest_kernel(run, root) == booted
+            and run(['dpkg', '--compare-versions', booted, 'gt', target], 10)['exit_code'] == 0)
+
+
 def inspect(run, root=Path('/')):
     run = safe_runner(run)
     marker = root / 'var/run/reboot-required'
@@ -207,12 +227,7 @@ def inspect(run, root=Path('/')):
         return evidence
     packages = root / 'var/run/reboot-required.pkgs'
     evidence['packages'] = packages.read_text()[:2000].splitlines()[:40] if packages.exists() else []
-    kernels = [p.name[8:] for p in (root / 'boot').glob('vmlinuz-*') if p.is_file()]
-    # Debian version ordering (lexical ordering puts 6.8.0-9 after 6.8.0-100).
-    target = None
-    for candidate in kernels:
-        if target is None or run(['dpkg', '--compare-versions', candidate, 'gt', target], 10)['exit_code'] == 0:
-            target = candidate
+    target = newest_kernel(run, root)
     evidence['target_kernel'] = target
     if not target:
         evidence['blockers'].append('boot_kernel_missing')
@@ -304,6 +319,9 @@ def boot_evidence(target, run, root=Path('/')):
     first = evidence.get('grub_cfg_first_kernel')
     if evidence.get('boot_image', '').startswith('none'):
         cause = 'the kernel was not started by GRUB: the hypervisor or firmware boots a fixed kernel (direct kernel boot); update it there'
+    elif target and not (root / 'boot' / ('vmlinuz-' + target)).is_file():
+        cause = ('the target kernel is no longer installed (a later package upgrade removed it); '
+                 'the reboot checkpoint is stale')
     elif first not in (target, 'unreadable', None):
         cause = 'grub.cfg does not list the target kernel first; update-grub did not run or failed'
     elif evidence.get('grub_default', '0') not in ('0', ''):
@@ -321,7 +339,8 @@ def boot_evidence(target, run, root=Path('/')):
 def verify(checkpoint, policy, run, trusted, root=Path('/')):
     run = safe_runner(run)
     blockers = []
-    if os.uname().release != checkpoint['target_kernel']:
+    booted = os.uname().release
+    if booted != checkpoint['target_kernel'] and not superseded(checkpoint['target_kernel'], booted, run, root):
         blockers.append('booted_kernel_differs_from_target')
     if (root / 'var/run/reboot-required').exists():
         blockers.append('reboot_requirement_not_cleared')
@@ -399,6 +418,8 @@ def maintain(state, policy, evidence, boot, now, run, trusted, quiet, persist, r
             state['status'] = 'reboot_verification_pending' if blockers else 'reboot_verified'
             if not blockers:
                 state['last_verified_reboot'] = dict(checkpoint, verified_at=now)
+                if os.uname().release != checkpoint['target_kernel']:
+                    state['last_verified_reboot']['target_superseded_by'] = os.uname().release
                 state.pop('reboot_checkpoint', None)
                 state.pop('reboot_pending', None)
                 state['resume_required'] = False
