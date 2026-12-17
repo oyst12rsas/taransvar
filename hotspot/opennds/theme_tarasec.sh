@@ -70,7 +70,7 @@ denied_page() {
 <a class=\"btn btn2\" href=\"tarasec://identity\">Open the TaraSec app</a>"
 
     if [ "$test_setup" = "1" ]; then
-        echo "<div class=\"note\"><b>Hotspot test setup</b><br>This hotspot is currently configured with a local test account. Its username and password are intentionally not displayed on the captive portal.<br><br><b>Hotspot operator:</b> on the hotspot computer, create or reset the back-office administrator password with:<br><code>sudo tarasec-users --set-admin-password</code><br><br>Then open the hotspot administration system and sign in with that administrator account.</div>
+        echo "<div class=\"note\"><b>Hotspot test setup</b><br>This hotspot is currently configured with a local test account. Its username and password are intentionally not displayed on the captive portal.<br><br><b>Hotspot operator:</b> use the enrolled Google manager account and its authenticator to sign in to the administration system. No local hotspot administrator is created automatically.</div>
 <a class=\"btn btn2\" href=\"$loginbase/index.php?f=main_login\">Hotspot administration</a>"
     fi
 
