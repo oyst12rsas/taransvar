@@ -82,7 +82,19 @@ def atomic(path, text, mode=0o600):
             os.unlink(name)
 
 
-def choice(prompt):
+# Steps that can only be postponed. A unit cannot keep working with a schema older
+# than its pages and programs, so database migrations are never declined for good.
+NEVER_DECLINABLE = ('database',)
+
+
+def choice(prompt, allow_never=True):
+    if not allow_never:
+        print('yes = apply this step; no (or Enter) = skip this time. This step is required, so it is offered again.')
+        while True:
+            answer = input(prompt + ' [yes/no]: ').strip().lower()
+            if answer in ('yes', 'y'): return 'yes'
+            if answer in ('no', 'n', ''): return 'no'
+            print('Enter yes or no. Enter postpones the change.')
     print('yes = apply this step; no (or Enter) = skip this time; never = skip on future runs too.')
     print('To reconsider a never choice later, run: sudo tarasec upgrade --review-declined')
     while True:
@@ -1876,7 +1888,8 @@ def main(argv=None):
         for name, title, feature_roles in applicable:
             if not set(roles) & feature_roles: continue
             prior = state['features'].get(name, {})
-            if prior.get('choice') == 'never' and not args.review_declined: continue
+            # An old "never" on a required step (recorded before it became required) is ignored.
+            if prior.get('choice') == 'never' and name not in NEVER_DECLINABLE and not args.review_declined: continue
             if name == 'ssh-window' and ssh_window_current():
                 print('\nSSH window already enabled and current; installed code, polling timers and IPv4/IPv6 firewall hooks checked. No changes made.')
                 continue
@@ -1914,7 +1927,7 @@ def main(argv=None):
                 print('Applying automatically under demo testing policy.')
                 answer = 'yes'
             else:
-                answer = choice('Apply ' + name)
+                answer = choice('Apply ' + name, allow_never=name not in NEVER_DECLINABLE)
             record = dict(prior, choice=answer, time=stamp, risk=risk,
                           approval='local_standalone' if args.standalone else ('demo_policy' if auto else 'user_confirmation'))
             if answer != 'yes':

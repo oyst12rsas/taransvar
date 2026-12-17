@@ -662,6 +662,23 @@ class UpgradeTests(unittest.TestCase):
         with patch('builtins.input', return_value='never'):
             self.assertEqual(u.choice('Apply'), 'never')
 
+    def test_database_migration_offers_no_never(self):
+        with patch('builtins.input', side_effect=['never', 'no']) as asked, patch('sys.stdout', new=io.StringIO()) as out:
+            self.assertEqual(u.choice('Apply database', allow_never=False), 'no')
+        self.assertEqual(asked.call_count, 2)
+        self.assertIn('[yes/no]', asked.call_args.args[0])
+        self.assertNotIn('never', out.getvalue().split('This step is required')[0])
+
+    def test_an_old_never_on_the_database_is_offered_again(self):
+        # Recorded before migrations became required (Audi, 2026-12-08).
+        u.MODE.write_text('production\n')
+        u.save({'features': {'database': {'choice': 'never', 'status': 'declined'}}, 'history': []})
+        with patch.object(u, 'FEATURES', (('database', 'Database', {'node'}),)), patch.object(u, 'COMMAND', self.root / 'tarasec'), patch.object(u.sys.stdin, 'isatty', return_value=True), patch('builtins.input', side_effect=['yes']) as asked, patch.object(u, 'apply_feature') as apply, patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.main(['upgrade', '--roles', 'node']), 0)
+        apply.assert_called_once()
+        self.assertIn('[yes/no]', asked.call_args.args[0])
+        self.assertEqual(u.load_state()['features']['database']['status'], 'completed')
+
     def test_backups_retain_original_and_credentials(self):
         source = self.root / 'configuration'
         source.write_text('original')
