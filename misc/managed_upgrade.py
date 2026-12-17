@@ -768,6 +768,42 @@ def ubuntu_upgrade_timer_off():
         subprocess.run(['systemctl', 'disable', '--now', unit], capture_output=True, text=True)
 
 
+KERNEL_ROOT = Path('/')
+
+
+def kernel_module(running=None):
+    """After a package upgrade: build tarakernel for a newly installed kernel.
+
+    The kernel package's DKMS hook (AUTOINSTALL) normally builds it during apt. This
+    checks that it did and builds it explicitly when it did not, so the reboot that
+    follows boots a kernel with a module, and a failed build is recorded with its cause
+    instead of only blocking the reboot. Never loads the module or reboots: reboot
+    maintenance reboots when the node is quiet and verifies the module after boot.
+    """
+    from operations_reboot import newest_kernel, dkms_installed
+    def check(argv, timeout):
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            return {'exit_code': done.returncode, 'output': (done.stdout or '') + (done.stderr or '')}
+        except (OSError, subprocess.SubprocessError):
+            return {'exit_code': 127, 'output': ''}
+    running = running or os.uname().release
+    newest = newest_kernel(check, KERNEL_ROOT)
+    if not newest or newest == running or check(['dpkg', '--compare-versions', newest, 'gt', running], 10)['exit_code']:
+        return {'status': 'no_new_kernel', 'running': running}
+    result = {'kernel': newest, 'running': running}
+    if dkms_installed(check, newest):
+        return dict(result, status='built', built_by='dkms_autoinstall')
+    if not (KERNEL_ROOT / 'lib/modules' / newest / 'build/Makefile').is_file():
+        return dict(result, status='failed', reason='headers for ' + newest + ' are not installed')
+    build = check(['dkms', 'autoinstall', '-k', newest], 1200)
+    if build['exit_code'] == 0 and dkms_installed(check, newest):
+        return dict(result, status='built', built_by='explicit_dkms_autoinstall')
+    tail = [line for line in build['output'].splitlines() if line.strip()][-3:]
+    return dict(result, status='failed', reason='dkms autoinstall failed (exit ' + str(build['exit_code']) + ')',
+                output_tail=[line[:200] for line in tail])
+
+
 def os_packages(policy, manual=False, now=None):
     """Install pending OS package updates once a day, first thing in the nightly run.
 
@@ -804,12 +840,17 @@ def os_packages(policy, manual=False, now=None):
                     result.update(upgraded=int(counts.group(1)) + int(counts.group(2)), held_back=int(counts.group(4)))
                 result.update(status='ok' if upgrade.returncode == 0 else 'failed', exit_code=upgrade.returncode)
                 if upgrade.returncode: result['reason'] = 'apt-get upgrade failed'
+                else: result['kernel_module'] = kernel_module()
         except (OSError, subprocess.SubprocessError) as error:
             result.update(status='failed', reason=type(error).__name__)
     result['finished_at'] = time.time()
     record_os_packages(result)
     print('OS packages: ' + result['status'] + ('; ' + str(result['upgraded']) + ' installed' if 'upgraded' in result else '')
           + ('; ' + result['reason'] if result.get('reason') else ''))
+    module = result.get('kernel_module') or {}
+    if module.get('kernel'):
+        print('tarakernel for ' + module['kernel'] + ': ' + module['status']
+              + ('; ' + module['reason'] if module.get('reason') else ''))
     return result
 
 

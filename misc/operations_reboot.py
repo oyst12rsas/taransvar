@@ -209,6 +209,14 @@ def newest_kernel(run, root=Path('/')):
     return newest
 
 
+def dkms_installed(run, kernel):
+    """DKMS reports tarakernel built and installed for this kernel."""
+    dkms = run(['dkms', 'status', '-m', 'tarakernel', '-k', kernel], 20)
+    return dkms['exit_code'] == 0 and any(
+        kernel in line and line.rstrip().endswith((': installed', ': installed (Original modules exist)'))
+        for line in dkms['output'].splitlines())
+
+
 def superseded(target, booted, run, root=Path('/')):
     """True when a package upgrade after the reboot request installed a newer kernel
     and the node booted it. The checkpoint target is then stale, not a boot fault:
@@ -239,8 +247,7 @@ def inspect(run, root=Path('/')):
     module = run(['modinfo', '-k', target, '-F', 'vermagic', 'tarakernel'], 20)
     if module['exit_code'] != 0 or module['output'].split()[:1] != [target]:
         evidence['blockers'].append('target_tarakernel_missing_or_mismatched')
-    dkms = run(['dkms', 'status', '-m', 'tarakernel', '-k', target], 20)
-    if dkms['exit_code'] != 0 or not any(target in line and line.rstrip().endswith((': installed', ': installed (Original modules exist)')) for line in dkms['output'].splitlines()):
+    if not dkms_installed(run, target):
         evidence['blockers'].append('target_dkms_installation_unverified')
     dependency = run(['modprobe', '--dry-run', '--set-version', target, 'tarakernel'], 20)
     if dependency['exit_code'] != 0:
