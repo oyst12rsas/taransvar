@@ -147,7 +147,7 @@ def decision_text(pin, ask, argv_hash, choice):
 
 REQUIRED = {"unit": ("unit",), "http": ("url",), "tcp": ("port",), "file_age": ("path",), "disk": ("path",),
             "journal": ("unit", "pattern"), "journal_last": ("unit", "pattern"), "mail_queue": (), "memory": (), "load": (), "failed_units": (),
-            "reboot": ()}
+            "reboot": (), "summary": ("path", "item")}
 
 
 def check_role(role, name):
@@ -176,6 +176,7 @@ def check_role(role, name):
         need(isinstance(check.get("title"), str) and 0 < len(check["title"]) <= 60, f"check {check['id']}: title")
         for field in REQUIRED[check["kind"]]:
             need(field in check, f"check {check['id']}: {field} missing")
+        need(check.get("always", False) in (True, False), f"check {check['id']}: always must be true or false")
         for value in check.values():
             for key in PLACE.findall(value) if isinstance(value, str) else ():
                 need(key in settings, f"check {check['id']}: unknown setting {key}")
@@ -413,6 +414,26 @@ def check_journal_last(c):
     return "fail", f"none in the last {limit} min"
 
 
+def check_summary(c):
+    """One item of a summary another program on this server writes, such as the AI
+    dispatcher's request counts and answer quality (server_ai tools/quality_summary.py)."""
+    try:
+        if os.stat(c["path"]).st_size > 65536:
+            return "unknown", "summary too large"
+        with open(c["path"], encoding="utf-8") as handle:
+            data = json.load(handle)
+        age = max(0, int(time.time() - float(data["generated"])) // 60)
+        item = data["items"][c["item"]]
+        state, detail = item["state"], item["detail"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown", "no summary"
+    if age > int(c.get("max_age", 30)):
+        return "unknown", f"summary is {age} min old"
+    if state not in ("ok", "warn", "fail") or not isinstance(detail, str):
+        return "unknown", "unreadable summary"
+    return state, "".join(ch if ch.isprintable() else " " for ch in detail)
+
+
 def check_mail_queue(c):
     if not shutil.which("postqueue", path="/usr/sbin:/usr/bin"):
         return "unknown", "postqueue is not installed here"
@@ -487,7 +508,10 @@ def run_role(role, settings):
             state, detail = CHECKS[check["kind"]](filled)
         except Exception as error:                      # one broken check must not hide the others
             state, detail = "unknown", f"check failed ({type(error).__name__})"
-        results.append({"id": check["id"], "title": check["title"], "state": state, "detail": detail[:200]})
+        result = {"id": check["id"], "title": check["title"], "state": state, "detail": detail[:200]}
+        if check.get("always") is True:
+            result["always"] = True                     # shown even when ok (the phone hides ok lines)
+        results.append(result)
     return {"name": role["name"], "title": role["title"], "state": overall(results), "checks": results}
 
 
