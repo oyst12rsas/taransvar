@@ -51,6 +51,10 @@ class PromptTest(unittest.TestCase):
         # The body still carries the prompt and trace for the dispatcher.
         inner=json.loads(json.loads(body)['question'])
         self.assertEqual(inner['question'],text);self.assertEqual(inner['type'],'tarasec_request_trace')
+        # The trigger travels with the trace and fits the same limit.
+        body=flowise_body(text,'7c4f'*9,'100.68.165.190','persistent_resource_pressure')
+        self.assertLessEqual(len(body),DEFAULT_MAX_PROMPT_BYTES)
+        self.assertEqual(json.loads(json.loads(body)['question'])['trigger'],'persistent_resource_pressure')
     def test_focus_issue_survives_list_clipping(self):
         from operations_prompt import request_bytes
         issues=[{'key':'service:s%d.service'%i,'status':'blocked','description':'"s%d" failed → retry'%i} for i in range(60)]
