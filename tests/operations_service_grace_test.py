@@ -51,6 +51,33 @@ class ServiceFailureGraceTest(unittest.TestCase):
         self.assertEqual(self.tick(state, ['gw.service'], 1000), [])
         self.assertEqual(state['issues']['service:gw.service']['status'], 'solved')
 
+    def test_cleared_owner_case_needs_a_lasting_failure_to_come_back(self):
+        from operations_issues import hand_to_owner
+        state = {}
+        observe(state, 'service', {'app.service': 'Service failed: app.service'}, 500)
+        hand_to_owner(state['issues']['service:app.service'], 510, 'no permitted fix')
+        self.tick(state, [], 600)
+        item = state['issues']['service:app.service']
+        self.assertIs(item['detected'], False)
+        # One failed run (a blip) does not bring it back.
+        self.assertEqual(self.tick(state, ['app.service'], 1000), [])
+        self.assertEqual(self.tick(state, [], 1060), [])
+        self.assertIs(item['detected'], False)
+        self.assertFalse(any(e.get('kind') == 'detected_again' for e in item['history']))
+        # A failure that lasts does.
+        for now in range(2000, 2000 + GRACE, 60):
+            self.tick(state, ['app.service'], now)
+        self.assertEqual(self.tick(state, ['app.service'], 2000 + GRACE), ['app.service'])
+        self.assertIs(item['detected'], True)
+
+    def test_owner_case_still_failing_keeps_its_evidence(self):
+        from operations_issues import hand_to_owner
+        state = {}
+        observe(state, 'service', {'app.service': 'Service failed: app.service'}, 500)
+        hand_to_owner(state['issues']['service:app.service'], 510, 'no permitted fix')
+        self.assertEqual(self.tick(state, ['app.service'], 600), ['app.service'])
+        self.assertIs(state['issues']['service:app.service'].get('detected', True), True)
+
 
 if __name__ == '__main__':
     unittest.main()
