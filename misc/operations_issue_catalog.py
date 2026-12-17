@@ -235,8 +235,11 @@ def resolve(catalog, key, roles=()):
     pattern = key if key in catalog['entries'] else category + ':*'
     entry = catalog['entries'].get(pattern)
     if entry is None:
+        # Same fields as a catalog entry: annotate() and the prompt read severity and
+        # escalate_after for every open issue, and a missing one blocked the whole stage.
         return {'action': catalog['unknown_action'], 'entry': None, 'origin': 'default',
-                'title': 'Not in the issue catalog', 'handling': '', 'verification': '', 'evidence': []}
+                'title': 'Not in the issue catalog', 'handling': '', 'severity': 'critical',
+                'verification': '', 'escalate_after': DEFAULT_ESCALATE_AFTER, 'evidence': []}
     result = {'action': entry['action'], 'entry': pattern, 'origin': entry['origin'],
               'title': entry['title'], 'handling': entry['handling'],
               'severity': entry.get('severity', 'critical'),
