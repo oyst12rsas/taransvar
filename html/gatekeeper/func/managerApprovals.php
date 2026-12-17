@@ -23,7 +23,7 @@ function managerApprovals()
             $userId = (int)($_SESSION['userid'] ?? 0);
 
             if ($id > 0 && $decision === 'approve') {
-                $stmt = $conn->prepare("UPDATE managerRequest SET gatewayApprovedTime=COALESCE(gatewayApprovedTime,NOW()), approvedByUserId=?, rejectedTime=NULL, expires=IF(credentialHash IS NOT NULL,NULL,expires), active=IF(credentialHash IS NOT NULL,b'1',active) WHERE managerRequestId=? AND emailVerifiedTime IS NOT NULL AND rejectedTime IS NULL AND (expires IS NULL OR expires>NOW())");
+                $stmt = $conn->prepare("UPDATE managerRequest SET gatewayApprovedTime=COALESCE(gatewayApprovedTime,NOW()), approvedByUserId=?, rejectedTime=NULL, expires=IF(credentialHash IS NOT NULL,NULL,expires), active=IF(credentialHash IS NOT NULL,b'1',active) WHERE managerRequestId=? AND rejectedTime IS NULL AND (expires IS NULL OR expires>NOW())");
                 $stmt->bind_param('ii', $userId, $id);
                 $stmt->execute();
                 print $stmt->affected_rows > 0
@@ -47,7 +47,7 @@ function managerApprovals()
                 print '<p><font color="orange">App manager authorization revoked. Existing App credentials can no longer access this installation.</font></p>';
             } elseif ($id > 0 && $decision === 'reenable') {
                 // Re-enable only an already fully verified and credentialled manager.
-                $stmt = $conn->prepare("UPDATE managerRequest SET active=b'1', expires=NULL, approvedByUserId=? WHERE managerRequestId=? AND rejectedTime IS NULL AND emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL AND credentialHash IS NOT NULL");
+                $stmt = $conn->prepare("UPDATE managerRequest SET active=b'1', expires=NULL, approvedByUserId=? WHERE managerRequestId=? AND rejectedTime IS NULL AND gatewayApprovedTime IS NOT NULL AND credentialHash IS NOT NULL");
                 $stmt->bind_param('ii', $userId, $id);
                 $stmt->execute();
                 print $stmt->affected_rows > 0
@@ -59,29 +59,7 @@ function managerApprovals()
     }
 
     print '<h2>Manager access approvals</h2>';
-    print '<p>An app becomes an active manager only after both the email address and a gateway administrator have confirmed the request. Active managers can be revoked immediately from this page.</p>';
-
-    $mailStatusFile = '/run/tarasec-mail-relay-status.json';
-    $mailStatus = null;
-    if (is_readable($mailStatusFile)) {
-        $decoded = json_decode((string)file_get_contents($mailStatusFile), true);
-        if (is_array($decoded)) $mailStatus = $decoded;
-    }
-    if ($mailStatus === null) {
-        print '<p><b>Email sending:</b> <font color="orange">No health check has run yet.</font> Run manager_requests.pl or wait for its scheduled run.</p>';
-    } else {
-        $configured = !empty($mailStatus['configured']);
-        $relay = !empty($mailStatus['relayReachable']);
-        $sender = !empty($mailStatus['sendingService']);
-        $checked = htmlspecialchars((string)($mailStatus['checkedAt'] ?? 'unknown'));
-        print '<p><b>Email sending status:</b> ';
-        print 'Configuration: '.($configured ? '<font color="green">OK</font>' : '<font color="red">missing</font>').' &nbsp; ';
-        print 'Mail relay: '.($relay ? '<font color="green">UP</font>' : '<font color="red">DOWN</font>').' &nbsp; ';
-        print 'Sending service: '.($sender ? '<font color="green">UP</font>' : '<font color="red">DOWN</font>');
-        print ' <small>(checked '.$checked.')</small>';
-        if (!empty($mailStatus['error'])) print '<br><small>'.htmlspecialchars((string)$mailStatus['error']).'</small>';
-        print '</p>';
-    }
+    print '<p>An app becomes an active manager once a gateway administrator approves the request. Every management login also needs a Google sign-in with the requested email address. Active managers can be revoked immediately from this page.</p>';
 
     $history = (string)($_GET['managerHistory'] ?? '') === '1';
     print $history
@@ -93,20 +71,19 @@ function managerApprovals()
     $sql = "SELECT (expires IS NOT NULL AND expires<=NOW()) AS requestExpired,managerRequestId,created,email,credentialHash,credentialCreatedTime,emailVerifiedTime,gatewayApprovedTime,rejectedTime,CAST(active AS UNSIGNED) active,lastUsedTime,expires FROM managerRequest"
         . $filter . " ORDER BY managerRequestId DESC LIMIT 20";
     $result = $conn->query($sql);
-    print '<table border="1" cellpadding="6" cellspacing="0"><tr><th>ID</th><th>Email</th><th>Created</th><th>Email</th><th>Gateway admin</th><th>Credential</th><th>Status</th><th>Last used</th><th>Action</th></tr>';
+    print '<table border="1" cellpadding="6" cellspacing="0"><tr><th>ID</th><th>Email</th><th>Created</th><th>Gateway admin</th><th>Credential</th><th>Status</th><th>Last used</th><th>Action</th></tr>';
     while ($row = $result->fetch_assoc()) {
         $id = (int)$row['managerRequestId'];
         $requestState = tarasecManagerRequestState($row);
         $active = $requestState['active'];
-        $emailState = $row['emailVerifiedTime'] ? 'Confirmed' : 'Waiting';
         $gatewayState = $row['gatewayApprovedTime'] ? 'Confirmed' : 'Waiting';
         $credentialState = $row['credentialCreatedTime'] ? 'Ready' : 'Generating';
-        $fullyApproved = $row['emailVerifiedTime'] && $row['gatewayApprovedTime'] && $row['credentialCreatedTime'];
+        $fullyApproved = $row['gatewayApprovedTime'] && $row['credentialCreatedTime'];
         $status = strtoupper(str_replace('_', ' ', $requestState['state']));
 
         print '<tr>';
         print '<td>'.$id.'</td><td>'.htmlspecialchars($row['email']).'</td><td>'.htmlspecialchars($row['created']).'</td>';
-        print '<td>'.$emailState.'</td><td>'.$gatewayState.'</td><td>'.$credentialState.'</td><td><b>'.$status.'</b></td>';
+        print '<td>'.$gatewayState.'</td><td>'.$credentialState.'</td><td><b>'.$status.'</b></td>';
         print '<td>'.htmlspecialchars((string)($row['lastUsedTime'] ?? '')).'</td><td>';
 
         if (!$history && !$requestState['expired'] && !$row['rejectedTime']) {
@@ -116,8 +93,7 @@ function managerApprovals()
             } elseif ($fullyApproved) {
                 print '<button name="decision" value="reenable">Re-enable</button>';
             } elseif (!$row['gatewayApprovedTime']) {
-                if ($row['emailVerifiedTime']) print '<button name="decision" value="approve">Approve</button> ';
-                else print '<span title="Email confirmation is required before approval">Awaiting email</span> ';
+                print '<button name="decision" value="approve">Approve</button> ';
                 print '<button name="decision" value="reject">Reject</button>';
             }
             print '</form>';

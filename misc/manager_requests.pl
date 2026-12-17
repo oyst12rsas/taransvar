@@ -122,130 +122,20 @@ eval { $select->execute(); 1 } or do {
 my $update = $dbh->prepare(q{
     UPDATE managerRequest
        SET credentialPlain = ?, credentialHash = ?, credentialCreatedTime = NOW(),
-           expires = IF(emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL, NULL, expires),
-           emailVerifyTokenPlain = ?, emailVerifyTokenHash = ?,
-           active = IF(emailVerifiedTime IS NOT NULL AND gatewayApprovedTime IS NOT NULL, b'1', active)
+           expires = IF(gatewayApprovedTime IS NOT NULL, NULL, expires),
+           active = IF(gatewayApprovedTime IS NOT NULL, b'1', active)
      WHERE managerRequestId = ? AND credentialHash IS NULL
 });
 
 while (my $row = $select->fetchrow_hashref()) {
     my $credential = random_hex_32();
-    my $email_token = random_hex_32();
-    $update->execute($credential, sha256_hex($credential), $email_token,
-                     sha256_hex($email_token), $row->{managerRequestId});
-    print "Generated manager credential and email token for request $row->{managerRequestId}.\n"
+    $update->execute($credential, sha256_hex($credential), $row->{managerRequestId});
+    print "Generated manager credential for request $row->{managerRequestId}.\n"
         if $update->rows > 0;
 }
 $update->finish();
 $select->finish();
 
-my $cfg = read_tarasec_config();
-my $mail_url = $cfg->{MAIL_SERVICE_URL} // '';
-if ($mail_url ne '') {
-    my $health_url = $cfg->{MAIL_SERVICE_HEALTH_URL} // $mail_url;
-    $health_url =~ s{/send\.php(?:\?.*)?$}{/health.php};
-    my $http = HTTP::Tiny->new(timeout => 10);
-    my $health = $http->get($health_url);
-    my $relay_reachable = $health->{success} ? 1 : 0;
-    my $sending_service = 0;
-    my $health_error = '';
-
-    if ($health->{success}) {
-        eval {
-            my $h = decode_json($health->{content} // '{}');
-            $sending_service = $h->{sendingService} ? 1 : 0;
-            $health_error = $h->{error} // '';
-        };
-        $health_error = 'invalid_health_response' if $@;
-    } else {
-        $health_error = 'HTTP '.($health->{status} // 0).' '.($health->{reason} // 'unreachable');
-    }
-
-    write_mail_status(
-        $dbh,
-        configured => 1,
-        relayReachable => $relay_reachable,
-        sendingService => $sending_service,
-        healthUrl => $health_url,
-        error => $health_error,
-    );
-    print "Mail relay health: relay=".($relay_reachable?'UP':'DOWN').", sending service=".($sending_service?'UP':'DOWN')."\n";
-
-    my $nickname = '';
-    eval {
-        my $sth = $dbh->prepare('SELECT nickname FROM setup LIMIT 1');
-        $sth->execute();
-        my $r = $sth->fetchrow_hashref();
-        $nickname = $r->{nickname} // '' if $r;
-        $sth->finish();
-    };
-    $nickname = 'TaraSec gateway' if $nickname eq '';
-    my $owner = $cfg->{MAIL_ROUTER_OWNER} // $nickname;
-
-    my $pending = $dbh->prepare(q{
-        SELECT managerRequestId, email, emailVerifyTokenPlain
-          FROM managerRequest
-         WHERE emailSentTime IS NULL
-           AND emailVerifyTokenPlain IS NOT NULL
-           AND rejectedTime IS NULL
-           AND (expires IS NULL OR expires > NOW())
-         ORDER BY managerRequestId
-         LIMIT 20
-    });
-    $pending->execute();
-    my $mark = $dbh->prepare(q{
-        UPDATE managerRequest
-           SET emailSentTime = NOW(), emailVerifyTokenPlain = NULL
-         WHERE managerRequestId = ? AND emailSentTime IS NULL
-    });
-
-    while (my $row = $pending->fetchrow_hashref()) {
-        if (!$relay_reachable || !$sending_service) {
-            warn "Verification email remains pending: mail relay/sending backend is not healthy.\n";
-            next;
-        }
-        my $payload = encode_json({
-            template => 'manager_activation',
-            to => $row->{email},
-            variables => {
-                name => $row->{email},
-                router_name => $nickname,
-                router_owner => $owner,
-                activation_code => $row->{emailVerifyTokenPlain},
-            },
-        });
-        my $res = $http->post($mail_url, {
-            headers => {'content-type' => 'application/json'},
-            content => $payload,
-        });
-        if ($res->{success}) {
-            $mark->execute($row->{managerRequestId});
-            print "Queued manager verification email for request $row->{managerRequestId}.\n";
-        } else {
-            my $status = $res->{status} // 0;
-            my $reason = $res->{reason} // 'unknown error';
-            write_mail_status(
-                $dbh,
-                configured => 1,
-                relayReachable => 1,
-                sendingService => 0,
-                healthUrl => $health_url,
-                error => "send failed: HTTP $status $reason",
-            );
-            warn "Mail service failed for manager request $row->{managerRequestId}: HTTP $status $reason\n";
-        }
-    }
-    $mark->finish();
-    $pending->finish();
-} else {
-    write_mail_status(
-        $dbh,
-        configured => 0,
-        relayReachable => 0,
-        sendingService => 0,
-        error => 'MAIL_SERVICE_URL not configured'
-    );
-    print "MAIL_SERVICE_URL not configured; verification email delivery skipped.\n";
-}
-
+# No verification email: management access needs administrator approval and, at every
+# login, a Google sign-in whose email matches the request (managerAuth.php).
 $dbh->disconnect();
