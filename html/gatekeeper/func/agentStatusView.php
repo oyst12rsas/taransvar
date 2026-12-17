@@ -20,7 +20,11 @@ function agentStatusView($agent)
         return array('color' => 'yellow', 'label' => 'Approval reporting needs review', 'reason' => $approvalProblem, 'issue' => true);
     if ($age !== null && $age > 180)
         return array('color' => 'yellow', 'label' => 'Stale assessment', 'reason' => 'Agent assessment is '.$age.' seconds old.'.agentWorkerCause($agent['worker'] ?? null), 'issue' => true);
-    if ($state !== 'ok' || count($messages))
+    // "checking" is the worker's interim snapshot while a run talks to the approval
+    // service (at most TimeoutStartSec=120 s). A fresh one is a run in progress, not a
+    // finding; local findings still show through $messages and the checks above.
+    $inProgress = $state === 'checking' && $age !== null && $age <= 150;
+    if (($state !== 'ok' && !$inProgress) || count($messages))
         return array('color' => 'yellow', 'label' => 'Needs review', 'reason' => count($messages) ? implode('; ', $messages) : 'Agent status: '.$state.'.', 'issue' => true);
     return array('color' => 'green', 'label' => 'Healthy', 'reason' => 'Agent checks report no pending findings.', 'issue' => false);
 }

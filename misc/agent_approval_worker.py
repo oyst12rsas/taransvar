@@ -587,13 +587,27 @@ def main():
         pending.append("Approval service unavailable; check agent journal")
         raise
     finally:
+        if remote == "checking":
+            # Ended (stopped by systemd or an unexpected error) before the approval
+            # service answered: never leave the interim "checking" snapshot behind.
+            remote = "unavailable"
+            if heartbeat["status"] == "checking":
+                heartbeat["status"] = "failed"
+            pending.append("Agent run ended before the approval service answered; check agent journal")
         write_status_snapshot(dict(
             status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote),
             approval_heartbeat=heartbeat,
         ))
 
 
+def stop_on_sigterm(signum, frame):
+    # systemd stops a run past TimeoutStartSec with SIGTERM. Exit through
+    # SystemExit so the final status snapshot in main() is still written.
+    sys.exit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop_on_sigterm)
     try:
         result = main()
         if isinstance(result, int):
