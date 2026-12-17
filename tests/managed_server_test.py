@@ -118,6 +118,30 @@ class Checks(Base):
             self.assertEqual(ms.check_journal_last({"unit": "a", "pattern": "bad"})[0], "fail")
         self.assertEqual(ms.check_unit({"unit": "--all"})[0], "unknown")
 
+    def test_summary_item(self):
+        path = self.dir / "quality.json"
+        check = {"path": path, "item": "quality"}
+        self.assertEqual(ms.check_summary(check), ("unknown", "no summary"))
+        path.write_text(json.dumps({"generated": time.time(), "items": {"quality": {"state": "warn", "detail": "5% off\ntopic"}}}))
+        self.assertEqual(ms.check_summary(check), ("warn", "5% off topic"))
+        self.assertEqual(ms.check_summary(dict(check, item="requests")), ("unknown", "no summary"))
+        path.write_text(json.dumps({"generated": time.time() - 3600, "items": {"quality": {"state": "ok", "detail": "x"}}}))
+        self.assertEqual(ms.check_summary(check), ("unknown", "summary is 60 min old"))
+        path.write_text(json.dumps({"generated": time.time(), "items": {"quality": {"state": "great", "detail": "x"}}}))
+        self.assertEqual(ms.check_summary(check)[0], "unknown")
+
+    def test_always_shown_checks_are_marked(self):
+        path = self.dir / "quality.json"
+        path.write_text(json.dumps({"generated": time.time(), "items": {
+            "requests": {"state": "ok", "detail": "10 in 24 h"}, "quality": {"state": "ok", "detail": "fine"}}}))
+        role = ms.load_role("ai-dispatcher")
+        result = ms.run_role({**role, "checks": [c for c in role["checks"] if c["kind"] == "summary"]},
+                             {"ai-dispatcher.quality_file": str(path)})
+        self.assertEqual([(c["id"], c["state"], c.get("always")) for c in result["checks"]],
+                         [("requests", "ok", True), ("answer_quality", "ok", True)])
+        self.assertEqual(ms.run_role({**role, "checks": [c for c in role["checks"] if c["kind"] == "summary"]}, {})["checks"], [],
+                         "without the setting the checks are left out")
+
     def test_http_and_tcp_no_answer(self):
         self.assertEqual(ms.check_http({"url": "http://127.0.0.1:1/"}), ("fail", "no answer"))
         self.assertEqual(ms.check_http({"url": "file:///etc/passwd"})[0], "unknown")

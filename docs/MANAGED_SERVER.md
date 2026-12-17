@@ -220,6 +220,11 @@ Put one JSON file in `misc/managed_server/roles/` (shared) or
 | `journal_last` | `unit`, `pattern`; minutes since the latest matching line |
 | `mail_queue` | number waiting, and `warn_hours`/`fail_hours` for the oldest |
 | `memory`, `load`, `failed_units`, `reboot` | none needed |
+| `summary` | `path`, `item`, `max_age` (minutes, default 30): state and text of one item of a JSON summary another program writes, e.g. the AI dispatcher's request counts and answer quality |
+
+Any check can add `"always": true`: the phone shows it even when it is ok. It hides
+other ok lines. The AI dispatcher role uses this for "AI requests" and "AI answer
+quality" once its `quality_file` setting points at the dispatcher's summary.
 
 `requires` includes another role. A setting with `"from": "role.setting"` borrows
 one from it. `detect_unit` finds the service by pattern if exactly one matches.
