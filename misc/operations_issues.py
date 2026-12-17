@@ -252,9 +252,13 @@ def lasting_failures(state, failed, now, grace=SERVICE_FAILURE_GRACE_SECONDS):
     state['service_failed_since'] = since
     issues = state.get('issues') if isinstance(state.get('issues'), dict) else {}
 
-    def tracked(name):  # an open case keeps its evidence; no solved/reopened churn
+    def tracked(name):
+        # A case that still sees the failure keeps its evidence: no solved/reopened churn.
+        # An owner case that has stopped seeing it waits for the grace like a new failure,
+        # so one failed run does not restart its hour-clear countdown.
         item = issues.get('service:' + name)
-        return isinstance(item, dict) and item.get('status') not in CLOSED_STATES
+        return (isinstance(item, dict) and item.get('status') not in CLOSED_STATES
+                and item.get('detected') is not False)
     return sorted(name for name, first in since.items() if now - first >= grace or tracked(name))
 
 
