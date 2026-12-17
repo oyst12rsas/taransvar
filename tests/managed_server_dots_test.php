@@ -52,6 +52,8 @@ checkDots(!in_array('TaraSec upgrade', $labels, true), 'No upgrade issue when up
 foreach ($issues as $issue)
     checkDots(strpos($issue['message'], '<') === false, 'Messages are plain text');
 checkDots(in_array('Status reporting', array_column(managerOverviewIssues($status, 500), 'label'), true), 'A silent server is an issue');
+$reporting = array_values(array_filter($issues, fn($i) => $i['label'] === 'Status reporting'));
+checkDots($reporting === array(), 'Fields marked na are not reported as missing: '.json_encode($reporting));
 
 // The AI status report
 $report = implode("\n", aiStatusIssues(30, $status));
