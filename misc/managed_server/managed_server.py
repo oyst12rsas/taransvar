@@ -145,7 +145,7 @@ def decision_text(pin, ask, argv_hash, choice):
 
 # ---- roles and configuration ---------------------------------------------------------------------
 
-REQUIRED = {"unit": ("unit",), "http": ("url",), "tcp": ("port",), "file_age": ("path",), "disk": ("path",),
+REQUIRED = {"libvirt": (), "unit": ("unit",), "http": ("url",), "tcp": ("port",), "file_age": ("path",), "disk": ("path",),
             "journal": ("unit", "pattern"), "journal_last": ("unit", "pattern"), "mail_queue": (), "memory": (), "load": (), "failed_units": (),
             "reboot": (), "summary": ("path", "item")}
 
@@ -454,7 +454,7 @@ def check_memory(c):
     info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
     total, free = (int(info[k].split()[0]) for k in ("MemTotal", "MemAvailable"))
     percent = round((total - free) * 100 / total)
-    return level(percent, c.get("warn", 90), c.get("fail", 97)), f"{percent}% used"
+    return level(percent, c.get("warn", 90), c.get("fail", 97)), f"{percent}% used, {free / 1048576:.1f} GiB available"
 
 
 def check_load(c):
@@ -471,6 +471,34 @@ def check_failed_units(c):
 def check_reboot(c):
     needed = Path("/run/reboot-required").exists()
     return ("warn" if needed else "ok"), ("needed" if needed else "not needed")
+
+
+def check_libvirt(c):
+    """Use the local system connection only. Never pass guest names to commands."""
+    result = subprocess.run(
+        ["/usr/bin/virsh", "--readonly", "--connect", "qemu:///system", "list", "--all"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}, timeout=10, check=True)
+    lines = result.stdout.decode("utf-8", "replace").strip().splitlines()
+    if len(lines) < 2 or lines[0].split() != ["Id", "Name", "State"] or not re.fullmatch("-+", lines[1].strip()):
+        return "unknown", "Unexpected libvirt response"
+    guests = []
+    for line in lines[2:]:
+        match = re.fullmatch(r"\s*(?:\d+|-)\s+(.+?)\s+(running|idle|paused|in shutdown|shut off|crashed|pmsuspended|no state|blocked|dying|suspended|unknown)\s*", line)
+        if not match:
+            return "unknown", "Unrecognised virtual machine state"
+        name, state = match.groups()
+        guests.append({"name": name[:128], "state": state})
+    running = sum(g["state"] == "running" for g in guests)
+    off = sum(g["state"] == "shut off" for g in guests)
+    other = len(guests) - running - off
+    health = "fail" if any(g["state"] == "crashed" for g in guests) else "warn" if other else "ok"
+    guests.sort(key=lambda g: ({"running": 1, "shut off": 2}.get(g["state"], 0), g["name"].casefold()))
+    c["inventory"] = guests[:200]
+    detail = f"{running} running, {off} shut off, {other} other"
+    if len(guests) > 200:
+        detail += f" (showing 200 of {len(guests)})"
+    return health, detail
 
 
 CHECKS = {name: globals()["check_" + name] for name in REQUIRED}
@@ -509,6 +537,8 @@ def run_role(role, settings):
         except Exception as error:                      # one broken check must not hide the others
             state, detail = "unknown", f"check failed ({type(error).__name__})"
         result = {"id": check["id"], "title": check["title"], "state": state, "detail": detail[:200]}
+        if check["kind"] == "libvirt" and "inventory" in filled:
+            result["guests"] = filled["inventory"]
         if check.get("always") is True:
             result["always"] = True                     # shown even when ok (the phone hides ok lines)
         results.append(result)
@@ -578,7 +608,12 @@ def collect(now=None):
             except ConfigError as error:
                 roles.append({"name": name, "title": name[:40], "state": "unknown", "checks": [
                     {"id": "role", "title": "Role file", "state": "unknown", "detail": str(error)[:200]}]})
-        roles.append(run_role(SYSTEM, {}))
+        system = run_role(SYSTEM, {})
+        if "vm-host" in names:
+            for check in system["checks"]:
+                if check["id"] in ("memory", "load", "disk"):
+                    check["always"] = True
+        roles.append(system)
         status = {"schema": SCHEMA, "name": config["name"], "generated": int(now), "state": overall(roles), "roles": roles}
         saved = read_json(STATE / "alerts.json", {}) or {}
         outbox = {"last": int(saved.get("last", 0)), "items": list(saved.get("items", []))}
