@@ -10,6 +10,7 @@ fi
 mkdir -p /root/setup/log
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+INSTALL_HOTSPOT=0
 bash "$SCRIPT_DIR/misc/install_deployment_mode.sh" /etc/tarasec-deployment-mode "$@" || exit 1
 echo $SCRIPT_DIR
 cd $SCRIPT_DIR
@@ -134,11 +135,7 @@ read -p "Do you want this computer to provide TaraSec Wi-Fi/hotspot access? [y/N
 
 case "$answer" in
     [yY][eE][sS]|[yY])
-        echo "Installing TaraSec hotspot..."
-        # This is an explicit owner opt-in from the general installer. The
-        # hotspot-specific installer therefore goes straight to hotspot setup
-        # and only asks about an optional test subscriber/quota.
-        TARASEC_HOTSPOT_REQUESTED=1 bash "$SCRIPT_DIR/hotspot/distro/install.sh" || exit 1
+        INSTALL_HOTSPOT=1
         ;;
     *)
         echo "Skipping hotspot installation."
@@ -166,8 +163,34 @@ python3 "$SCRIPT_DIR/misc/install_telemetry_workers.py" || exit 1
 
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" --sync || exit 1
+elif [[ "$INSTALL_HOTSPOT" == "1" ]]; then
+    # The first Google manager must be enrolled before the hotspot packages,
+    # captive portal or Wi-Fi access point are installed.
+    bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" || exit 1
 else
     echo 'To enable Google-controlled management later, run sudo bash misc/install_agent_approvals.sh --install-secret from the repository checkout.'
+fi
+
+if [[ "$INSTALL_HOTSPOT" == "1" ]]; then
+    if [[ ! -s /etc/tarasec/agent-enrollment.json || ! -s /etc/tarasec/gatekeeper-google.php ]]; then
+        echo "ERROR: Google manager enrollment is incomplete; hotspot installation stopped." >&2
+        exit 1
+    fi
+    if [[ ! -s /etc/tarasec/hotspot-manager-auth-ready ]]; then
+        echo
+        echo "Complete Google sign-in and authenticator setup for this manager at the approval site before installing the hotspot."
+        echo "The enrollment output above shows the sign-in address."
+        read -r -p "Have you completed authenticator setup for the enrolled Google account? [y/N]: " AUTHENTICATOR_READY
+        case "$AUTHENTICATOR_READY" in
+            [yY]|[yY][eE][sS])
+                printf 'Confirmed by installer operator at %s\n' "$(date -u +%FT%TZ)" > /etc/tarasec/hotspot-manager-auth-ready
+                chmod 0600 /etc/tarasec/hotspot-manager-auth-ready
+                ;;
+            *) echo "Hotspot installation paused. Re-run install.sh after completing Google and authenticator setup."; exit 1 ;;
+        esac
+    fi
+    echo "Installing TaraSec hotspot..."
+    TARASEC_HOTSPOT_REQUESTED=1 bash "$SCRIPT_DIR/hotspot/distro/install.sh" || exit 1
 fi
 
 # Keep the database small. See docs/USER_MANUAL.md.

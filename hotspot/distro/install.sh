@@ -263,10 +263,6 @@ else
 fi
 
 echo
-echo "Installing and verifying openNDS captive portal..."
-bash "$REPO_ROOT/misc/install_opennds.sh"
-
-echo
 echo "Installing and enrolling TaraSec NetBird management..."
 bash "$REPO_ROOT/misc/install_netbird_management.sh"
 
@@ -327,8 +323,34 @@ fi
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$REPO_ROOT/misc/install_agent_approvals.sh" --sync
 else
-    echo 'To enable Google-controlled management later, run sudo bash misc/install_agent_approvals.sh --install-secret from the repository checkout.'
+    echo
+    echo "A hotspot needs an owner account before its captive portal is installed."
+    echo "Enroll the server with Google now; this does not create a local admin password."
+    bash "$REPO_ROOT/misc/install_agent_approvals.sh" --install-secret
 fi
+
+if [[ ! -s /etc/tarasec/agent-enrollment.json || ! -s /etc/tarasec/gatekeeper-google.php ]]; then
+    echo "ERROR: Google manager enrollment is incomplete; hotspot installation stopped before openNDS setup." >&2
+    exit 1
+fi
+
+if [[ ! -s /etc/tarasec/hotspot-manager-auth-ready ]]; then
+    echo
+    echo "Complete Google sign-in and authenticator setup for this manager at the approval site before continuing."
+    echo "The enrollment output above shows the sign-in address."
+    read -r -p "Have you completed authenticator setup for the enrolled Google account? [y/N]: " AUTHENTICATOR_READY
+    case "$AUTHENTICATOR_READY" in
+        [yY]|[yY][eE][sS])
+            printf 'Confirmed by installer operator at %s\n' "$(date -u +%FT%TZ)" > /etc/tarasec/hotspot-manager-auth-ready
+            chmod 0600 /etc/tarasec/hotspot-manager-auth-ready
+            ;;
+        *) echo "Hotspot setup paused. Re-run this installer after completing Google and authenticator setup."; exit 1 ;;
+    esac
+fi
+
+echo
+echo "Installing and verifying openNDS captive portal..."
+bash "$REPO_ROOT/misc/install_opennds.sh"
 
 if ! bash "$REPO_ROOT/misc/register_hotspot_gateway.sh"; then
     echo 'Hotspot Wi-Fi setup will continue. After central setup, retry gateway self-registration with:'
