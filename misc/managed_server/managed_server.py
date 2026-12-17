@@ -1035,6 +1035,8 @@ def command_operations(args):
     print({None: "Server operations are off.",
            "inspect": "Server operations: inspect. Problems and suggested repairs are shown; nothing is changed.",
            "approve": "Server operations: approve. A repair runs only after you approve it on an allowed phone.",
+           "auto": "Server operations: auto. The server runs repairs from its fixed list by itself and tells you; "
+                   "restarting the whole server still waits for your approval on an allowed phone.",
            }[config.get("operations")])
     for case in current_operations().get("cases", []):
         if case["status"] == "open":
@@ -1085,7 +1087,7 @@ def main():
     sub.add_parser("revoke", help="disconnect a phone").add_argument("device")
     sub.add_parser("allow", help="let a phone approve repairs").add_argument("code", help="shown in the app")
     sub.add_parser("operations", help="show or set the mode of server operations").add_argument(
-        "mode", nargs="?", choices=("off", "inspect", "approve"))
+        "mode", nargs="?", choices=("off", "inspect", "approve", "auto"))
     p = sub.add_parser("configure", help="used by setup_managed_server.sh")
     for option in ("--name", "--port", "--report-to"):
         p.add_argument(option)

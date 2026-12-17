@@ -126,6 +126,7 @@ Off until you turn it on:
 ```sh
 sudo tarasec-server operations inspect   # show problems and suggested repairs, change nothing
 sudo tarasec-server operations approve   # also run a repair after you approve it on a phone
+sudo tarasec-server operations auto      # run repairs by itself and tell you; a server restart still asks
 sudo tarasec-server operations off
 ```
 
@@ -143,9 +144,18 @@ the network can add a command:
 | The disk is filling up | Delete downloaded packages, or the oldest system logs, when there is enough to gain |
 | Anything else | None: the case is marked as needing a person |
 
-Each suggestion must be approved separately, within 24 hours. "No" hides it for
-a day, "never" for good on this case. After three attempts in a day the case
-needs a person. A repair that was interrupted is not repeated by itself.
+In mode `approve`, each suggestion must be approved separately, within 24 hours.
+"No" hides it for a day, "never" for good on this case. A repair that was
+interrupted is not repeated by itself.
+
+In mode `auto`, the server runs the repair itself once the problem has lasted
+two minutes, one repair at a time, and waits three minutes for a fresh check
+before the next try. Repairs not yet tried on the case come first. Each repair
+is announced on the phone ("Repaired: …", or "… did not work"). Restarting the
+whole server takes every service down for minutes, so it still waits for your
+approval on an allowed phone.
+
+In both modes, after three attempts in a day the case needs a person.
 
 ### Allow a phone to approve
 

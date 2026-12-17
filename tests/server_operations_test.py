@@ -195,6 +195,39 @@ class Operations(base.Base):
             case = self.tick()["cases"]["check:system.reboot"]
         self.assertEqual((case["status"], case["attempts"][-1]["outcome"]), ("solved", "done"))
 
+    def test_auto_mode_repairs_by_itself_once_per_round_and_tells_the_owner(self):
+        self.settings["operations"] = "auto"
+        self.failed = ["mail.service"]
+        self.tick()
+        self.assertEqual(self.ran, [], "a short problem is left alone")
+        self.tick(); self.tick(); state = self.tick()
+        restart = ["/usr/bin/systemctl", "restart", "mail.service"]
+        self.assertEqual((self.ran, state["asks"]), ([restart], {}))
+        self.assertEqual(self.told, ["Repaired: Restart mail.service"])
+        self.tick()
+        self.assertEqual(len(self.ran), 1, "waits for a fresh check before trying again")
+        self.failed = []
+        case = self.tick()["cases"]["service:mail.service"]
+        self.assertEqual((case["status"], case["attempts"][-1]["outcome"]), ("solved", "done"))
+
+    def test_auto_mode_gives_up_after_three_attempts(self):
+        self.settings["operations"] = "auto"
+        self.failed, self.exit = ["mail.service"], 1
+        for _ in range(12):
+            state = self.tick(120)
+        self.assertEqual(len(self.ran), 3)
+        self.assertTrue(state["cases"]["service:mail.service"]["needs_person"])
+        self.assertEqual(self.told.count("Restart mail.service did not work"), 3)
+
+    def test_auto_mode_still_asks_before_restarting_the_server(self):
+        self.settings["operations"] = "auto"
+        self.states = {"reboot": "warn"}
+        ask = self.ask()
+        self.assertEqual((ask["argv"], self.ran), (["/usr/bin/systemctl", "reboot"], []))
+        self.decide(ask)
+        self.tick()
+        self.assertEqual(self.ran, [["/usr/bin/systemctl", "reboot"]])
+
     def test_run_is_bounded(self):
         self.assertEqual(ops.run(["/bin/sh", "-c", "yes | head -c 1000000; exit 3"], 10)["exit_code"], 3)
         self.assertLessEqual(len(ops.run(["/bin/sh", "-c", "yes | head -c 1000000"], 10)["output"]), 65536)
