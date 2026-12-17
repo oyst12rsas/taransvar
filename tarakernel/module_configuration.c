@@ -123,7 +123,7 @@ void listInspections(int nThelist)
 		sprintf(cBuf+strlen(cBuf), "%d.%d.%d.%d(%08X)", (int)ipAddressBytes[0], (int)ipAddressBytes[1], (int)ipAddressBytes[2], (int)ipAddressBytes[3], pInspectionArray[n].ipAddress);
 	}
 
-	pr_info("tarakernel: IPs in array: %s\n", cBuf);
+	pr_debug("tarakernel: IPs in array: %s\n", cBuf);
 	kfree(cBuf);
 }
 
@@ -221,7 +221,7 @@ void listColored(int nBlockDescriptor)
 		sprintf(cBuf+strlen(cBuf), "%d.%d.%d.%d(%08X), ", (int)ipAddressBytes[0], (int)ipAddressBytes[1], (int)ipAddressBytes[2], (int)ipAddressBytes[3], pServerArray[n].ipAddress);
 	}
 
-	pr_info("tarakernel: IPs in array: %s\n", cBuf);
+	pr_debug("tarakernel: IPs in array: %s\n", cBuf);
 
 	kfree(cBuf);
 }
@@ -305,7 +305,7 @@ void listPartners(void)
 		sprintf(cBuf+strlen(cBuf), "%d.%d.%d.%d(%08X)", (int)ipAddressBytes[0], (int)ipAddressBytes[1], (int)ipAddressBytes[2], (int)ipAddressBytes[3], pPartnerArray[n].ipAddress);
 	}
 
-	pr_info("tarakernel: IPs in array: %s\n", cBuf);
+	pr_debug("tarakernel: IPs in array: %s\n", cBuf);
 	kfree(cBuf);
 }
 
@@ -366,7 +366,7 @@ void storeColoredListElement(int nBlockDescriptor, volatile uint32_t ipAddress)
 		pElement = pSetup->pConfiguration[nBlockDescriptor] = servers;
 	}
 	else
-		pr_info("tarakernel: Array exist with %d elements: %s\n", pSetup->nElementsInArray[nBlockDescriptor], cBlockDescriptor[nBlockDescriptor]);
+		pr_debug("tarakernel: Array exist with %d elements: %s\n", pSetup->nElementsInArray[nBlockDescriptor], cBlockDescriptor[nBlockDescriptor]);
 
 
 
@@ -457,7 +457,7 @@ _Node *storeInfectionInPointerList(__be32 ipAddress, __be32 ipNettmask, char *lp
 	{
 		if (pInfection->cInfection.ipAddress == ipAddress)
 		{
-			pr_info("tarakernel: %pI4 is already registered. Exit for updating it\n", &ipAddress);
+			pr_debug("tarakernel: %pI4 is already registered. Exit for updating it\n", &ipAddress);
 			break;
 		}
 
@@ -712,7 +712,7 @@ void storePartner(char *lpIP, char *lpNettmask)
 		pSetup->pConfiguration[BLOCK_DESCRIPTIOR_PARTNERS] = pPartners;
 	}
 	else
-		pr_info("tarakernel: Array exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS]);
+		pr_debug("tarakernel: Array exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_PARTNERS]);
 	
 	if ((nError = kstrtoul(lpIP, 16, &nVal)))
 		pr_info("tarakernel: kstrtoul returned %d for ip (ERANGE=%d, EINVAL=%d) for %s\n", nError, ERANGE, EINVAL, lpIP);
@@ -721,7 +721,7 @@ void storePartner(char *lpIP, char *lpNettmask)
         nUInt32Val = (volatile uint32_t)nVal;
         cNewElement.ipAddress = swappedEndian(nUInt32Val);
 
-	pr_info("tarakernel: Trying to turn IP: %08X -> %08X\n", nUInt32Val, cNewElement.ipAddress); 
+	pr_debug("tarakernel: Trying to turn IP: %08X -> %08X\n", nUInt32Val, cNewElement.ipAddress); 
 
 	if ((nError = kstrtoul(lpNettmask, 16, &nVal)))
 		pr_info("tarakernel: kstrtoul returned %d for nettmask\n", nError);
@@ -734,7 +734,7 @@ void storePartner(char *lpIP, char *lpNettmask)
 	{
 		if (pPartners[n].ipAddress == cNewElement.ipAddress)
 		{
-			pr_info("tarakernel: %s is already registered\n", lpIP);
+			pr_debug("tarakernel: %s is already registered\n", lpIP);
 	        	break;
 		}
 	}
@@ -775,7 +775,7 @@ void storeInspectionDirective(int nBlockDescriptor, char *lpIP, char *lpNettmask
 		pSetup->pConfiguration[nBlockDescriptor] = pInspections;
 	}
 	else
-		pr_info("tarakernel: Array exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
+		pr_debug("tarakernel: Array exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
 	
 	if ((nError = kstrtoul(lpIP, 16, &nVal)))
 		pr_info("tarakernel: kstrtoul returned %d for ip (ERANGE=%d, EINVAL=%d) for %s\n", nError, ERANGE, EINVAL, lpIP);
@@ -796,7 +796,7 @@ void storeInspectionDirective(int nBlockDescriptor, char *lpIP, char *lpNettmask
 	
 	
 	cNewElement.ipAddress = nConvertedIP;//nVal;  
-	pr_info("tarakernel: Trying to turn IP: %08X -> %08X\n", nUInt32Val, nConvertedIP); 
+	pr_debug("tarakernel: Trying to turn IP: %08X -> %08X\n", nUInt32Val, nConvertedIP); 
 
 	if ((nError = kstrtoul(lpNettmask, 16, &nVal)))
 		pr_info("tarakernel: kstrtoul returned %d for nettmask\n", nError);
@@ -835,7 +835,7 @@ void storeHoneyport(char *lpPort, char *lpHandling)
 		pSetup->pConfiguration[BLOCK_DESCRIPTIOR_HONEYPORT] = pHoneyports;
 	}
 	else
-		pr_info("tarakernel: Array exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_HONEYPORT]);
+		pr_debug("tarakernel: Array exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_HONEYPORT]);
 	
 	if ((nError = kstrtoul(lpPort, 16, &nVal)))
 		pr_info("tarakernel: kstrtoul returned %d for port (ERANGE=%d, EINVAL=%d) for %s\n", nError, ERANGE, EINVAL, lpPort);
@@ -865,7 +865,7 @@ void listAssistRequests(void)
 		sprintf(cBuf+strlen(cBuf), "%d.%d.%d.%d(%08X), ", (int)ipAddressBytes[0], (int)ipAddressBytes[1], (int)ipAddressBytes[2], (int)ipAddressBytes[3], pArray[n].ipAddress);
 	}
 
-	pr_info("tarakernel: IPs in array: %s\n", cBuf);
+	pr_debug("tarakernel: IPs in array: %s\n", cBuf);
 	kfree(cBuf);
 }
 
@@ -899,7 +899,7 @@ void storeAssistanceRequest(char *lpSpec)
 		pSetup->pConfiguration[BLOCK_DESCRIPTIOR_ASSIST] = pRequests;
 	}
 	else
-		pr_info("tarakernel: Array exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_ASSIST]);
+		pr_debug("tarakernel: Array exist: %s\n", cBlockDescriptor[BLOCK_DESCRIPTIOR_ASSIST]);
 
 	//Convert 7F000001:0-0-0-1 to  7F000001 0 0 0 1
 	while ((lpFound = strchr(lpSpec, ':')))
@@ -1065,7 +1065,7 @@ void *storeInstruction(int nBlockDescriptor, volatile uint32_t ipAddress, volati
 	}
 	else
 		if (!USE_POINTER_LIST)
-			pr_info("tarakernel: Array exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
+			pr_debug("tarakernel: Array exist: %s\n", cBlockDescriptor[nBlockDescriptor]);
 
 	switch (nBlockDescriptor) 
 	{

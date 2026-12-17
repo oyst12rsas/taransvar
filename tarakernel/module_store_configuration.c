@@ -45,7 +45,7 @@ char *interpretColoredList(char *lpBlockDescriptor, char *lpIpList)
 		*lpFound = 0;
 		//lpPointer now points to next instruction to handle
 		//Format: 192.168.1.20:8080-clean
-		pr_info("tarakernel: Instruction found: %s\n", lpIpList);
+		pr_debug("tarakernel: Instruction found: %s\n", lpIpList);
 		//asdf
 		
                 //Check if there's room for more elements in the setup.
@@ -119,7 +119,7 @@ char *interpretInspection(char *lpBlockDescriptor, char *lpIpList)
 		*lpFound = 0;
 		//lpPointer now points to next instruction to handle
 		//Format: 192.168.1.20:8080-clean
-		pr_info("tarakernel: Instruction found: %s\n", lpIpList);
+		pr_debug("tarakernel: Instruction found: %s\n", lpIpList);
 
 
                 //asdf
@@ -401,7 +401,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 		*lpFound = 0;
 		//lpPointer now points to next instruction to handle
 		//Format: 192.168.1.20:8080-clean
-		pr_info("tarakernel: Instruction found: %s\n", lpPointer);
+		pr_debug("tarakernel: Instruction found: %s\n", lpPointer);
 
 		//Note! Make it little endian (least significant byte first because that's how we get if from NetLink module
 
@@ -562,13 +562,13 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
   
             case BLOCK_DESCRIPTIOR_PARTNERS:
 				{
-				pr_info("tarakernel: About to read partners: %s\n", lpPointer); 
+				pr_debug("tarakernel: About to read partners: %s\n", lpPointer); 
 					char *lpColon = strchr(lpPointer, ':');
 				//No idea why sscanf is returning 1 instead of 2 and cNettmask is undefine: if ((nRes = sscanf(lpPointer, "%s:%s", cIP, cNettmask)) >0) 
 					if (lpColon)
 					{
 						*lpColon = 0;
-						pr_info("tarakernel: Partner:%s/%s\n", lpPointer, lpColon + 1);
+						pr_debug("tarakernel: Partner:%s/%s\n", lpPointer, lpColon + 1);
 						storePartner(lpPointer, lpColon + 1);
 					}
 					else
@@ -637,7 +637,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 		}		
 
 	}
-	pr_info("tarakernel: %d instruction(s) handled.\n", nCountInstructions);
+	pr_debug("tarakernel: %d instruction(s) handled.\n", nCountInstructions);
 
 	return lpPointer;// + strlen(lpPointer) +1;
 }
@@ -659,7 +659,7 @@ void module_storeConfiguration(char *lpConfiguration)
 
 	while (1)
 	{
-		pr_info("tarakernel: In the loop with configuration: %s\n", lpConfiguration);
+		pr_debug("tarakernel: In the loop with configuration: %s\n", lpConfiguration);
 
 		lpBlockSeparator = strchr(lpConfiguration, '|');
 
@@ -706,7 +706,7 @@ void module_storeConfiguration(char *lpConfiguration)
 		*lpBlockSeparator = 0;
 		*/
 
-		pr_info("tarakernel: Block descriptor found: %s\n", lpConfiguration);
+		pr_debug("tarakernel: Block descriptor found: %s\n", lpConfiguration);
 
 		if (!strcmp(lpConfiguration, "SERVERS"))
 		{
