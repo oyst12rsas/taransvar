@@ -48,3 +48,10 @@ $warning = array('issues' => array(
 checkDot(operationsInterventionNeeded($warning, $now) === array(), 'warnings stay yellow while handled, blocked or with the owner');
 $warning['issues'][0]['severity'] = 'critical';
 checkDot(count(operationsInterventionNeeded($warning, $now)) === 1, 'a critical case with the owner still does');
+
+// A case the owner settled is closed: it is not listed as an operations issue either.
+$status['operationsAgent']['issues'] = array(
+    array('key' => 'package_update:available', 'description' => 'Settled package updates', 'status' => 'settled', 'discovered_at' => $now - 60),
+    array('key' => 'upgrade_task:ssh-window', 'description' => 'Owner case', 'status' => 'with_owner', 'severity' => 'warning', 'discovered_at' => $now - 60));
+$listed = array_column(array_filter(collectUnitIssues($status, 10, null), fn($i) => $i['label'] === 'Operations issue'), 'message');
+checkDot($listed === array('Owner case'), 'a settled case is not listed; one with the owner is');
