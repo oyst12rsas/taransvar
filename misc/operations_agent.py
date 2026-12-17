@@ -16,7 +16,7 @@ from operations_model_errors import read_model_http_error
 from operations_request_trace import new_request_trace
 from operations_diagnostics import CATALOG, diagnose
 from operations_actions import validate_command, pressure, validate_resource, perform_resource, read_only_command, automatic_log_rotation, reconcile_interrupted
-from operations_prompt import build_prompt, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
+from operations_prompt import build_prompt, flowise_body, prompt_issues, validate_decision, progress_feedback, completed_check_feedback, reboot_decision_feedback
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
 from operations_issues import check_ssh_decoy_choice
@@ -37,6 +37,7 @@ import operations_commands as command_rules
 import operations_command_flow as command_flow
 from operations_upgrade import maintain as maintain_upgrade
 from operations_observer import maintain as maintain_activity
+from operations_actions import gate_pressure
 
 
 def save(path, value):
@@ -203,18 +204,10 @@ def model(policy, prompt, trace=None):
         raise ValueError('Configure an HTTPS Flowise agent prediction URL without embedded credentials')
     key = trusted(policy['model_key_file']).read_text().strip()
     source_ip = trace.get('source_ip') or 'unknown'
-    # The Flowise socket adapter forwards only `question` to the dispatcher.
-    # Keep trace metadata in that forwarded value as a JSON object so the next
-    # hop can recover it without relying on proxy-derived client IP headers.
-    question = json.dumps({
-        'type': 'tarasec_request_trace', 'version': 1,
-        'request_id': trace['request_id'], 'source_ip': source_ip,
-        'question': prompt,
-    }, ensure_ascii=False, separators=(',', ':'))
-    payload = {'question': question, 'request_id': trace['request_id'],
-               'source_ip': source_ip,
-               'chatId': trace['request_id']}
-    request = urllib.request.Request(url, data=json.dumps(payload).encode(),
+    # Trace metadata travels inside `question` (see flowise_body), so the next hop can
+    # recover it without relying on proxy-derived client IP headers. The size limit in
+    # build_prompt measures this same body.
+    request = urllib.request.Request(url, data=flowise_body(prompt, trace['request_id'], source_ip),
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key,
                  'X-Request-ID': trace['request_id']})
     # Do not follow redirects with the bearer credential.
@@ -559,7 +552,8 @@ def main():
                 if Path('/var/log/tarasec-crontasks.log').exists() else None,
             'resume_after_reboot': state.get('resume_required', False),
         }
-        snapshot['resource_pressure'] = pressure(policy.get('resource_protection', {}))
+        snapshot['resource_pressure'] = gate_pressure(state, pressure(policy.get('resource_protection', {})),
+                                                      policy.get('resource_protection', {}), now)
         failed_services = [line.strip().lstrip('●').strip().split()[0] for line in snapshot['services']['output'].splitlines()
                            if ' failed ' in line and line.strip().lstrip('●').strip().split()
                            and line.strip().lstrip('●').strip().split()[0].endswith('.service')]
@@ -605,7 +599,8 @@ def main():
             requested = requested or (isinstance(request_id, str) and request_id != state.get('completed_request_id'))
         if automatic_log_rotation(policy, snapshot['resource_pressure'], state, now, run,
                                   lambda: save(path, state), record):
-            snapshot['resource_pressure'] = state['resource_pressure']
+            snapshot['resource_pressure'] = state['resource_pressure'] = gate_pressure(
+                state, state['resource_pressure'], policy.get('resource_protection', {}), now)
         # Optional emergency actions are typed and explicitly configured by the owner.
         resources = policy.get('resource_protection', {})
         automatic = resources.get('automatic_actions', [])
@@ -627,7 +622,7 @@ def main():
                 record({'automatic_resource_result': result})
                 state['last_automatic_resource_result'] = {'operation': decision['operation'], 'exit_code': result['exit_code']}
                 save(path, state)
-            snapshot['resource_pressure'] = pressure(resources)
+            snapshot['resource_pressure'] = gate_pressure(state, pressure(resources), resources, now)
         state['current_stage'] = 'standard_upgrade'
         if maintain_upgrade(state, policy, now, run, trusted, quiet, lambda: save(path, state), record):
             return
@@ -691,7 +686,8 @@ def main():
         available = {name: entry for name, entry in procedures.items() if eligible(entry, policy, system)}
         observed = run([str(trusted(policy['quiet_probe']))], timeout=20)
         snapshot['activity'] = json.loads(observed['output']) if observed['exit_code'] == 0 else {'complete': False}
-        snapshot['resource_pressure'] = pressure(policy.get('resource_protection', {}))
+        snapshot['resource_pressure'] = gate_pressure(state, pressure(policy.get('resource_protection', {})),
+                                                      policy.get('resource_protection', {}), now)
         snapshot['last_action_result'] = state.get('last_action_result')
         snapshot['interrupted_command'] = state.get('command_pending')
         snapshot['worker_observation_note'] = (

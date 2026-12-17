@@ -113,6 +113,60 @@ def pressure(config):
     return values
 
 
+GATE_DEFAULTS = dict(pressure_trigger_samples=3, disk_clear_margin_percent=3,
+                     memory_clear_margin_percent=5, load_clear_ratio=0.8)
+
+
+def gate_settings(config):
+    result = {}
+    for name, default in GATE_DEFAULTS.items():
+        value = config.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            value = default
+        result[name] = value
+    result['pressure_trigger_samples'] = max(1, min(60, int(result['pressure_trigger_samples'])))
+    result['load_clear_ratio'] = min(1.0, float(result['load_clear_ratio']))
+    return result
+
+
+def gate_pressure(state, values, config, now):
+    """Debounce and hysteresis between raw measurements and the issue lifecycle.
+
+    The raw check runs every minute against one threshold. A value hovering at
+    the threshold (memory near 10% on a small node, disk near 85%) would open and
+    solve the resource issue on alternate ticks, each flip a new event and a new
+    'threshold crossed' model trigger. Pressure therefore counts only after
+    pressure_trigger_samples consecutive raw triggers, and clears only once every
+    value is back past its threshold by a margin. A re-measurement within the same
+    tick (after housekeeping) can clear pressure but never adds a sample.
+    """
+    cfg = gate_settings(config)
+    gate = state.get('resource_pressure_gate')
+    if not isinstance(gate, dict):
+        # First run after an upgrade: keep an already-triggered condition open
+        # instead of solving it and rediscovering it a few ticks later.
+        previous = state.get('resource_pressure')
+        active = isinstance(previous, dict) and previous.get('triggered') is True
+        gate = dict(active=active, streak=cfg['pressure_trigger_samples'] if active else 0, at=None)
+    raw = values.get('triggered') is True
+    streak = int(gate.get('streak', 0)) if isinstance(gate.get('streak'), int) else 0
+    if gate.get('at') != now:
+        streak = streak + 1 if raw else 0
+    active = gate.get('active') is True
+    clear = (values.get('disk_used_percent', 0)
+                 < float(config.get('disk_used_percent', 85)) - cfg['disk_clear_margin_percent']
+             and values.get('memory_available_percent', 100)
+                 > float(config.get('memory_available_percent', 10)) + cfg['memory_clear_margin_percent']
+             and values.get('load_per_cpu', 0)
+                 < float(config.get('load_per_cpu', 2)) * cfg['load_clear_ratio'])
+    if not active and raw and streak >= cfg['pressure_trigger_samples']:
+        active = True
+    elif active and not raw and clear:
+        active = False
+    state['resource_pressure_gate'] = dict(active=active, streak=min(streak, 1000), at=now)
+    return dict(values, raw_triggered=raw, triggered=active)
+
+
 def validate_resource(decision, policy, evidence):
     config = policy.get('resource_protection', {})
     if not maintenance_enabled(policy) or evidence.get('triggered') is not True:

@@ -37,12 +37,34 @@ class PromptTest(unittest.TestCase):
         self.assertIn('demo.service failed',text)
         self.assertTrue(text.rstrip().endswith('Return JSON only.'))
         self.assertEqual(len(snapshot['journal']),20000)  # caller's evidence untouched
+    def test_limit_applies_to_the_posted_body_not_the_prompt_text(self):
+        import json
+        from operations_prompt import request_bytes, flowise_body, DEFAULT_MAX_PROMPT_BYTES
+        # JSON-heavy, non-ASCII evidence: the double-encoded body is much larger than the text.
+        units=[{'unit':'demo-%d.service'%i,'state':'failed','note':'Gatekeeper → "Report"'} for i in range(400)]
+        text=build_prompt(dict(mode='demo'),{'units':units},{},{},{},{})
+        body=flowise_body(text,'7c4f'*9,'100.68.165.190')
+        self.assertLessEqual(len(body),DEFAULT_MAX_PROMPT_BYTES)
+        self.assertLessEqual(len(body),request_bytes(text))
+        self.assertGreater(request_bytes(text),len(json.dumps({'question':text}).encode()))
+        self.assertIn('more items clipped',text)
+        # The body still carries the prompt and trace for the dispatcher.
+        inner=json.loads(json.loads(body)['question'])
+        self.assertEqual(inner['question'],text);self.assertEqual(inner['type'],'tarasec_request_trace')
+    def test_focus_issue_survives_list_clipping(self):
+        from operations_prompt import request_bytes
+        issues=[{'key':'service:s%d.service'%i,'status':'blocked','description':'"s%d" failed → retry'%i} for i in range(60)]
+        snapshot={'focus_issue_key':'service:s59.service','issues':issues,'units':[{'u':'x%d'%i} for i in range(300)]}
+        text=build_prompt(dict(mode='demo',max_prompt_bytes=16000),snapshot,{},{},{},{})
+        self.assertLessEqual(request_bytes(text),16000)
+        self.assertIn('s59.service',text);self.assertIn('more issues clipped',text)
     def test_small_request_is_not_clipped_and_limit_is_configurable(self):
         from operations_prompt import request_bytes
         snapshot={'journal':'x'*12000}
         self.assertNotIn('chars clipped',build_prompt(dict(mode='demo'),snapshot,{},{},{},{}))
-        text=build_prompt(dict(mode='demo',max_prompt_bytes=9000),snapshot,{},{},{},{})
-        self.assertIn('chars clipped',text);self.assertLessEqual(request_bytes(text),9000)
+        # The limit counts the double-encoded posted body, so the fixed template alone is ~9.5 KB.
+        text=build_prompt(dict(mode='demo',max_prompt_bytes=12000),{'journal':'x'*20000},{},{},{},{})
+        self.assertIn('chars clipped',text);self.assertLessEqual(request_bytes(text),12000)
         self.assertNotIn('chars clipped',build_prompt(dict(mode='demo',max_prompt_bytes=10),{'journal':'x'*12000},{},{},{},{}))  # below 8000 falls back to the default
     def test_focus_issue_is_restated_near_the_end(self):
         snapshot={'focus_issue_key':'service:a.service','issues':[

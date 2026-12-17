@@ -63,6 +63,77 @@ def system_cron_reporters(root):
     return reporters, complete
 
 
+FIREWALL_CONFIG = '/etc/tarasecfw.conf'
+GATEWAY_UNIT = 'tarasec-gateway.service'
+SSH_GUARD = '/usr/local/sbin/tarasec-ssh-source-guard.sh'
+SAVED_RULES = '/etc/iptables/rules.v4'
+
+
+def read_firewall_config(path):
+    """Parse simple KEY=value lines without executing the shell file."""
+    values = {}
+    for line in path.read_text(errors='replace').splitlines()[:400]:
+        match = re.fullmatch(r'\s*([A-Z][A-Z0-9_]*)=(?:"([^"]*)"|\'([^\']*)\'|([^\s#]*))\s*(?:#.*)?', line)
+        if match:
+            values[match.group(1)] = next(g for g in match.groups()[1:] if g is not None)
+    return values
+
+
+def firewall_findings(run, root=Path('/')):
+    """Read-only gateway firewall drift checks. Hand-made gateway firewalls are
+    never updated by install or upgrade, so drift must at least be reported.
+    Returns finding labels only, never rules, addresses or configuration."""
+    root = Path(root)
+    local = lambda path: root / path.lstrip('/')
+    config_path = local(FIREWALL_CONFIG)
+    try:
+        config = read_firewall_config(config_path)
+        config_mtime = config_path.stat().st_mtime
+    except OSError:
+        return []  # Not a TaraSec firewall node.
+    if config.get('IS_GATEWAY') != '1':
+        return []
+    findings = []
+    unit = run(['/usr/bin/systemctl', 'show', GATEWAY_UNIT, '--no-pager',
+                '--property=LoadState,ActiveState,ExecStart'], 5)
+    props = {key: value for line in unit.get('output', '').splitlines()
+             for key, _, value in [line.partition('=')]}
+    if unit['exit_code'] != 0:
+        findings.append('firewall_service_state_unknown')
+    elif props.get('LoadState') == 'not-found':
+        findings.append('firewall_service_not_installed')
+    else:
+        if props.get('ActiveState') == 'failed':
+            findings.append('firewall_service_failed')
+        script = re.search(r'\bargv\[\]=([^;]*)', props.get('ExecStart', ''))
+        if script and not re.search(r'/misc/firewall\.sh(\s|$)', script.group(1)):
+            findings.append('firewall_service_runs_unmanaged_script')
+    guard = local(SSH_GUARD)
+    try:
+        # A hand-written guard that asserts old values fails the firewall
+        # start as soon as the configuration changes.
+        for name, expected in re.findall(r'test\s+"\$\{([A-Z_]+):-\}"\s*=\s*"?([^\s"]+)"?', guard.read_text(errors='replace')):
+            if config.get(name, '') != expected:
+                findings.append('firewall_ssh_guard_conflicts_with_config')
+                break
+    except OSError:
+        pass
+    ssh_port = config.get('SSH_PORT', '22')
+    v4 = run(['/usr/sbin/iptables', '-S', 'INPUT'], 5)
+    if v4['exit_code'] == 0 and config.get('SSH_ALLOWED_SOURCES'):
+        if ('-A INPUT -p tcp -m tcp --dport ' + ssh_port + ' -j ACCEPT') in v4.get('output', '').splitlines():
+            findings.append('firewall_ssh_rule_ignores_allowed_sources')
+    v6 = run(['/usr/sbin/ip6tables', '-S', 'INPUT'], 5)
+    if v6['exit_code'] == 0 and '-P INPUT ACCEPT' in v6.get('output', '').splitlines():
+        findings.append('firewall_ipv6_input_policy_accept')
+    try:
+        if local(SAVED_RULES).stat().st_mtime < config_mtime:
+            findings.append('firewall_saved_rules_older_than_config')
+    except OSError:
+        findings.append('firewall_saved_rules_missing')
+    return findings
+
+
 def deployment_inventory(run, root=Path('/'), now=None):
     now = time.time() if now is None else now
     root = Path(root)
@@ -164,6 +235,7 @@ def deployment_inventory(run, root=Path('/'), now=None):
             findings.append(name + '_not_installed')
         elif units[name].get('ActiveState') != 'active':
             findings.append(name + '_not_active')
+    findings += firewall_findings(run, root)
     return {'checked_at': int(now), 'root_cron_inspected': cron_complete,
             'system_cron_inspected': system_cron_complete,
             'reporters': inventory, 'components': files, 'units': units, 'findings': findings,

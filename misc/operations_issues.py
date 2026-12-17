@@ -158,6 +158,13 @@ def plan_tick(state, now=None):
         status = item.get('status')
         if status in CLOSED_STATES:
             continue
+        if status == 'with_owner' and item.get('action') == 'ignore':
+            # The catalog now says there is nothing to do on this unit (an optional, by-hand
+            # task, say): the owner no longer has to settle it.
+            item.update(status='solved', solved_at=now, next_action_at=None, blocker=None, checked_at=now)
+            event(item, 'no_action_needed', now, 'Nothing to do on this unit'
+                  + (': ' + item['ignore_reason'] if item.get('ignore_reason') else '.'))
+            continue
         if status == 'with_owner':
             gone = item.get('undetected_at')
             if item.get('detected') is False and isinstance(gone, (int, float)) and now - gone >= OWNER_RECOVERY_SECONDS:

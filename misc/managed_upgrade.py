@@ -539,8 +539,10 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 # Stop dependents after a missing core dependency; never run against a guessed schema.
                 if name in ('database', 'runtime', 'google'): break
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                result['failed'].append({'component':name,
-                    'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]})
+                entry={'component':name,'reason':str(getattr(error,'safe_reason',type(error).__name__))[:160]}
+                failed_step=failed_command(error)
+                if failed_step: entry['detail']=failed_step
+                result['failed'].append(entry)
                 break
         # Withheld tasks are judged after the installers: a task that is already in place
         # (ssh-window) checks files the runtime installs, and before it has run they are
@@ -610,6 +612,23 @@ def install_launcher(repo, source, link=Path('/usr/local/sbin/tarasec')):
     temporary = link.with_name('.tarasec.new')
     if temporary.is_symlink() or temporary.exists(): temporary.unlink()
     temporary.symlink_to(launcher); temporary.replace(link)
+
+
+def failed_command(error):
+    """Which installer step failed, e.g. 'install_telemetry_workers.py exit 1'.
+
+    Only a script's or program's file name and the exit code: never arguments or output,
+    which can carry credentials. The full output stays in the upgrade service journal."""
+    command = getattr(error, 'cmd', None)
+    if not isinstance(error, subprocess.CalledProcessError) or not command:
+        return None
+    parts = [str(part) for part in command] if isinstance(command, (list, tuple)) else str(command).split()
+    if not parts: return None
+    scripts = [part for part in parts if re.search(r'\.(py|sh|pl|php)$', part)]
+    name = os.path.basename(scripts[0] if scripts else parts[0])
+    name = re.sub(r'[^A-Za-z0-9._+-]', '', name)[:80]
+    if not name: return None
+    return name + (' exit ' + str(error.returncode) if type(error.returncode) is int else '')
 
 
 def check_health(policy):
@@ -916,12 +935,17 @@ def daily(policy, *, manual=False, follow=False):
         print('Daily upgrade waiting: '+reason)
         standalone_hint(manual)
         return 0
-    # Test units retry a failed candidate every night; fleet units wait for a new decision.
-    if (decision.get('cohort') != 'canary' and before.get('revision') == target
-            and before.get('generation') == generation and before.get('status') == 'failed'):
-        print('Daily upgrade held after failure; use central rollout reset before retrying.')
-        standalone_hint(manual)
-        return 0
+    # A local failure pauses unattended fleet retries. Operators can retry the
+    # same release after repair once the central gate has allowed dispatch.
+    if (before.get('revision') == target and before.get('generation') == generation
+            and before.get('status') == 'failed'):
+        if manual:
+            print('Manual upgrade: retrying the previously failed release after local repair.')
+        elif decision.get('cohort') != 'canary':
+            print('Daily upgrade held after a local failure. Inspect '
+                  '/var/lib/tarasec/upgrade/last-daily-error.json, repair the cause, '
+                  'then run sudo ./tarasec upgrade from the TaraSec checkout.')
+            return 0
     # Already on the fleet release while test units verify a newer candidate: nothing to install
     # now, so ask again soon rather than at the next nightly window.
     if (not manual and decision.get('cohort') == 'fleet' and decision.get('promotion_pending') is True
@@ -995,6 +1019,7 @@ def daily(policy, *, manual=False, follow=False):
                 failure=dict(status='failed', revision=target, generation=generation, checked_at=time.time(), failed=[{'component':'release','reason':'Execution failed or timed out'}])
                 note_failure(failure)
                 record(failure)
+            if manual: print('Upgrade details saved locally in /var/lib/tarasec/upgrade/last-daily-error.json.')
             raise DailyBlocked('Pinned release execution',error) from None
         print(result.stdout)
         exit_code = result.returncode if type(getattr(result, 'returncode', 0)) is int else 0

@@ -14,7 +14,10 @@ without role, mode or per-component prompts. Merely having tarasecfw.conf does
 not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
-A manual invocation skips the quiet-activity and idle-session checks. It also
+A manual invocation skips the quiet-activity and idle-session checks. Once
+the central gate allows the release, a manual run can retry a previous local
+failure on the same revision and generation. The previous diagnostics are in
+`/var/lib/tarasec/upgrade/last-daily-error.json`. It also
 selects the newest offered `main` revision when the central gate otherwise
 permits only the older stable fleet revision, and runs tasks marked
 `being_tested` on the requested node. If the central rollout evidence cannot be
@@ -703,7 +706,9 @@ connections do not repeat model enrollment. A custom endpoint/provider with a
 missing, empty or unreadable credential file remains selected and reports that
 specific prerequisite; it is not treated as a brand-new setup and is not silently
 replaced with TaraSec enrollment. Incomplete hosted enrollment resumes its existing
-approval flow. The provider picker is reserved for an unconfigured connection.
+approval flow. For an unconfigured connection, use
+`--configure-operations --choose-model-provider` to open the custom provider picker.
+Without that option, setup uses TaraSec enrollment if no existing connection can be reused.
 For an unconfigured agent, an existing root-trusted `/etc/tarasec.conf` Flowise
 connection is discovered before the provider picker. It reads `TARASEC_FLOWISE_URL`
 and `TARASEC_FLOWISE_API_KEY` (or the existing `FLOWISE_*` aliases) using the same
