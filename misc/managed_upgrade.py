@@ -267,6 +267,9 @@ def maintain_ssh_window(u, policy, result, backup):
                                  'reason': str(getattr(error, 'safe_reason', type(error).__name__))[:160]})
 
 
+NEVER_EXCLUDED = ('database',)
+
+
 def feature_plan(policy, release, cohort='fleet'):
     tasks = release.get('managed_tasks', {})
     if not isinstance(tasks, dict): raise ValueError('Invalid release task catalog')
@@ -276,7 +279,9 @@ def feature_plan(policy, release, cohort='fleet'):
     if any(value not in allowed for value in tasks.values()): raise ValueError('Unknown task deployment state')
     selected, skipped = [], []
     for name in CORE:
-        if name in policy.get('excluded_features', []): continue
+        # The schema is never excluded: Gatekeeper, runtime and the agent of the same
+        # release need it, and a page newer than its database fails (unknown column).
+        if name in policy.get('excluded_features', []) and name not in NEVER_EXCLUDED: continue
         if name in ('database', 'gatekeeper') and not set(policy['roles']) & {'database', 'gateway'}:
             continue
         status = tasks.get(name, 'requires_local_testing')
@@ -1119,7 +1124,7 @@ def enroll_locked(source, roles, admin_user, reassign=False):
     policy = dict(enabled=True, roles=roles, admin_user=admin_user, source_repo=str(source),
                   excluded_features=(old.get('excluded_features', []) if old else
                       sorted(name for name, record in state.get('features', {}).items()
-                             if record.get('choice') == 'never')), quiet_seconds=300)
+                             if record.get('choice') == 'never' and name not in NEVER_EXCLUDED)), quiet_seconds=300)
     url = git(policy, 'remote', 'get-url', 'origin', capture_output=True).stdout.strip()
     if url not in ('https://github.com/oyst12rsas/taransvar.git', 'https://github.com/oyst12rsas/taransvar', 'git@github.com:oyst12rsas/taransvar.git'):
         raise ValueError('Daily source must be the assigned TaraSec repository')

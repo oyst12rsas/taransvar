@@ -87,6 +87,14 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(fleet,['runtime']);self.assertIn(dict(component='operations',state='being_tested'),skipped)
         test,_=m.feature_plan(self.policy,self.release,'canary')
         self.assertIn('operations',test);self.assertNotIn('tarakernel',test)
+    def test_a_declined_database_step_is_still_applied(self):
+        # A unit enrolled after its owner once said Never to the database step kept
+        # getting new Gatekeeper pages without the columns they query (Audi, 2026-12-17).
+        self.release['managed_tasks'].update(database='ready', gatekeeper='ready', honeypot='ready')
+        policy=dict(self.policy,roles=['database','gateway','node'],excluded_features=['database','honeypot'])
+        selected,_=m.feature_plan(policy,self.release,'fleet')
+        self.assertIn('database',selected);self.assertNotIn('honeypot',selected)
+        self.assertLess(selected.index('database'),selected.index('gatekeeper'))
     def test_unknown_tasks_cannot_become_commands(self):
         self.release['managed_tasks']['run-arbitrary-command']='ready'
         selected,skipped=m.feature_plan(self.policy,self.release,'canary')
