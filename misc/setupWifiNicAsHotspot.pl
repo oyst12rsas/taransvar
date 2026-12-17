@@ -12,6 +12,13 @@ my $wifi_if = shift @ARGV // '';
 my $requested_ssid = shift @ARGV // '';
 my $addr = shift @ARGV // '192.168.50.1/24';
 
+my $guarded = (@ARGV && $ARGV[0] eq '--guarded-gateway');
+die "Invalid interface name\n" if $wifi_if && $wifi_if !~ /\A[A-Za-z0-9_.-]{1,15}\z/;
+die "Invalid hotspot address\n" unless $addr =~ m{\A[0-9.]+/[0-9]+\z};
+if ($guarded) {
+    die "Gateway isolation missing\n" unless system('nft','list','table','inet','tarasec_guest') == 0;
+}
+
 sub sh { my ($cmd)=@_; print "+ $cmd\n"; system($cmd)==0 or die "Command failed: $cmd\n"; }
 sub valid_short_name { my ($name)=@_; return $name =~ /^[A-Za-z0-9][A-Za-z0-9_-]{0,15}$/; }
 sub wait_for_nm_lease_file { my ($ifname)=@_; my $leases="/var/lib/NetworkManager/dnsmasq-$ifname.leases"; for (1..20) { return $leases if -e $leases; sleep 1; } die "NetworkManager hotspot is up, but expected DHCP lease file '$leases' was not created.\n"; }
@@ -100,18 +107,27 @@ die "No Wi-Fi interface found. Specify it as the first argument.\n" unless $wifi
 die "NetworkManager is not running.\n" unless system('systemctl is-active --quiet NetworkManager') == 0;
 chomp(my $wan_if=`ip -4 route show default | awk 'NR==1 {print \$5}'`); die "No IPv4 default-route interface found. Keep an Internet uplink connected before enabling the hotspot.\n" unless $wan_if; die "Refusing to convert $wifi_if to hotspot because it is the active Internet uplink. Connect another uplink first.\n" if $wan_if eq $wifi_if;
 my $iw=`iw list 2>/dev/null`; die "Wi-Fi hardware does not advertise AP mode support.\n" unless $iw =~ /Supported interface modes:.*?\*\s+AP\b/s;
-system('rfkill unblock wifi >/dev/null 2>&1'); system('nmcli radio wifi on >/dev/null 2>&1'); sleep 1;
+unless ($guarded) { system('rfkill unblock wifi >/dev/null 2>&1'); system('nmcli radio wifi on >/dev/null 2>&1'); sleep 1; }
 
 print "\nScanning nearby Wi-Fi networks on $wifi_if...\n"; my @nearby; my $scan=`nmcli -t -f SSID device wifi list ifname '$wifi_if' --rescan yes 2>/dev/null`; for my $s(split /\n/,$scan){ $s =~ s/\\:/:/g; next if $s eq ''; push @nearby,$s unless grep { $_ eq $s } @nearby; last if @nearby>=8; }
 print "\nChoose the Wi-Fi name for this TaraSec hotspot.\nPeople nearby will see it when they open the Wi-Fi list on their phone.\n"; if(@nearby){ print "\nNearby Wi-Fi names currently include:\n"; print "    $_\n" for @nearby; }
 chomp(my $hostname=`hostname -s 2>/dev/null`); $hostname||='hotspot'; $hostname =~ s/[^A-Za-z0-9_-]//g; $hostname=substr($hostname,0,16); $hostname='hotspot' unless valid_short_name($hostname);
 my $ssid; if($requested_ssid ne ''){ my $short=$requested_ssid; $short =~ s/^TaraSec_//; die "Invalid hotspot name '$short'. Use 1-16 characters: letters, digits, '-' or '_'.\n" unless valid_short_name($short); $ssid="TaraSec_$short"; } else { while(1){ print "\nHotspot name [$hostname]: "; my $short=<STDIN>; defined $short or die "No hotspot name received.\n"; chomp $short; $short=$hostname if $short eq ''; if(!valid_short_name($short)){ print "Please use 1-16 characters: letters, digits, '-' or '_'. No spaces.\n"; next; } my $candidate="TaraSec_$short"; print "\nNote: '$candidate' is already visible nearby. Duplicate Wi-Fi names are allowed, but may be confusing locally.\n" if grep { lc($_) eq lc($candidate) } @nearby; print "\nYour hotspot will appear in people's Wi-Fi list as:\n\n        $candidate\n\nIs this what you want? [Y/n]: "; my $answer=<STDIN>; defined $answer or die "No confirmation received.\n"; chomp $answer; if($answer eq '' || $answer =~ /^y(?:es)?$/i){ $ssid=$candidate; last; } } }
 
-migrate_legacy_tarasec_hotspot($wifi_if);
-ensure_wpa_supplicant();
-ensure_wifi_device_ready($wifi_if);
+unless ($guarded) {
+    migrate_legacy_tarasec_hotspot($wifi_if);
+    ensure_wpa_supplicant();
+    ensure_wifi_device_ready($wifi_if);
+}
 system('systemctl stop opennds >/dev/null 2>&1'); unlink '/etc/dnsmasq.d/tarasec-hotspot.conf' if -f '/etc/dnsmasq.d/tarasec-hotspot.conf';
-my $profile="tarasec-hotspot-$wifi_if"; system("nmcli connection down '$profile' >/dev/null 2>&1"); system("nmcli connection delete '$profile' >/dev/null 2>&1"); sh("nmcli connection add type wifi ifname '$wifi_if' con-name '$profile' autoconnect yes ssid '$ssid'"); sh("nmcli connection modify '$profile' 802-11-wireless.mode ap ipv4.method shared ipv4.addresses '$addr' ipv6.method disabled connection.autoconnect-priority 100");
+my $profile="tarasec-hotspot-$wifi_if";
+unless ($guarded) {
+    system("nmcli connection down '$profile' >/dev/null 2>&1");
+    system("nmcli connection delete '$profile' >/dev/null 2>&1");
+}
+my $auto = $guarded ? 'no' : 'yes';
+my $radio = $guarded ? '802-11-wireless.band bg 802-11-wireless.channel 1 802-11-wireless.ap-isolation yes' : '';
+sh("nmcli connection add type wifi ifname '$wifi_if' con-name '$profile' autoconnect $auto ssid '$ssid' 802-11-wireless.mode ap $radio ipv4.method shared ipv4.addresses '$addr' ipv6.method disabled connection.autoconnect-priority 100");
 my $hotspot_ip=$addr; $hotspot_ip =~ s{/.*$}{};
 my $nm_dns_dir='/etc/NetworkManager/dnsmasq-shared.d';
 make_path($nm_dns_dir,{mode=>0755}) unless -d $nm_dns_dir;
@@ -123,8 +139,18 @@ chmod 0644,$status_client_conf or die "Cannot set permissions on $status_client_
 print "Installed captive-portal DNS record: status.client -> $hotspot_ip\n";
 sh("nmcli connection up '$profile'");
 my $leases=wait_for_nm_lease_file($wifi_if); print "NetworkManager DHCP lease file: $leases\n";
-my $users_helper="$Bin/tarasec-users.pl"; die "Missing TaraSec account helper: $users_helper\n" unless -f $users_helper; install_users_helper($users_helper); sh('/usr/local/sbin/tarasec-users --ensure-schema');
-sh(q{mysql taransvar -e "DELETE FROM access;"}); print "Cleared previous captive-portal access authorizations.\n";
+my $users_helper="$Bin/tarasec-users.pl"; die "Missing TaraSec account helper: $users_helper\n" unless -f $users_helper; install_users_helper($users_helper);
+if ($guarded) {
+    # Never grant access from stale leases or clear unrelated gateway sessions.
+    my $net = $hotspot_ip;
+    $net =~ s/\.1$// or die "Expected a .1 hotspot gateway";
+    my $rows = `mysql -N -B taransvar -e "SELECT COUNT(*) FROM access WHERE ip LIKE '$net.%'"`;
+    die "Existing or unreadable hotspot authorizations; review before proceeding\n" unless $? == 0 && $rows =~ /^0\s*$/;
+} else {
+    sh('/usr/local/sbin/tarasec-users --ensure-schema');
+    sh(q{mysql taransvar -e "DELETE FROM access;"}); print "Cleared previous captive-portal access authorizations.\n";
+}
+$ENV{TARASEC_GUARDED_GATEWAY}=1 if $guarded;
 my $helper="$Bin/install_opennds.sh"; die "Missing TaraSec openNDS installer: $helper\n" unless -f $helper; $ENV{TARASEC_HOTSPOT_IF}=$wifi_if; $ENV{TARASEC_HOTSPOT_ADDR}=$addr; $ENV{TARASEC_HOTSPOT_NAME}=$ssid; sh("bash '$helper'");
 my $watch_helper="$Bin/install_wifi_session_watch.sh"; die "Missing TaraSec Wi-Fi session watcher installer: $watch_helper\n" unless -f $watch_helper; sh("bash '$watch_helper'");
 my $status=`ndsctl status 2>&1`; die "TaraSec hotspot NOT complete: ndsctl status failed after portal installation.\n$status\n" if $? != 0; die "TaraSec hotspot NOT complete: custom ThemeSpec is not configured.\n" unless system("grep -q \"option themespec_path '/usr/lib/opennds/theme_tarasec.sh'\" /etc/config/opennds") == 0; die "TaraSec hotspot NOT complete: Apache captive login is not listening on 8080.\n" unless system("ss -lnt | grep -q ':8080 '") == 0; die "TaraSec hotspot NOT complete: status.client does not resolve to $hotspot_ip through hotspot DNS.\n" unless system("TARASEC_EXPECTED_DNS_IP='$hotspot_ip' python3 '$Bin/check_hotspot_dns.py' '$hotspot_ip' status.client") == 0; die "TaraSec hotspot NOT complete: Wi-Fi session watcher is not active.\n" unless system("systemctl is-active --quiet tarasec-wifi-session-watch.service") == 0;

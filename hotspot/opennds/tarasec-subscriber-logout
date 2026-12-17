@@ -35,8 +35,18 @@ run_mysql() {
     return 1
 }
 
-GW="$(run_mysql "SELECT INET_NTOA(internalIP) FROM setup LIMIT 1" | tr -d '[:space:]')" || GW=""
-[ -n "$GW" ] || GW="192.168.50.1"
+CONF=/etc/tarasec/hotspot-dns.conf
+if [[ -e "$CONF" ]]; then
+    GW="$(sed -n 's/^HOTSPOT_IP=//p' "$CONF")" || exit 2
+else
+    GW="$(run_mysql "SELECT INET_NTOA(internalIP) FROM setup LIMIT 1" | tr -d '[:space:]')" || GW=""
+    [ -n "$GW" ] || GW="192.168.50.1"
+fi
+[[ "$GW" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || exit 2
+for octet in "${BASH_REMATCH[@]:1}"; do
+    [[ "$octet" == 0 || "$octet" != 0* ]] && (( 10#$octet <= 255 )) || exit 2
+done
+[[ "$IP" != "$GW" && "$IP" != *.0 && "$IP" != *.255 ]] || exit 2
 IFS=. read -r g1 g2 g3 g4 <<<"$GW"
 IFS=. read -r i1 i2 i3 i4 <<<"$IP"
 if [ "$g1.$g2.$g3" != "$i1.$i2.$i3" ]; then

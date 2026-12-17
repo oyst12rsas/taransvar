@@ -38,11 +38,30 @@ MYSQL+=(--batch --skip-column-names --raw "$DB_NAME")
 # Global TaraSec identities are keyed by device MAC. Resolve currently
 # observed clients through the central API and merge allowed IPs into the
 # same access-table transaction as local subscribers.
+# On a mixed gateway the reconciler owns only the hotspot /24.
+prefix=""
+scope=""
+session_scope=""
+if [[ -e /etc/tarasec/gateway-hotspot.json ]]; then
+    prefix="$(python3 - <<'PYIP'
+import ipaddress, json
+with open('/etc/tarasec/gateway-hotspot.json') as config:
+    address = ipaddress.IPv4Interface(json.load(config)['address'])
+if address.network.prefixlen != 24:
+    raise ValueError('expected hotspot /24')
+print(str(address.ip).rsplit('.', 1)[0] + '.')
+PYIP
+)" || exit 1
+    [[ -n "$prefix" ]] || exit 1
+    scope=" WHERE ip LIKE '$prefix%'"
+    session_scope=" AND s.ip LIKE '$prefix%'"
+fi
 central_access_sql=""
 device_session_sql=""
 CENTRAL_CHECKER="${TARASEC_CENTRAL_ACCESS_CHECKER:-/usr/local/sbin/tarasec-central-access-check}"
 if [ -x "$CENTRAL_CHECKER" ] && [ -r /tmp/dhcp.leases ]; then
     while read -r _expiry mac ip _rest; do
+        [[ "$ip" == "$prefix"* ]] || continue
         [[ "$mac" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || continue
         [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
         if [ "$("$CENTRAL_CHECKER" "$mac" "$ip" 2>/dev/null)" = "auth" ]; then
@@ -57,10 +76,11 @@ fi
 # validity and quota are still enforced by the access query below.
 if [ -r /tmp/dhcp.leases ]; then
     while read -r _expiry mac ip _rest; do
+        [[ "$ip" == "$prefix"* ]] || continue
         [[ "$mac" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || continue
         [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
         mac="${mac,,}"
-        device_session_sql+="UPDATE session s JOIN hotspotSubscriberDevice d ON d.sessionId=s.sessionid AND d.deviceKey='$mac' SET s.ip='$ip',s.logintime=s.logintime,d.lastSeen=NOW() WHERE s.active=1 AND s.logouttime IS NULL AND s.lastrequest>DATE_SUB(NOW(),INTERVAL $RECONNECT_GRACE_HOURS HOUR);"
+        device_session_sql+="UPDATE session s JOIN hotspotSubscriberDevice d ON d.sessionId=s.sessionid AND d.deviceKey='$mac' SET s.ip='$ip',s.logintime=s.logintime,d.lastSeen=NOW() WHERE s.active=1 $session_scope AND s.logouttime IS NULL AND s.lastrequest>DATE_SUB(NOW(),INTERVAL $RECONNECT_GRACE_HOURS HOUR);"
     done < /tmp/dhcp.leases
 fi
 
@@ -84,7 +104,7 @@ JOIN (
 # Keep the transaction compatible with the deliberately limited hotspot DB
 # account (SELECT/INSERT/UPDATE/DELETE only). Readers see either the previous
 # complete access set or this newly reconciled set.
-DELETE FROM access;
+DELETE FROM access$scope;
 
 $central_access_sql
 INSERT INTO access(ip,hasaccess,updated)
@@ -94,7 +114,7 @@ SELECT DISTINCT s.ip,1,NOW()
   LEFT JOIN user admin_user
     ON admin_user.username=hs.username
    AND CAST(admin_user.isAdmin AS UNSIGNED)=1
- WHERE s.active=1
+ WHERE s.active=1 $session_scope
    AND s.logouttime IS NULL
    # Keep disconnects resumable for the configured grace; explicit logout, quota and
    # subscription validity are enforced independently.
@@ -141,7 +161,7 @@ if command -v ndsctl >/dev/null 2>&1 && [ -x "$ACCESS_CHECKER" ]; then
     if ndsctl json >"$NDS_TMP" 2>/dev/null; then
         while IFS=$'\t' read -r mac ip state; do
             [ -n "$mac" ] || continue
-            [ -n "$ip" ] || continue
+            [[ -n "$ip" && "$ip" == "$prefix"* ]] || continue
             [ "$state" = "Preauthenticated" ] || continue
             grant_checked=$((grant_checked+1))
 
