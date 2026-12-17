@@ -87,6 +87,23 @@ class PlannedFixTest(unittest.TestCase):
         self.assertIn('did not clear it', item['owner_note'])
         self.assertIn('sudo tarasec upgrade', item['proposed_action'])
 
+    def test_a_daytime_release_install_is_not_the_nightly_run(self):
+        # Found after the nightly run; a test unit then installs a candidate during the day.
+        # That skips OS packages, so the issue keeps waiting for tonight's run.
+        self.state['update_facts'] = dict(managed(last=500), last_nightly_at=500)
+        self.found('package_update', 'available', '1 OS package updates available', 1000)
+        plan_tick(self.state, 1000)
+        self.state['update_facts'] = dict(managed(last=5000), last_nightly_at=500)
+        plan_tick(self.state, 5000 + HOUR + 1)
+        self.assertEqual(self.item()['status'], 'pending')
+        self.assertIn("tonight's upgrade", self.item()['waiting_for'])
+        self.assertNotIn('planned_fix_missed', self.item())
+        # The nightly run comes; still there an hour later, it goes to the owner.
+        self.state['update_facts'] = dict(managed(last=9000), last_nightly_at=9000)
+        plan_tick(self.state, 9000 + HOUR)
+        self.assertEqual(self.item()['status'], 'with_owner')
+        self.assertTrue(self.item()['planned_fix_missed'])
+
     def test_no_nightly_run_within_a_day_stops_the_wait(self):
         self.found('package_update', 'available', '7 OS package updates available', 1000)
         plan_tick(self.state, 1000)
