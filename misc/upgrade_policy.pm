@@ -2,7 +2,17 @@ package upgrade_policy;
 use strict;
 use warnings;
 use Exporter 'import';
-our @EXPORT_OK = qw(requireUpgradeConfirmation migrationSqlIsUnsafe);
+our @EXPORT_OK = qw(requireUpgradeConfirmation migrationSqlIsUnsafe migrationNullDefault);
+# MariaDB 10.2.7+ quotes literal string defaults in information_schema.
+# Only its bare NULL token can stand in for a SQL NULL.
+sub migrationNullDefault {
+    my ($value, $version) = @_;
+    return 1 unless defined $value;
+    return 0 unless $value eq 'NULL' && defined $version && $version =~ /MariaDB/i;
+    return 0 unless $version =~ /^(?:5\.5\.5-)?(\d+)\.(\d+)\.(\d+)/;
+    return $1 * 10000 + $2 * 100 + $3 >= 100207;
+}
+
 sub requireUpgradeConfirmation {
     my ($path, $confirmed, $interactive, $ask) = @_;
     return unless -e $path; # Legacy unconfigured hosts retain their prior policy.
