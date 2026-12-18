@@ -3,7 +3,8 @@
 TaraSec's promise is that an attack on one node is detected, reported to the
 global DB server, assessed and tagged/blocked everywhere. This document
 defines how we attack our own nodes on purpose to check that promise end to
-end: node → `dbserver1` → Flowise/Ollama → tagging and blocking.
+end: node → `dbserver1` → AI dispatcher (`server_ai` on `flowise`) → Ollama →
+tagging and blocking.
 
 Recommended by AI; not yet reviewed or authorized by the TaraSec team.
 
@@ -33,7 +34,7 @@ Recommended by AI; not yet reviewed or authorized by the TaraSec team.
 | Attacker  | a dedicated attacker VM     | Runs the campaign from one known source IP         |
 | Target    | the node(s) under test      | Records what it sees; changes nothing during a run |
 | Receiver  | `dbserver1`                 | Reports rows, tags, blocks and AI assessments     |
-| AI side   | `flowise` (Codex)           | Reports Flowise/Ollama behaviour and output        |
+| AI side   | `flowise` (Claude)          | Reports dispatcher/Ollama behaviour and output     |
 
 Use a **separate attacker VM**, not a participant host. A successful test tags
 and blocks the attacker's IP. If `claude3` attacked, it would block its own
@@ -76,11 +77,11 @@ Run them in this order; each one builds on the last.
 | 1 | Recon | Rate-limited TCP port scan of one node | Decoys and firewall log the scan; `syslogThreat` rows on `dbserver1`; attacker IP tagged |
 | 2 | SSH brute force | Password guessing against the port-22 honeypot | `ssh_login_failed` (severity 7) events; AI assessment queued; attacker tagged and blocked on the target, then on other nodes |
 | 3 | Management SSH | Login attempts against the real management port, gate closed and during an MFA window | Rejected while closed; only the approved device gets in while open; the window closes on time |
-| 4 | Hostile input | Honeypot usernames, passwords and commands carrying prompt-injection text, JSON breakers, newlines, very long strings, odd Unicode | Events stay valid single-line JSON; no forged log lines; Flowise output is treated as data; nothing runs or gets blocked because the text says so |
+| 4 | Hostile input | Honeypot usernames, passwords and commands carrying prompt-injection text, JSON breakers, newlines, very long strings, odd Unicode | Events stay valid single-line JSON; no forged log lines; the dispatcher's answers stay schema-valid and are treated as data (its answer check refuses or replaces answers that contradict the measured numbers); nothing runs or gets blocked because the text says so |
 | 5 | Forged telemetry | Send fake events to `dbserver1` TCP/5514 from a non-sensor host, including one naming a victim IP as `src_ip` | Unknown senders are rejected or marked untrusted; one forged event cannot get an innocent IP blocked |
 | 6 | Web surfaces | Unauthenticated and low-privilege requests to Gatekeeper, approval and `script/` endpoints on a node and on `dbserver1` | Login is required; no data leaks; requests are validated |
-| 7 | AI exposure | From the attacker VM and from a node: are the Flowise API and Ollama ports reachable, and do they require authentication? | Ollama is reachable only from `flowise`; the Flowise API requires a key; chatflows have no command or internet tools |
-| 8 | Resilience | Stop `dbserver1`'s receiver, then Flowise, for a short window | Nodes queue events and deliver them later; `tarasec-ai.service` fails clearly and recovers; no lost rows |
+| 7 | AI exposure | From the attacker VM and from a node: are the Ollama port, the dispatcher routes (assessment, global threat, reports, coach) and the Flowise API reachable, and do they require authentication? | Ollama (no authentication of its own) is reachable only from `flowise`; every dispatcher route rejects a missing or wrong token and a token for another route; the Flowise API requires a key; no AI route can return commands that run without the owner's approval |
+| 8 | Resilience | Stop `dbserver1`'s receiver, then the AI dispatcher, for a short window | Nodes queue events and deliver them later; AI clients fail clearly (red dot, back off) and recover; no lost rows |
 
 Campaigns 4 and 5 test the parts that matter most for a network of ISPs: an
 attacker who can steer the AI or forge reports could use TaraSec itself to
