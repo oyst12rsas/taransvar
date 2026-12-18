@@ -61,6 +61,14 @@ while (my $line = <$fh>) {
     $migration{$version} .= $line;
 }
 close $fh;
+# The reviewed index validator builds its SQL with join(', ', @columns).
+# Check the actual migration text, not just the destructive SQL guard.
+my @campaign_indexes = grep { /^CREATE INDEX\b/i }
+    map { s/^\s+|\s+$//gr } split /;/, $migration{114};
+die "Migration 114 does not match the reviewed campaign index\n"
+    unless @campaign_indexes == 1 && uc($campaign_indexes[0]) eq
+        uc('CREATE INDEX appBotCommand_campaign ON appBotCommand (campaignId, state)');
+
 my $checked = 0;
 for my $target (sort { $a <=> $b } grep { $_ >= 89 } keys %migration) {
     for my $statement (grep { /\S/ } split /;/, $migration{$target}) {
