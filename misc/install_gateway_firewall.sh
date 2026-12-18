@@ -24,6 +24,8 @@ rules=/etc/iptables/rules.v4
 if [[ ! -s $rules || $conf -nt $rules ]]; then needs_apply=1; fi
 installed=$(dpkg-query -W -f='${Status}' netfilter-persistent 2>/dev/null || true)
 if [[ $installed != *'install ok installed'* ]]; then needs_apply=1; fi
+installed=$(dpkg-query -W -f='${Status}' iptables-persistent 2>/dev/null || true)
+if [[ $installed != *'install ok installed'* ]]; then needs_apply=1; fi
 
 if (( automatic && needs_apply )); then
     allowed=$(read_setting AUTO_FIREWALL_FIXES)
