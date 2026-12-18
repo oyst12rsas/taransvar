@@ -4,7 +4,7 @@ use strict;
 use warnings;
 use FindBin;
 use lib $FindBin::Bin;
-use upgrade_policy qw(requireUpgradeConfirmation migrationSqlIsUnsafe);
+use upgrade_policy qw(requireUpgradeConfirmation migrationSqlIsUnsafe migrationNullDefault);
 use DBI;
 
 die "Usage: upgrade_db.pl [--confirmed]\n" if @ARGV && (@ARGV != 1 || $ARGV[0] ne '--confirmed');
@@ -154,7 +154,7 @@ SQL
     my $type_ok = ref($expected_type) ? ($type =~ $expected_type) : ($type eq $expected_type);
     my $default_ok = defined($expected_default)
         ? (defined($default) && ($default eq $expected_default || $default eq "'$expected_default'"))
-        : !defined($default);
+        : migrationNullDefault($default, defined($default) ? scalar $dbh->selectrow_array('SELECT VERSION()') : undef);
     die "Unexpected definition for $table.$column\n"
         unless $type_ok && $nullable eq $expected_nullable && $default_ok;
 }
