@@ -2,7 +2,21 @@ use strict;
 use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../misc";
-use upgrade_policy qw(migrationSqlIsUnsafe columnDefinitionMatches);
+use upgrade_policy qw(migrationSqlIsUnsafe columnDefinitionMatches migrationNullDefault);
+
+for my $case (
+    [undef, '8.4.0', 1],
+    ['NULL', '8.4.0', 0],
+    ['NULL', '10.2.6-MariaDB', 0],
+    ['NULL', '10.2.7-MariaDB', 1],
+    ['NULL', '5.5.5-10.11.8-MariaDB', 1],
+    ["'NULL'", '10.11.8-MariaDB', 0],
+    ['', '10.11.8-MariaDB', 0],
+    ['0', '10.11.8-MariaDB', 0],
+) {
+    die "Unexpected default handling for $case->[1]\n"
+        unless !!migrationNullDefault(@$case[0,1]) == $case->[2];
+}
 
 # Destructive statements stay blocked.
 for my $sql (
@@ -47,6 +61,14 @@ while (my $line = <$fh>) {
     $migration{$version} .= $line;
 }
 close $fh;
+# The reviewed index validator builds its SQL with join(', ', @columns).
+# Check the actual migration text, not just the destructive SQL guard.
+my @campaign_indexes = grep { /^CREATE INDEX\b/i }
+    map { s/^\s+|\s+$//gr } split /;/, $migration{114};
+die "Migration 114 does not match the reviewed campaign index\n"
+    unless @campaign_indexes == 1 && uc($campaign_indexes[0]) eq
+        uc('CREATE INDEX appBotCommand_campaign ON appBotCommand (campaignId, state)');
+
 my $checked = 0;
 for my $target (sort { $a <=> $b } grep { $_ >= 89 } keys %migration) {
     for my $statement (grep { /\S/ } split /;/, $migration{$target}) {
@@ -58,16 +80,17 @@ for my $target (sort { $a <=> $b } grep { $_ >= 89 } keys %migration) {
 die "No reviewed migrations found\n" unless $checked;
 # Column checks accept both MariaDB and MySQL information_schema forms.
 my @match = (
-    ['char(36)', 'YES', 'NULL', 'char(36)', undef, 'YES'],          # MariaDB: no default
-    ['char(36)', 'YES', undef, 'char(36)', undef, 'YES'],           # MySQL: no default
+    ['char(36)', 'YES', 'NULL', 'char(36)', undef, 'YES', '10.11.14-MariaDB'],          # MariaDB: no default
+    ['char(36)', 'YES', undef, 'char(36)', undef, 'YES', '10.11.14-MariaDB'],           # MySQL: no default
     ["enum('a','b')", 'NO', "'a'", "enum('a','b')", 'a'],            # MariaDB quoted
     ["enum('a','b')", 'NO', 'a', "enum('a','b')", 'a'],              # MySQL literal
-    ['smallint(5) unsigned', 'YES', 'NULL', qr/^smallint(?:\(5\))? unsigned$/i, undef, 'YES'],
+    ['smallint(5) unsigned', 'YES', 'NULL', qr/^smallint(?:\(5\))? unsigned$/i, undef, 'YES', '10.11.14-MariaDB'],
 );
 my @mismatch = (
-    ['char(36)', 'YES', "'NULL'", 'char(36)', undef, 'YES'],        # string default 'NULL'
-    ['char(36)', 'NO', 'NULL', 'char(36)', undef, 'YES'],           # wrong nullability
-    ['char(32)', 'YES', 'NULL', 'char(36)', undef, 'YES'],          # wrong type
+    ['char(36)', 'YES', 'NULL', 'char(36)', undef, 'YES', '8.4.0'],
+    ['char(36)', 'YES', "'NULL'", 'char(36)', undef, 'YES', '10.11.14-MariaDB'],        # string default 'NULL'
+    ['char(36)', 'NO', 'NULL', 'char(36)', undef, 'YES', '10.11.14-MariaDB'],           # wrong nullability
+    ['char(32)', 'YES', 'NULL', 'char(36)', undef, 'YES', '10.11.14-MariaDB'],          # wrong type
     ["enum('a','b')", 'NO', "'b'", "enum('a','b')", 'a'],            # wrong default
     ['varchar(45)', 'NO', 'NULL', 'varchar(45)', ''],               # expected '' default
 );

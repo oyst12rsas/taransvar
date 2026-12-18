@@ -149,7 +149,9 @@ SQL
 
     die "Unexpected definition for $table.$column\n" unless $definition;
     die "Unexpected definition for $table.$column\n"
-        unless columnDefinitionMatches(@$definition, $expected_type, $expected_default, $expected_nullable);
+        unless columnDefinitionMatches(@$definition, $expected_type, $expected_default, $expected_nullable,
+            defined($definition->[2]) && $definition->[2] eq 'NULL'
+                ? scalar $dbh->selectrow_array('SELECT VERSION()') : undef);
 }
 
 sub add_foreign_key {

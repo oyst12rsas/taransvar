@@ -2,7 +2,17 @@ package upgrade_policy;
 use strict;
 use warnings;
 use Exporter 'import';
-our @EXPORT_OK = qw(requireUpgradeConfirmation migrationSqlIsUnsafe columnDefinitionMatches);
+our @EXPORT_OK = qw(requireUpgradeConfirmation migrationSqlIsUnsafe columnDefinitionMatches migrationNullDefault);
+# MariaDB 10.2.7+ quotes literal string defaults in information_schema.
+# Only its bare NULL token can stand in for a SQL NULL.
+sub migrationNullDefault {
+    my ($value, $version) = @_;
+    return 1 unless defined $value;
+    return 0 unless $value eq 'NULL' && defined $version && $version =~ /MariaDB/i;
+    return 0 unless $version =~ /^(?:5\.5\.5-)?(\d+)\.(\d+)\.(\d+)/;
+    return $1 * 10000 + $2 * 100 + $3 >= 100207;
+}
+
 sub requireUpgradeConfirmation {
     my ($path, $confirmed, $interactive, $ask) = @_;
     return unless -e $path; # Legacy unconfigured hosts retain their prior policy.
@@ -32,9 +42,9 @@ sub migrationSqlIsUnsafe {
 # nullable column as the unquoted word NULL; MySQL reports the literal value
 # and an undefined default. A string default 'NULL' is reported quoted.
 sub columnDefinitionMatches {
-    my ($type, $nullable, $default, $expected_type, $expected_default, $expected_nullable) = @_;
+    my ($type, $nullable, $default, $expected_type, $expected_default, $expected_nullable, $version) = @_;
     $expected_nullable //= 'NO';
-    $default = undef if defined($default) && $default eq 'NULL';
+    $default = undef if migrationNullDefault($default, $version);
     my $type_ok = ref($expected_type) ? ($type =~ $expected_type) : ($type eq $expected_type);
     my $default_ok = defined($expected_default)
         ? (defined($default) && ($default eq $expected_default || $default eq "'$expected_default'"))

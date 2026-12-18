@@ -888,7 +888,7 @@ ALTER TABLE appBotCommand ADD COLUMN commandType ENUM('clear_demo_tag','tcp_prob
 ALTER TABLE appBotCommand ADD COLUMN campaignId CHAR(36) NULL AFTER commandType;
 ALTER TABLE appBotCommand ADD COLUMN targetIp VARCHAR(15) NULL AFTER campaignId;
 ALTER TABLE appBotCommand ADD COLUMN targetPort SMALLINT UNSIGNED NULL AFTER targetIp;
-CREATE INDEX appBotCommand_campaign ON appBotCommand (campaignId,state);
+CREATE INDEX appBotCommand_campaign ON appBotCommand (campaignId, state);
 ALTER TABLE appBotCommand ADD CONSTRAINT appBotCommand_campaign_fk FOREIGN KEY (campaignId) REFERENCES appBotCampaign(campaignId) ON DELETE CASCADE;
 UPDATE setup SET dbVersion = 114;
 
