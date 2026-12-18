@@ -892,11 +892,30 @@ CREATE INDEX appBotCommand_campaign ON appBotCommand (campaignId,state);
 ALTER TABLE appBotCommand ADD CONSTRAINT appBotCommand_campaign_fk FOREIGN KEY (campaignId) REFERENCES appBotCampaign(campaignId) ON DELETE CASCADE;
 UPDATE setup SET dbVersion = 114;
 
+CREATE TABLE IF NOT EXISTS demoDeviceSession (clientIp VARCHAR(45) PRIMARY KEY, sessionId INT UNSIGNED NOT NULL, participantId INT UNSIGNED NOT NULL, registeredAt DATETIME NOT NULL, sessionJson MEDIUMTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+#version 115 (261218)
+CREATE TABLE IF NOT EXISTS simulatedBot (
+  simulatedBotId INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  unitId INT NOT NULL,
+  nickname VARCHAR(48) NOT NULL,
+  enabled TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  scenario VARCHAR(32) NOT NULL DEFAULT 'unassigned',
+  expectedSeverity TINYINT UNSIGNED NULL,
+  expectedContained TINYINT UNSIGNED NULL,
+  created DATETIME NOT NULL,
+  lastSeen DATETIME NOT NULL,
+  stopped DATETIME NULL,
+  PRIMARY KEY (simulatedBotId),
+  UNIQUE KEY simulatedBot_unit (unitId),
+  UNIQUE KEY simulatedBot_name (nickname),
+  CONSTRAINT simulatedBot_unit_fk FOREIGN KEY (unitId) REFERENCES unit(unitId) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 115;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 115;
+#update setup set dbVersion = 116;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
 #sudo bash -c 'cd /root/taransvar/perl && perl diagnose.pl'
-
-CREATE TABLE IF NOT EXISTS demoDeviceSession (clientIp VARCHAR(45) PRIMARY KEY, sessionId INT UNSIGNED NOT NULL, participantId INT UNSIGNED NOT NULL, registeredAt DATETIME NOT NULL, sessionJson MEDIUMTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
