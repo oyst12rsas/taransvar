@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 30057)
-Total output lines: 1986
-
 #!/usr/bin/env python3
 """Role-aware staged maintenance by default; explicit interactive setup remains available."""
 import argparse
@@ -1045,7 +1042,12 @@ def ensure_operations_activity(root=Path('/'), interactive=False):
                 return 'feed_unavailable'
         elif host:
             try:
-                address = ipaddress.ip_ad…57 tokens truncated…    # Only the existing literal overlay address selects HTTP. The
+                address = ipaddress.ip_address(host)
+            except ValueError:
+                address = None
+            netbird = (address is not None and address.version == 4
+                       and address in ipaddress.ip_network('100.64.0.0/10'))
+            # Only the existing literal overlay address selects HTTP. The
             # collector still verifies the wt0 route before sending a token.
             if address is None and not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?', host):
                 raise ValueError('Invalid DBSERVER address; repair /etc/tarasecfw.conf')
