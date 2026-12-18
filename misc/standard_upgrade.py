@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 30057)
+Total output lines: 1986
+
 #!/usr/bin/env python3
 """Role-aware staged maintenance by default; explicit interactive setup remains available."""
 import argparse
@@ -1042,12 +1045,7 @@ def ensure_operations_activity(root=Path('/'), interactive=False):
                 return 'feed_unavailable'
         elif host:
             try:
-                address = ipaddress.ip_address(host)
-            except ValueError:
-                address = None
-            netbird = (address is not None and address.version == 4
-                       and address in ipaddress.ip_network('100.64.0.0/10'))
-            # Only the existing literal overlay address selects HTTP. The
+                address = ipaddress.ip_ad…57 tokens truncated…    # Only the existing literal overlay address selects HTTP. The
             # collector still verifies the wt0 route before sending a token.
             if address is None and not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?', host):
                 raise ValueError('Invalid DBSERVER address; repair /etc/tarasecfw.conf')
@@ -1310,6 +1308,11 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
                 print('The NetBird input guard was NOT installed or failed its first run. '
                       f"Retry: sudo bash {REPO / 'misc/install_vpn_input_guard.sh'} "
                       '(errors: journalctl -u tarasec-vpn-input-guard)')
+            gateway_firewall = subprocess.run(
+                ['bash', str(REPO / 'misc/install_gateway_firewall.sh'), '--automatic'])
+            if gateway_firewall.returncode:
+                print('Gateway firewall persistence was NOT repaired. Retry with the approved '
+                      f"policy: sudo bash {REPO / 'misc/install_gateway_firewall.sh'}")
         # Nodes with the two-minute node firewall timer run a root-owned copy of
         # firewall.sh; refresh it so firewall fixes reach the timer (no-op elsewhere).
         if Path('/etc/systemd/system/tarasec-node-firewall.service').exists():
