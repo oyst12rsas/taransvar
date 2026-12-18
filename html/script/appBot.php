@@ -32,6 +32,13 @@ $botId = strtolower(trim((string)($body['bot_id'] ?? '')));
 $requestId = strtolower(trim((string)($body['request_id'] ?? '')));
 $token = (string)($body['token'] ?? '');
 $action = strtolower(trim((string)($body['action'] ?? '')));
+$nicknameValue = $body['nickname'] ?? '';
+if (!is_string($nicknameValue)) appBotReply(400, ['ok' => false, 'error' => 'invalid_nickname']);
+$nickname = trim($nicknameValue);
+$nickname = preg_replace('/[\x00-\x1F\x7F]/u', '', $nickname) ?? '';
+if (mb_strlen($nickname, 'UTF-8') > 40) {
+    appBotReply(400, ['ok' => false, 'error' => 'nickname_too_long']);
+}
 $headerRequestId = strtolower(trim((string)($_SERVER['HTTP_X_REQUEST_ID'] ?? '')));
 if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $botId) ||
     !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $requestId) ||
@@ -65,8 +72,8 @@ try {
     $registered = $stmt->get_result()->fetch_assoc();
     $stmt->close();
     if ($registered === null && $action === 'activate') {
-        $insert = $db->prepare('INSERT INTO appBot (botId, tokenHash, active, activatedAt, lastSeen) VALUES (?, ?, b\'1\', NOW(), NOW())');
-        $insert->bind_param('ss', $botId, $tokenHash);
+        $insert = $db->prepare('INSERT INTO appBot (botId, nickname, tokenHash, active, activatedAt, lastSeen) VALUES (?, ?, ?, b\'1\', NOW(), NOW())');
+        $insert->bind_param('sss', $botId, $nickname, $tokenHash);
         $insert->execute();
         $insert->close();
         $registered = ['tokenHash' => $tokenHash, 'active' => 1, 'requestCount' => 0];
@@ -109,14 +116,14 @@ try {
     }
 
     if ($action === 'activate') {
-        $update = $db->prepare('UPDATE appBot SET active=b\'1\', activatedAt=NOW(), deactivatedAt=NULL, lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
-        $update->bind_param('s', $botId);
+        $update = $db->prepare('UPDATE appBot SET nickname=?, active=b\'1\', activatedAt=NOW(), deactivatedAt=NULL, lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
+        $update->bind_param('ss', $nickname, $botId);
     } elseif ($action === 'deactivate') {
-        $update = $db->prepare('UPDATE appBot SET active=b\'0\', deactivatedAt=NOW(), lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
-        $update->bind_param('s', $botId);
+        $update = $db->prepare('UPDATE appBot SET nickname=?, active=b\'0\', deactivatedAt=NOW(), lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
+        $update->bind_param('ss', $nickname, $botId);
     } else {
-        $update = $db->prepare('UPDATE appBot SET lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
-        $update->bind_param('s', $botId);
+        $update = $db->prepare('UPDATE appBot SET nickname=?, lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
+        $update->bind_param('ss', $nickname, $botId);
     }
     $update->execute();
     $update->close();
