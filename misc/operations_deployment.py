@@ -64,7 +64,7 @@ def system_cron_reporters(root):
 
 
 FIREWALL_CONFIG = '/etc/tarasecfw.conf'
-GATEWAY_UNIT = 'tarasec-gateway.service'
+GATEWAY_UNIT = 'netfilter-persistent.service'
 SSH_GUARD = '/usr/local/sbin/tarasec-ssh-source-guard.sh'
 SAVED_RULES = '/etc/iptables/rules.v4'
 
@@ -80,8 +80,7 @@ def read_firewall_config(path):
 
 
 def firewall_findings(run, root=Path('/')):
-    """Read-only gateway firewall drift checks. Hand-made gateway firewalls are
-    never updated by install or upgrade, so drift must at least be reported.
+    """Read-only gateway firewall drift checks.
     Returns finding labels only, never rules, addresses or configuration."""
     root = Path(root)
     local = lambda path: root / path.lstrip('/')
@@ -95,19 +94,18 @@ def firewall_findings(run, root=Path('/')):
         return []
     findings = []
     unit = run(['/usr/bin/systemctl', 'show', GATEWAY_UNIT, '--no-pager',
-                '--property=LoadState,ActiveState,ExecStart'], 5)
+                '--property=LoadState,ActiveState,UnitFileState'], 5)
     props = {key: value for line in unit.get('output', '').splitlines()
              for key, _, value in [line.partition('=')]}
     if unit['exit_code'] != 0:
         findings.append('firewall_service_state_unknown')
     elif props.get('LoadState') == 'not-found':
         findings.append('firewall_service_not_installed')
-    else:
-        if props.get('ActiveState') == 'failed':
-            findings.append('firewall_service_failed')
-        script = re.search(r'\bargv\[\]=([^;]*)', props.get('ExecStart', ''))
-        if script and not re.search(r'/misc/firewall\.sh(\s|$)', script.group(1)):
-            findings.append('firewall_service_runs_unmanaged_script')
+    elif props.get('ActiveState') == 'failed':
+        findings.append('firewall_service_failed')
+    if (props.get('LoadState') != 'not-found' and props.get('UnitFileState')
+            and props['UnitFileState'] not in ('enabled', 'enabled-runtime')):
+        findings.append('firewall_service_not_enabled')
     guard = local(SSH_GUARD)
     try:
         # A hand-written guard that asserts old values fails the firewall
