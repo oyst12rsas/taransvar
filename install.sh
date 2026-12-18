@@ -160,6 +160,7 @@ bash "$SCRIPT_DIR/misc/install_tarakernel_dkms.sh" || exit 1
 # them only after the local database and TaraSec runtime are ready so the helper
 # can verify the central-server role before starting either service.
 python3 "$SCRIPT_DIR/misc/install_telemetry_workers.py" || exit 1
+bash "$SCRIPT_DIR/misc/install_pentest_config.sh" || exit 1
 
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" --sync || exit 1
