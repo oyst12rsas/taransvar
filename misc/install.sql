@@ -848,7 +848,52 @@ CREATE TABLE IF NOT EXISTS appBotCommand (
 UPDATE setup SET dbVersion = 113;
 
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 114;
+#version 114 (261218)
+# One-shot, operator-approved connectivity probes for a bounded pentest campaign.
+ALTER TABLE appBotRequest ADD COLUMN gatewayTaggingStatus ENUM('tagged','untagged','unknown') NOT NULL DEFAULT 'unknown' AFTER taggingStatus;
+ALTER TABLE appBotRequest ADD COLUMN gatewayReportSource ENUM('phone','simulator','unknown') NOT NULL DEFAULT 'unknown' AFTER gatewayTaggingStatus;
+ALTER TABLE appBotRequest ADD COLUMN gatewayAddress VARCHAR(45) NOT NULL DEFAULT '' AFTER gatewayReportSource;
+ALTER TABLE appBotRequest ADD COLUMN gatewayClientIp VARCHAR(45) NOT NULL DEFAULT '' AFTER gatewayAddress;
+CREATE TABLE IF NOT EXISTS appBotCampaign (
+  campaignId CHAR(36) NOT NULL,
+  issueUrl VARCHAR(255) NOT NULL,
+  targetIp VARCHAR(15) NOT NULL,
+  targetPort SMALLINT UNSIGNED NOT NULL,
+  state ENUM('queued','running','completed','stopped','expired') NOT NULL DEFAULT 'queued',
+  stopReason VARCHAR(120) NOT NULL DEFAULT '',
+  requestedByUserId INT(10) NOT NULL,
+  created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expiresAt DATETIME NOT NULL,
+  completedAt DATETIME NULL,
+  PRIMARY KEY (campaignId),
+  KEY appBotCampaign_target_created (targetIp,targetPort,created),
+  KEY appBotCampaign_state_expiry (state,expiresAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS appBotCampaignParticipant (
+  campaignId CHAR(36) NOT NULL,
+  botId CHAR(36) NOT NULL,
+  participantOrder TINYINT UNSIGNED NOT NULL,
+  state ENUM('queued','running','completed','stopped','withheld') NOT NULL DEFAULT 'queued',
+  result VARCHAR(120) NOT NULL DEFAULT '',
+  commandId CHAR(36) NULL,
+  startedAt DATETIME NULL,
+  completedAt DATETIME NULL,
+  PRIMARY KEY (campaignId,botId),
+  UNIQUE KEY appBotCampaignParticipant_order (campaignId,participantOrder),
+  CONSTRAINT appBotCampaignParticipant_campaign_fk FOREIGN KEY (campaignId) REFERENCES appBotCampaign(campaignId) ON DELETE CASCADE,
+  CONSTRAINT appBotCampaignParticipant_bot_fk FOREIGN KEY (botId) REFERENCES appBot(botId) ON DELETE CASCADE,
+  CONSTRAINT appBotCampaignParticipant_command_fk FOREIGN KEY (commandId) REFERENCES appBotCommand(commandId) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+ALTER TABLE appBotCommand ADD COLUMN commandType ENUM('clear_demo_tag','tcp_probe') NOT NULL DEFAULT 'clear_demo_tag' AFTER botId;
+ALTER TABLE appBotCommand ADD COLUMN campaignId CHAR(36) NULL AFTER commandType;
+ALTER TABLE appBotCommand ADD COLUMN targetIp VARCHAR(15) NULL AFTER campaignId;
+ALTER TABLE appBotCommand ADD COLUMN targetPort SMALLINT UNSIGNED NULL AFTER targetIp;
+CREATE INDEX appBotCommand_campaign ON appBotCommand (campaignId,state);
+ALTER TABLE appBotCommand ADD CONSTRAINT appBotCommand_campaign_fk FOREIGN KEY (campaignId) REFERENCES appBotCampaign(campaignId) ON DELETE CASCADE;
+UPDATE setup SET dbVersion = 114;
+
+#******** NEXT TIME ALSO add *****
+#update setup set dbVersion = 115;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
