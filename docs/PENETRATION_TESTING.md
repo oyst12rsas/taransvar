@@ -15,6 +15,17 @@ For a central test deployment whose legacy role flag is inaccurate, set
 other hosts. This only controls panel visibility and does not change the
 database server's network role.
 
+For a fresh, actively polling bot whose latest observed flow is tagged, the CCC
+administrator can queue **Clear test tag**. The instruction is delivered only
+to that enrolled bot through its authenticated app polling session and expires
+after 10 minutes. The app sends a caller-scoped cleanup request to the Wi-Fi
+gateway it is currently connected to, verifies the local result, then
+acknowledges the command to the CCC. The gateway clears only `DEMO:` infection
+rows for that phone's own observed address; genuine findings remain active.
+The CCC records who requested the action and whether the app confirmed it.
+This is a test cleanup path, not a remote command channel for arbitrary units
+or production findings.
+
 ## Authorization and scope
 
 - **In scope:** only hosts the operator owns and lists for a campaign: the

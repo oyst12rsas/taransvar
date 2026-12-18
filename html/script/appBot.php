@@ -1,6 +1,6 @@
 <?php
-// Consent-based phone bot presence. This endpoint deliberately has no command
-// or task response: it only activates, records a poll, and reports recent flow tagging.
+// Consent-based phone bot presence and one narrowly scoped CCC command:
+// clear the active DEMO tag on this bot's own connected gateway unit.
 ini_set('display_errors', '0');
 error_reporting(E_ALL);
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
@@ -32,6 +32,8 @@ $botId = strtolower(trim((string)($body['bot_id'] ?? '')));
 $requestId = strtolower(trim((string)($body['request_id'] ?? '')));
 $token = (string)($body['token'] ?? '');
 $action = strtolower(trim((string)($body['action'] ?? '')));
+$commandId = strtolower(trim((string)($body['command_id'] ?? '')));
+$commandResult = strtolower(trim((string)($body['command_result'] ?? '')));
 $nicknameValue = $body['nickname'] ?? '';
 if (!is_string($nicknameValue)) appBotReply(400, ['ok' => false, 'error' => 'invalid_nickname']);
 $nickname = trim($nicknameValue);
@@ -43,8 +45,13 @@ $headerRequestId = strtolower(trim((string)($_SERVER['HTTP_X_REQUEST_ID'] ?? '')
 if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $botId) ||
     !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $requestId) ||
     strlen($token) < 48 || strlen($token) > 128 ||
-    !in_array($action, ['activate', 'poll', 'deactivate'], true)) {
+    !in_array($action, ['activate', 'poll', 'deactivate', 'ack'], true)) {
     appBotReply(400, ['ok' => false, 'error' => 'invalid_request']);
+}
+if ($action === 'ack' &&
+    (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $commandId) ||
+     !in_array($commandResult, ['applied', 'gateway_unavailable', 'gateway_rejected'], true))) {
+    appBotReply(400, ['ok' => false, 'error' => 'invalid_command_ack']);
 }
 if ($headerRequestId !== '' && !hash_equals($requestId, $headerRequestId)) {
     appBotReply(400, ['ok' => false, 'error' => 'request_id_mismatch']);
@@ -82,7 +89,7 @@ try {
         $db->rollback();
         appBotReply(403, ['ok' => false, 'error' => 'bot_not_enrolled']);
     }
-    if ($action === 'poll' && (string)$registered['active'] === "\x00") {
+    if (in_array($action, ['poll', 'ack'], true) && (string)$registered['active'] === "\x00") {
         $db->rollback();
         appBotReply(409, ['ok' => false, 'error' => 'bot_inactive']);
     }
@@ -119,7 +126,24 @@ try {
         $update = $db->prepare('UPDATE appBot SET nickname=?, active=b\'1\', activatedAt=NOW(), deactivatedAt=NULL, lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
         $update->bind_param('ss', $nickname, $botId);
     } elseif ($action === 'deactivate') {
+        $expire = $db->prepare("UPDATE appBotCommand SET state='expired', result='bot_deactivated', completedAt=NOW() WHERE botId=? AND state IN ('pending','delivered')");
+        $expire->bind_param('s', $botId);
+        $expire->execute();
+        $expire->close();
         $update = $db->prepare('UPDATE appBot SET nickname=?, active=b\'0\', deactivatedAt=NOW(), lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
+        $update->bind_param('ss', $nickname, $botId);
+    } elseif ($action === 'ack') {
+        $command = $db->prepare("UPDATE appBotCommand SET state=?, result=?, completedAt=NOW() WHERE commandId=? AND botId=? AND state IN ('pending','delivered') AND expiresAt>NOW()");
+        $state = $commandResult === 'applied' ? 'applied' : 'failed';
+        $command->bind_param('ssss', $state, $commandResult, $commandId, $botId);
+        $command->execute();
+        $acknowledged = $command->affected_rows;
+        $command->close();
+        if (!$acknowledged) {
+            $db->rollback();
+            appBotReply(409, ['ok' => false, 'error' => 'command_expired_or_already_completed']);
+        }
+        $update = $db->prepare('UPDATE appBot SET nickname=?, lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
         $update->bind_param('ss', $nickname, $botId);
     } else {
         $update = $db->prepare('UPDATE appBot SET nickname=?, lastSeen=NOW(), requestCount=requestCount+1 WHERE botId=?');
@@ -127,6 +151,25 @@ try {
     }
     $update->execute();
     $update->close();
+    $commandReply = null;
+    if ($action === 'poll') {
+        $expire = $db->prepare("UPDATE appBotCommand SET state='expired', result='command_expired', completedAt=NOW() WHERE botId=? AND state IN ('pending','delivered') AND expiresAt<=NOW()");
+        $expire->bind_param('s', $botId);
+        $expire->execute();
+        $expire->close();
+        $next = $db->prepare("SELECT commandId FROM appBotCommand WHERE botId=? AND state IN ('pending','delivered') AND expiresAt>NOW() ORDER BY created,commandId LIMIT 1 FOR UPDATE");
+        $next->bind_param('s', $botId);
+        $next->execute();
+        $pending = $next->get_result()->fetch_assoc();
+        $next->close();
+        if ($pending) {
+            $commandReply = ['id' => (string)$pending['commandId'], 'action' => 'clear_demo_tag'];
+            $delivered = $db->prepare("UPDATE appBotCommand SET state='delivered', deliveredAt=COALESCE(deliveredAt,NOW()) WHERE commandId=? AND botId=? AND state='pending'");
+            $delivered->bind_param('ss', $pending['commandId'], $botId);
+            $delivered->execute();
+            $delivered->close();
+        }
+    }
     $log = $db->prepare('INSERT INTO appBotRequest (requestId, botId, action, sourceIp, taggingStatus) VALUES (?, ?, ?, ?, ?)');
     $log->bind_param('sssss', $requestId, $botId, $action, $sourceIp, $tagging);
     $log->execute();
@@ -140,7 +183,7 @@ try {
     $db->close();
     appBotReply(200, [
         'ok' => true, 'request_id' => $requestId, 'request_count' => $requestCount,
-        'source_ip' => $sourceIp, 'tagging_status' => $tagging
+        'source_ip' => $sourceIp, 'tagging_status' => $tagging, 'command' => $commandReply
     ]);
 } catch (Throwable $error) {
     if (isset($db) && $db instanceof mysqli) {

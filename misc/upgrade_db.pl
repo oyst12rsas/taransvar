@@ -31,10 +31,11 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# Reviewed through migration 112. Migration 110 adds the client source type used
-# by the unit inventory; migration 112 adds an optional app-bot display nickname.
+# Reviewed through migration 113. Migration 110 adds the client source type used
+# by the unit inventory, migration 112 adds an app-bot nickname, and migration
+# 113 adds an audited, test-only bot command queue.
 # Schema changes are verified against information_schema before being applied.
-my $reviewed_through = 112;
+my $reviewed_through = 113;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }

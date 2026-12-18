@@ -2,17 +2,76 @@
 
 function renderPentestStatus()
 {
+	$message = '';
+	if (empty($_SESSION['pentestBotCsrf'])) $_SESSION['pentestBotCsrf'] = bin2hex(random_bytes(32));
+	if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['pentest_action'] ?? '') === 'clear_demo_tag') {
+		if (!loggedIn() || !isAdmin()) {
+			$message = 'Administrator login required.';
+		} elseif (!is_string($_POST['csrf'] ?? null) || !hash_equals($_SESSION['pentestBotCsrf'], $_POST['csrf'])) {
+			$message = 'The request token expired. Reload the page and try again.';
+		} else {
+			$botId = strtolower(trim((string)($_POST['bot_id'] ?? '')));
+			if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $botId)) {
+				$message = 'Invalid bot identity.';
+			} else {
+				try {
+					$commandDb = getConnection();
+					$commandDb->begin_transaction();
+					$check = $commandDb->prepare("SELECT b.botId FROM appBot b WHERE b.botId=? AND b.active=b'1' AND b.lastSeen>=NOW()-INTERVAL 45 SECOND AND EXISTS (SELECT 1 FROM appBotRequest r WHERE r.requestId=(SELECT latest.requestId FROM appBotRequest latest WHERE latest.botId=b.botId AND latest.action='poll' ORDER BY latest.created DESC,latest.requestId DESC LIMIT 1) AND r.taggingStatus='tagged' AND r.created>=NOW()-INTERVAL 45 SECOND) FOR UPDATE");
+					$check->bind_param('s', $botId);
+					$check->execute();
+					$eligible = (bool)$check->get_result()->fetch_assoc();
+					$check->close();
+					if (!$eligible) {
+						$commandDb->rollback();
+						$message = 'This bot is not actively polling with a fresh tagged observation.';
+					} else {
+						$pending = $commandDb->prepare("SELECT commandId FROM appBotCommand WHERE botId=? AND state IN ('pending','delivered') AND expiresAt>NOW() LIMIT 1 FOR UPDATE");
+						$pending->bind_param('s', $botId);
+						$pending->execute();
+						$hasPending = (bool)$pending->get_result()->fetch_assoc();
+						$pending->close();
+						if ($hasPending) {
+							$commandDb->rollback();
+							$message = 'A bot command is already waiting for acknowledgement.';
+						} else {
+							$uuidBytes = random_bytes(16);
+							$uuidBytes[6] = chr((ord($uuidBytes[6]) & 0x0f) | 0x40);
+							$uuidBytes[8] = chr((ord($uuidBytes[8]) & 0x3f) | 0x80);
+							$uuidHex = bin2hex($uuidBytes);
+							$commandId = substr($uuidHex,0,8).'-'.substr($uuidHex,8,4).'-'.substr($uuidHex,12,4).'-'.substr($uuidHex,16,4).'-'.substr($uuidHex,20,12);
+							$userId = (int)($_SESSION['userid'] ?? 0);
+							$insert = $commandDb->prepare("INSERT INTO appBotCommand(commandId,botId,requestedByUserId,expiresAt) VALUES(?,?,?,NOW()+INTERVAL 10 MINUTE)");
+							$insert->bind_param('ssi', $commandId, $botId, $userId);
+							$insert->execute();
+							$insert->close();
+							$commandDb->commit();
+							$message = 'Clear-test-tag command queued for this active bot. It expires in 10 minutes.';
+						}
+					}
+					$commandDb->close();
+				} catch (Throwable $error) {
+					if (isset($commandDb) && $commandDb instanceof mysqli) { try { $commandDb->rollback(); $commandDb->close(); } catch (Throwable $ignored) {} }
+					$message = 'Unable to queue the bot command. Check that the CCC database is upgraded.';
+				}
+			}
+		}
+	}
 	print '<section class="tarasec-pentest-status" aria-labelledby="tarasec-pentest-title">';
 	print '<h2 id="tarasec-pentest-title">Pentest status</h2>';
-	print '<p>Phone bot connectivity and observed gateway tagging. Campaign pass/fail is tracked in the <a href="https://github.com/oyst12rsas/taransvar/blob/main/docs/PENETRATION_TESTING.md">pentest plan and campaign issues</a>.</p>';
+	print '<p>Phone bot connectivity and observed gateway tagging. A fresh tagged test bot can receive a command to clear only its own active demo/test tag on the connected gateway. Genuine security findings are left intact. Commands expire after 10 minutes and record the administrator and result. Campaign pass/fail is tracked in the <a href="https://github.com/oyst12rsas/taransvar/blob/main/docs/PENETRATION_TESTING.md">pentest plan and campaign issues</a>.</p>';
+	if ($message !== '') print '<p role="status">' . htmlspecialchars($message, ENT_QUOTES, 'UTF-8') . '</p>';
 	try {
 		$conn = getConnection();
+		$conn->query("UPDATE appBotCommand SET state='expired', result='command_expired', completedAt=NOW() WHERE state IN ('pending','delivered') AND expiresAt<=NOW()");
 		$sql = "SELECT b.botId, b.nickname, CAST(b.active AS UNSIGNED) AS active, b.requestCount, p.created AS pollCreated, " .
 			"TIMESTAMPDIFF(SECOND,p.created,NOW()) AS pollAgeSeconds, p.requestId, p.sourceIp, " .
-			"p.taggingStatus " .
+			"p.taggingStatus, c.state commandState, c.result commandResult, c.created commandCreated, c.requestedByUserId commandBy " .
 			"FROM appBot b LEFT JOIN appBotRequest p ON p.requestId=(" .
 			"SELECT r.requestId FROM appBotRequest r WHERE r.botId=b.botId AND r.action='poll' " .
-			"ORDER BY r.created DESC,r.requestId DESC LIMIT 1) ORDER BY b.lastSeen DESC LIMIT 20";
+			"ORDER BY r.created DESC,r.requestId DESC LIMIT 1) " .
+			"LEFT JOIN appBotCommand c ON c.commandId=(SELECT x.commandId FROM appBotCommand x WHERE x.botId=b.botId ORDER BY x.created DESC,x.commandId DESC LIMIT 1) " .
+			"ORDER BY b.lastSeen DESC LIMIT 20";
 		$result = $conn->query($sql);
 		$bots = $result ? $result->fetch_all(MYSQLI_ASSOC) : [];
 		if ($result) $result->free();
@@ -20,7 +79,7 @@ function renderPentestStatus()
 		if (!$bots) {
 			print '<p>No phone test bots have enrolled. Enable one from the app Setup page.</p>';
 		} else {
-			print '<table><thead><tr><th>Bot</th><th>State</th><th>Requests</th><th>Last poll</th><th>Observed source</th><th>Gateway tagging</th><th>Request ID</th></tr></thead><tbody>';
+			print '<table><thead><tr><th>Bot</th><th>State</th><th>Requests</th><th>Last poll</th><th>Observed source</th><th>Gateway tagging</th><th>Request ID</th><th>CCC action</th></tr></thead><tbody>';
 			foreach ($bots as $bot) {
 				$age = $bot['pollAgeSeconds'] === null ? null : max(0, (int)$bot['pollAgeSeconds']);
 				if (!(int)$bot['active']) $state = 'Off';
@@ -35,9 +94,20 @@ function renderPentestStatus()
 				$botId = htmlspecialchars(substr((string)$bot['botId'], 0, 8), ENT_QUOTES, 'UTF-8');
 				$nickname = trim((string)($bot['nickname'] ?? ''));
 				$botName = $nickname !== '' ? htmlspecialchars($nickname, ENT_QUOTES, 'UTF-8') : $botId;
+				$commandState = trim((string)($bot['commandState'] ?? ''));
+				$commandText = $commandState !== ''
+					? htmlspecialchars($commandState . ((string)($bot['commandResult'] ?? '') !== '' ? ': ' . (string)$bot['commandResult'] : '') .
+						' · by admin ' . (int)($bot['commandBy'] ?? 0) . ' · ' . (string)($bot['commandCreated'] ?? ''), ENT_QUOTES, 'UTF-8')
+					: '—';
+				$commandControl = '—';
+				if ((int)$bot['active'] && $age !== null && $age <= 45 && (string)($bot['taggingStatus'] ?? '') === 'tagged' && !in_array($commandState, ['pending', 'delivered'], true)) {
+					$commandControl = '<form method="post" action="index.php?f=main"><input type="hidden" name="pentest_action" value="clear_demo_tag"><input type="hidden" name="bot_id" value="' . htmlspecialchars((string)$bot['botId'], ENT_QUOTES, 'UTF-8') . '"><input type="hidden" name="csrf" value="' . htmlspecialchars($_SESSION['pentestBotCsrf'], ENT_QUOTES, 'UTF-8') . '"><button onclick="return confirm(\'Ask this active test bot to clear only its own demo/test tag? Genuine security findings will remain.\')">Clear test tag</button></form>';
+				} elseif (in_array($commandState, ['pending', 'delivered'], true)) {
+					$commandControl = 'Waiting for the app bot to confirm';
+				}
 				print '<tr><td>' . $botName . '</td><td>' . htmlspecialchars($state, ENT_QUOTES, 'UTF-8') . '</td>' .
 					'<td>' . (int)$bot['requestCount'] . '</td><td>' . $lastPoll . '</td><td>' . $source . '</td>' .
-					'<td>' . $tagging . '</td><td>' . $requestId . '</td></tr>';
+					'<td>' . $tagging . '</td><td>' . $requestId . '</td><td>' . $commandText . '<br>' . $commandControl . '</td></tr>';
 			}
 			print '</tbody></table>';
 		}
