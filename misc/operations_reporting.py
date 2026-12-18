@@ -7,7 +7,6 @@ LABELS = {
     'firewall_service_not_installed': 'The netfilter-persistent boot restore service is not installed; saved firewall rules will not be restored after reboot.',
     'firewall_service_not_enabled': 'The netfilter-persistent boot restore service is not enabled; saved firewall rules will not be restored after reboot.',
     'firewall_service_state_unknown': 'The netfilter-persistent boot restore service state could not be read.',
-    'firewall_service_runs_unmanaged_script': 'Obsolete firewall service check; gateway startup is managed by netfilter-persistent.',
     'firewall_ssh_guard_conflicts_with_config': 'Hand-written SSH source guard asserts values that no longer match /etc/tarasecfw.conf; it makes the firewall start fail.',
     'firewall_ssh_rule_ignores_allowed_sources': 'Live firewall accepts administrator SSH from any source although SSH_ALLOWED_SOURCES is set.',
     'firewall_ipv6_input_policy_accept': 'IPv6 input policy is ACCEPT on this gateway.',
