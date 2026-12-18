@@ -414,6 +414,7 @@ if [ -f /etc/tarasecfw.conf ]; then
     echo
     echo "Reapplying TaraSec firewall with hotspot client allowances..."
     bash "$REPO_ROOT/misc/firewall.sh"
+    bash "$REPO_ROOT/misc/install_gateway_firewall.sh"
     systemctl stop opennds || true
     for _ in $(seq 1 30); do
         if ! pgrep -x opennds >/dev/null 2>&1; then
