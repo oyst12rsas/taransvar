@@ -31,10 +31,9 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# Reviewed through migration 114. Migration 114 adds operator-approved,
-# single-connect pentest campaigns with per-bot history and a hard cap.
+# Reviewed through migration 115. Adds an empty local simulator registry.
 # Schema changes are verified against information_schema before being applied.
-my $reviewed_through = 114;
+my $reviewed_through = 115;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
