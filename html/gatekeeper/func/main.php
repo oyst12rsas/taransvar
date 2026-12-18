@@ -1,5 +1,50 @@
 <?php
 
+function renderPentestStatus()
+{
+	print '<section class="tarasec-pentest-status" aria-labelledby="tarasec-pentest-title">';
+	print '<h2 id="tarasec-pentest-title">Pentest status</h2>';
+	print '<p>Phone bot connectivity and observed gateway tagging. Campaign pass/fail is tracked in the <a href="https://github.com/oyst12rsas/taransvar/blob/main/docs/PENETRATION_TESTING.md">pentest plan and campaign issues</a>.</p>';
+	try {
+		$conn = getConnection();
+		$sql = "SELECT b.botId, CAST(b.active AS UNSIGNED) AS active, b.requestCount, p.created AS pollCreated, " .
+			"TIMESTAMPDIFF(SECOND,p.created,NOW()) AS pollAgeSeconds, p.requestId, p.sourceIp, " .
+			"p.taggingStatus " .
+			"FROM appBot b LEFT JOIN appBotRequest p ON p.requestId=(" .
+			"SELECT r.requestId FROM appBotRequest r WHERE r.botId=b.botId AND r.action='poll' " .
+			"ORDER BY r.created DESC,r.requestId DESC LIMIT 1) ORDER BY b.lastSeen DESC LIMIT 20";
+		$result = $conn->query($sql);
+		$bots = $result ? $result->fetch_all(MYSQLI_ASSOC) : [];
+		if ($result) $result->free();
+		$conn->close();
+		if (!$bots) {
+			print '<p>No phone test bots have enrolled. Enable one from the app Setup page.</p>';
+		} else {
+			print '<table><thead><tr><th>Bot</th><th>State</th><th>Requests</th><th>Last poll</th><th>Observed source</th><th>Gateway tagging</th><th>Request ID</th></tr></thead><tbody>';
+			foreach ($bots as $bot) {
+				$age = $bot['pollAgeSeconds'] === null ? null : max(0, (int)$bot['pollAgeSeconds']);
+				if (!(int)$bot['active']) $state = 'Off';
+				elseif ($age === null) $state = 'Enabled; waiting for first poll';
+				elseif ($age <= 45) $state = 'Polling';
+				else $state = 'Enabled; no recent poll';
+				$lastPoll = $bot['pollCreated'] ? htmlspecialchars((string)$bot['pollCreated'], ENT_QUOTES, 'UTF-8') : '—';
+				if ($age !== null && $bot['pollCreated']) $lastPoll .= ' (' . (int)$age . 's ago)';
+				$source = $bot['sourceIp'] ? htmlspecialchars((string)$bot['sourceIp'], ENT_QUOTES, 'UTF-8') : '—';
+				$tagging = $bot['taggingStatus'] ? htmlspecialchars((string)$bot['taggingStatus'], ENT_QUOTES, 'UTF-8') : 'unknown';
+				$requestId = $bot['requestId'] ? '<code>' . htmlspecialchars((string)$bot['requestId'], ENT_QUOTES, 'UTF-8') . '</code>' : '—';
+				$botId = htmlspecialchars(substr((string)$bot['botId'], 0, 8), ENT_QUOTES, 'UTF-8');
+				print '<tr><td>' . $botId . '</td><td>' . htmlspecialchars($state, ENT_QUOTES, 'UTF-8') . '</td>' .
+					'<td>' . (int)$bot['requestCount'] . '</td><td>' . $lastPoll . '</td><td>' . $source . '</td>' .
+					'<td>' . $tagging . '</td><td>' . $requestId . '</td></tr>';
+			}
+			print '</tbody></table>';
+		}
+	} catch (Throwable $error) {
+		print '<p>Pentest bot status is unavailable. Upgrade the CCC to install the bot status tables.</p>';
+	}
+	print '</section>';
+}
+
 function main()
 {
 	global $setupRow;
@@ -21,6 +66,7 @@ function main()
 	// Show only this server's status on Home. Units owns the network-wide list.
 	if (isAdmin()) {
 		print '<h2>This computer</h2>';
+		if ((int)($setupRow['isGlobalDbServer'] ?? 0) === 1) renderPentestStatus();
         if ($bIsDbServer) {
             print '<p><a href="index.php?f=partnerObservation">Partner observation and alarms</a></p>';
             try {
