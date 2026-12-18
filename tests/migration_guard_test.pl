@@ -2,7 +2,7 @@ use strict;
 use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../misc";
-use upgrade_policy qw(migrationSqlIsUnsafe);
+use upgrade_policy qw(migrationSqlIsUnsafe columnDefinitionMatches);
 
 # Destructive statements stay blocked.
 for my $sql (
@@ -56,4 +56,22 @@ for my $target (sort { $a <=> $b } grep { $_ >= 89 } keys %migration) {
     $checked++;
 }
 die "No reviewed migrations found\n" unless $checked;
+# Column checks accept both MariaDB and MySQL information_schema forms.
+my @match = (
+    ['char(36)', 'YES', 'NULL', 'char(36)', undef, 'YES'],          # MariaDB: no default
+    ['char(36)', 'YES', undef, 'char(36)', undef, 'YES'],           # MySQL: no default
+    ["enum('a','b')", 'NO', "'a'", "enum('a','b')", 'a'],            # MariaDB quoted
+    ["enum('a','b')", 'NO', 'a', "enum('a','b')", 'a'],              # MySQL literal
+    ['smallint(5) unsigned', 'YES', 'NULL', qr/^smallint(?:\(5\))? unsigned$/i, undef, 'YES'],
+);
+my @mismatch = (
+    ['char(36)', 'YES', "'NULL'", 'char(36)', undef, 'YES'],        # string default 'NULL'
+    ['char(36)', 'NO', 'NULL', 'char(36)', undef, 'YES'],           # wrong nullability
+    ['char(32)', 'YES', 'NULL', 'char(36)', undef, 'YES'],          # wrong type
+    ["enum('a','b')", 'NO', "'b'", "enum('a','b')", 'a'],            # wrong default
+    ['varchar(45)', 'NO', 'NULL', 'varchar(45)', ''],               # expected '' default
+);
+columnDefinitionMatches(@$_) or die "Column check rejected a matching definition: @{[map { $_ // 'undef' } @$_]}\n" for @match;
+columnDefinitionMatches(@$_) and die "Column check accepted a wrong definition: @{[map { $_ // 'undef' } @$_]}\n" for @mismatch;
+
 print "Migration guard checks passed ($checked reviewed migrations)\n";
