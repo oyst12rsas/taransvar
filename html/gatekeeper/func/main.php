@@ -7,7 +7,7 @@ function renderPentestStatus()
 	print '<p>Phone bot connectivity and observed gateway tagging. Campaign pass/fail is tracked in the <a href="https://github.com/oyst12rsas/taransvar/blob/main/docs/PENETRATION_TESTING.md">pentest plan and campaign issues</a>.</p>';
 	try {
 		$conn = getConnection();
-		$sql = "SELECT b.botId, CAST(b.active AS UNSIGNED) AS active, b.requestCount, p.created AS pollCreated, " .
+		$sql = "SELECT b.botId, b.nickname, CAST(b.active AS UNSIGNED) AS active, b.requestCount, p.created AS pollCreated, " .
 			"TIMESTAMPDIFF(SECOND,p.created,NOW()) AS pollAgeSeconds, p.requestId, p.sourceIp, " .
 			"p.taggingStatus " .
 			"FROM appBot b LEFT JOIN appBotRequest p ON p.requestId=(" .
@@ -33,7 +33,9 @@ function renderPentestStatus()
 				$tagging = $bot['taggingStatus'] ? htmlspecialchars((string)$bot['taggingStatus'], ENT_QUOTES, 'UTF-8') : 'unknown';
 				$requestId = $bot['requestId'] ? '<code>' . htmlspecialchars((string)$bot['requestId'], ENT_QUOTES, 'UTF-8') . '</code>' : '—';
 				$botId = htmlspecialchars(substr((string)$bot['botId'], 0, 8), ENT_QUOTES, 'UTF-8');
-				print '<tr><td>' . $botId . '</td><td>' . htmlspecialchars($state, ENT_QUOTES, 'UTF-8') . '</td>' .
+				$nickname = trim((string)($bot['nickname'] ?? ''));
+				$botName = $nickname !== '' ? htmlspecialchars($nickname, ENT_QUOTES, 'UTF-8') : $botId;
+				print '<tr><td>' . $botName . '</td><td>' . htmlspecialchars($state, ENT_QUOTES, 'UTF-8') . '</td>' .
 					'<td>' . (int)$bot['requestCount'] . '</td><td>' . $lastPoll . '</td><td>' . $source . '</td>' .
 					'<td>' . $tagging . '</td><td>' . $requestId . '</td></tr>';
 			}
@@ -43,6 +45,16 @@ function renderPentestStatus()
 		print '<p>Pentest bot status is unavailable. Upgrade the CCC to install the bot status tables.</p>';
 	}
 	print '</section>';
+}
+
+function pentestCccEnabled(): bool
+{
+	$path = '/etc/tarasec/pentest.conf';
+	if (!is_readable($path)) return false;
+	$settings = parse_ini_file($path, false, INI_SCANNER_RAW);
+	if (!is_array($settings)) return false;
+	return in_array(strtolower(trim((string)($settings['PENTEST_CCC'] ?? ''))),
+		['1', 'yes', 'true', 'on'], true);
 }
 
 function main()
@@ -66,7 +78,7 @@ function main()
 	// Show only this server's status on Home. Units owns the network-wide list.
 	if (isAdmin()) {
 		print '<h2>This computer</h2>';
-		if ((int)($setupRow['isGlobalDbServer'] ?? 0) === 1) renderPentestStatus();
+		if ((int)($setupRow['isGlobalDbServer'] ?? 0) === 1 || pentestCccEnabled()) renderPentestStatus();
         if ($bIsDbServer) {
             print '<p><a href="index.php?f=partnerObservation">Partner observation and alarms</a></p>';
             try {
