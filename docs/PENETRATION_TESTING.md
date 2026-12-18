@@ -8,6 +8,13 @@ tagging and blocking.
 
 Recommended by AI; not yet reviewed or authorized by the TaraSec team.
 
+The CCC Gatekeeper home page shows consent-based phone-bot status to
+administrators. A host with `setup.isGlobalDbServer=1` shows it automatically.
+For a central test deployment whose legacy role flag is inaccurate, set
+`PENTEST_CCC=yes` in root-owned `/etc/tarasec/pentest.conf`; leave it `no` on
+other hosts. This only controls panel visibility and does not change the
+database server's network role.
+
 ## Authorization and scope
 
 - **In scope:** only hosts the operator owns and lists for a campaign: the
