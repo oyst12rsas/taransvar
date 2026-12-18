@@ -431,11 +431,16 @@ ssh_google_window.reconcile()
 RECONCILE_DECOYS
 fi
 
-if ! dpkg-query -W -f='${Status}' netfilter-persistent 2>/dev/null | grep -q "install ok installed"; then
+if ! dpkg-query -W -f='${Status}' netfilter-persistent 2>/dev/null | grep -q "install ok installed" \
+    || ! dpkg-query -W -f='${Status}' iptables-persistent 2>/dev/null | grep -q "install ok installed"; then
     apt-get update
-    apt-get install -y netfilter-persistent
+    DEBIAN_FRONTEND=noninteractive apt-get install -y netfilter-persistent iptables-persistent
 fi
 netfilter-persistent save
+if [ ! -s /etc/iptables/rules.v4 ]; then
+    echo "netfilter-persistent did not save IPv4 firewall rules to /etc/iptables/rules.v4; install iptables-persistent and inspect the save output." >&2
+    exit 1
+fi
 
 # Keep a scoped guard in front of NetBird's broad local-input rule after both
 # gateway and node firewall setup. The guard does not flush existing rules.
