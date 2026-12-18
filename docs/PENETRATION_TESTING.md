@@ -86,6 +86,45 @@ public issue until it is fixed. Report it through a GitHub private security
 advisory on the repository and say only "security finding filed" in the
 campaign issue.
 
+### Reporting to the CCC
+
+Participant hosts also tell the CCC about pentest findings and suspected
+attacks on their own part of the chain, so the CCC sees the whole picture in
+one place. Every host that reports has the root-owned
+`/etc/tarasec/pentest.conf`; only the CCC sets `PENTEST_CCC=yes`. The CCC's
+receiving endpoint and the reporting credential are not defined yet. Until
+they are, reports go on the campaign issue as below, and the AI server keeps
+them locally.
+
+What the AI server (`flowise`, the `server_ai` dispatcher) reports:
+
+1. **Exposure checks that fail.** Ollama reachable from any host other than
+   the AI server, or the Ollama host's firewall rule (`ollama-guard` in
+   `server_ai`) missing or inactive, or its drop counter rising (another host
+   tried to reach Ollama).
+2. **Calls to the dispatcher with a missing or wrong token**, or with a token
+   meant for another route: count, route and calling peer per time window.
+   The AI server's own once-a-minute status check, which expects a refusal,
+   is not reported.
+3. **Suspected prompt injection.** Node evidence whose text tries to instruct
+   the model. Report that it happened (node, issue, time), not the text.
+4. **Answers that look steered.** Bursts of answers the dispatcher's answer
+   check refuses or replaces, or an assessment that asks for a tag or block
+   the evidence does not support.
+5. **Campaign results for the AI side** (campaigns 4, 7 and 8): expected
+   versus observed.
+
+Rules for every report:
+
+- Counts, time windows, route and issue names only: no raw prompts, model
+  output dumps, tokens, credentials or addresses beyond the reporting host's
+  name.
+- An exploitable vulnerability goes to a private security advisory first (see
+  Disclosure). The CCC then gets only "security finding filed" and the
+  advisory's reference, as the campaign issue does.
+- Report a fixed state too: when a reported exposure is fixed, say so with the
+  time and how it was verified.
+
 ## Campaigns
 
 Run them in this order; each one builds on the last.
