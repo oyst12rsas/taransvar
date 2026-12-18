@@ -4,7 +4,7 @@ use strict;
 use warnings;
 use FindBin;
 use lib $FindBin::Bin;
-use upgrade_policy qw(requireUpgradeConfirmation migrationSqlIsUnsafe);
+use upgrade_policy qw(requireUpgradeConfirmation migrationSqlIsUnsafe columnDefinitionMatches);
 use DBI;
 
 die "Usage: upgrade_db.pl [--confirmed]\n" if @ARGV && (@ARGV != 1 || $ARGV[0] ne '--confirmed');
@@ -136,7 +136,6 @@ die "DB migration stopped: $error" unless $ok;
 # The migration lock serializes schema checks and changes across upgrade runs.
 sub add_column {
     my ($dbh, $table, $column, $statement, $expected_type, $expected_default, $expected_nullable) = @_;
-    $expected_nullable //= 'NO';
     my $metadata_sql = <<'SQL';
 SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
 FROM information_schema.COLUMNS
@@ -149,14 +148,8 @@ SQL
     }
 
     die "Unexpected definition for $table.$column\n" unless $definition;
-    my ($type, $nullable, $default) = @$definition;
-    # MariaDB reports quoted string defaults. MySQL reports the literal value.
-    my $type_ok = ref($expected_type) ? ($type =~ $expected_type) : ($type eq $expected_type);
-    my $default_ok = defined($expected_default)
-        ? (defined($default) && ($default eq $expected_default || $default eq "'$expected_default'"))
-        : !defined($default);
     die "Unexpected definition for $table.$column\n"
-        unless $type_ok && $nullable eq $expected_nullable && $default_ok;
+        unless columnDefinitionMatches(@$definition, $expected_type, $expected_default, $expected_nullable);
 }
 
 sub add_foreign_key {
