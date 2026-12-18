@@ -797,8 +797,34 @@ ALTER TABLE unit
 UPDATE unit SET unitType=IF(mac IS NULL, 'network_unit', 'dhcp_client');
 UPDATE setup SET dbVersion = 110;
 
+#version 111 (261218)
+# Consent-based app bot presence and traceable, command-free polling.
+CREATE TABLE appBot (
+  botId CHAR(36) NOT NULL,
+  tokenHash BINARY(32) NOT NULL,
+  active BIT(1) NOT NULL DEFAULT b'0',
+  activatedAt DATETIME NULL,
+  deactivatedAt DATETIME NULL,
+  lastSeen DATETIME NULL,
+  requestCount INT UNSIGNED NOT NULL DEFAULT 0,
+  PRIMARY KEY (botId),
+  KEY appBot_active_seen (active, lastSeen)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE appBotRequest (
+  requestId CHAR(36) NOT NULL,
+  botId CHAR(36) NOT NULL,
+  action ENUM('activate','poll','deactivate') NOT NULL,
+  sourceIp VARCHAR(45) NOT NULL,
+  taggingStatus ENUM('tagged','untagged','unknown') NOT NULL DEFAULT 'unknown',
+  created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (requestId),
+  KEY appBotRequest_bot_created (botId, created),
+  CONSTRAINT appBotRequest_bot_fk FOREIGN KEY (botId) REFERENCES appBot(botId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 111;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 111;
+#update setup set dbVersion = 112;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

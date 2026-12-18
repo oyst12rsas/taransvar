@@ -34,7 +34,7 @@ my $latest = (sort { $b <=> $a } keys %migration)[0]
 # The reviewed range includes migration 110, which adds the client source type
 # used to identify DHCP and authenticated hotspot clients in the unit inventory.
 # Schema changes are verified against information_schema before being applied.
-my $reviewed_through = 110;
+my $reviewed_through = 111;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
