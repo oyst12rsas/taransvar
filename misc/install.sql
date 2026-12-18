@@ -828,8 +828,27 @@ UPDATE setup SET dbVersion = 111;
 ALTER TABLE appBot ADD COLUMN nickname varchar(40) NOT NULL DEFAULT '' AFTER botId;
 UPDATE setup SET dbVersion = 112;
 
+#version 113 (261218)
+# Queue and audit CCC-issued requests to clear only this bot's local demo tag.
+ALTER TABLE appBotRequest MODIFY action ENUM('activate','poll','deactivate','ack');
+CREATE TABLE IF NOT EXISTS appBotCommand (
+  commandId CHAR(36) NOT NULL,
+  botId CHAR(36) NOT NULL,
+  requestedByUserId INT(10) NOT NULL,
+  state ENUM('pending','delivered','applied','failed','expired') NOT NULL DEFAULT 'pending',
+  result VARCHAR(120) NOT NULL DEFAULT '',
+  created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  deliveredAt DATETIME NULL,
+  completedAt DATETIME NULL,
+  expiresAt DATETIME NOT NULL,
+  PRIMARY KEY (commandId),
+  KEY appBotCommand_bot_state (botId,state,created),
+  CONSTRAINT appBotCommand_bot_fk FOREIGN KEY (botId) REFERENCES appBot(botId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 113;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 113;
+#update setup set dbVersion = 114;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
