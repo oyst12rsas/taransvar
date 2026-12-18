@@ -31,10 +31,10 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# The reviewed range includes migration 110, which adds the client source type
-# used to identify DHCP and authenticated hotspot clients in the unit inventory.
+# Reviewed through migration 112. Migration 110 adds the client source type used
+# by the unit inventory; migration 112 adds an optional app-bot display nickname.
 # Schema changes are verified against information_schema before being applied.
-my $reviewed_through = 111;
+my $reviewed_through = 112;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
