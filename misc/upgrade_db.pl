@@ -4,7 +4,7 @@ use strict;
 use warnings;
 use FindBin;
 use lib $FindBin::Bin;
-use upgrade_policy qw(requireUpgradeConfirmation);
+use upgrade_policy qw(requireUpgradeConfirmation migrationSqlIsUnsafe);
 use DBI;
 
 die "Usage: upgrade_db.pl [--confirmed]\n" if @ARGV && (@ARGV != 1 || $ARGV[0] ne '--confirmed');
@@ -67,17 +67,20 @@ my $ok = eval {
             unless defined $sql;
         my @statements = grep { /\S/ } split /;/, $sql;
         die "Empty migration $target\n" unless @statements;
+        s/^\s+|\s+$//g for @statements;
+        # Check the whole migration before running any of it, so a rejected
+        # migration never leaves the schema half-applied (DDL cannot roll back).
+        for my $statement (@statements) {
+            next if $statement =~ /^UPDATE\s+setup\s+SET\s+dbVersion\s*=\s*\Q$target\E\s*$/i;
+            die "Unsafe SQL in migration $target: DROP/DELETE/TRUNCATE/RENAME\n"
+                if migrationSqlIsUnsafe($statement);
+        }
         my $has_version_marker = 0;
         for my $statement (@statements) {
-            $statement =~ s/^\s+|\s+$//g;
             if ($statement =~ /^UPDATE\s+setup\s+SET\s+dbVersion\s*=\s*\Q$target\E\s*$/i) {
                 $has_version_marker++;
                 next;
             }
-            my $guard_sql = $statement;
-            $guard_sql =~ s/\bON\s+DELETE\s+CASCADE\b//ig; # Foreign-key action is not a DELETE statement.
-            die "Unsafe SQL in migration $target: DROP/DELETE/TRUNCATE/RENAME\n"
-                if $guard_sql =~ /\b(?:DROP|DELETE|TRUNCATE|RENAME)\b/i;
             if ($target == 103 && $statement =~ /^ALTER TABLE partnerRouter ADD COLUMN ipCategory\b/i) {
                 add_column($dbh, 'partnerRouter', 'ipCategory', $statement, "enum('public','administrative')", 'public');
             } elsif ($target == 110 && $statement =~ /^ALTER TABLE unit ADD COLUMN unitType\b/i) {

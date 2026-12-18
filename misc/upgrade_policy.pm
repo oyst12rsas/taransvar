@@ -2,7 +2,7 @@ package upgrade_policy;
 use strict;
 use warnings;
 use Exporter 'import';
-our @EXPORT_OK = qw(requireUpgradeConfirmation);
+our @EXPORT_OK = qw(requireUpgradeConfirmation migrationSqlIsUnsafe);
 sub requireUpgradeConfirmation {
     my ($path, $confirmed, $interactive, $ask) = @_;
     return unless -e $path; # Legacy unconfigured hosts retain their prior policy.
@@ -13,5 +13,18 @@ sub requireUpgradeConfirmation {
     return if $confirmed;
     die "Production database upgrades require confirmation: sudo tarasec upgrade\n" unless $interactive;
     die "Database upgrade postponed\n" unless $ask->();
+}
+# A reviewed migration may add schema but never DROP, DELETE, TRUNCATE or RENAME.
+# Foreign-key actions (ON DELETE SET NULL), string literals (enum values,
+# defaults, comments), quoted identifiers and SQL comments execute nothing,
+# so they are removed before the keywords are matched.
+sub migrationSqlIsUnsafe {
+    my ($sql) = @_;
+    my $guard = $sql // '';
+    # One left-to-right pass, so a quote inside a comment (or a comment marker
+    # inside a string) cannot hide a real statement that follows it.
+    $guard =~ s{/\*.*?\*/|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`[^`]*`|(?:--(?=\s|$)|\#)[^\n]*}{ }gs;
+    $guard =~ s/\bON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|SET\s+NULL|SET\s+DEFAULT|RESTRICT|NO\s+ACTION)\b/ /ig;
+    return $guard =~ /\b(?:DROP|DELETE|TRUNCATE|RENAME)\b/i ? 1 : 0;
 }
 1;
