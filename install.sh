@@ -193,6 +193,13 @@ if [[ "$INSTALL_HOTSPOT" == "1" ]]; then
     TARASEC_HOTSPOT_REQUESTED=1 bash "$SCRIPT_DIR/hotspot/distro/install.sh" || exit 1
 fi
 
+# Gateways need a current ruleset saved for netfilter-persistent to restore at
+# boot. The hotspot installer has already applied it; this is a no-op when the
+# saved rules match the configured firewall.
+if [[ -r /etc/tarasecfw.conf ]] && grep -Eq '^[[:space:]]*IS_GATEWAY[[:space:]]*=[[:space:]]*[" ]?1[" ]?([[:space:]]|$)' /etc/tarasecfw.conf; then
+    bash "$SCRIPT_DIR/misc/install_gateway_firewall.sh" || exit 1
+fi
+
 # Keep the database small. See docs/USER_MANUAL.md.
 bash "$SCRIPT_DIR/misc/install_retention.sh" --automatic ||
     echo 'Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic'
