@@ -823,8 +823,13 @@ CREATE TABLE appBotRequest (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 111;
 
+#version 112 (261218)
+# Let phone test bots choose a display name for the CCC panel.
+ALTER TABLE appBot ADD COLUMN nickname varchar(40) NOT NULL DEFAULT '' AFTER botId;
+UPDATE setup SET dbVersion = 112;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 112;
+#update setup set dbVersion = 113;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
