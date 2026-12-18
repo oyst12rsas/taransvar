@@ -26,6 +26,27 @@ The CCC records who requested the action and whether the app confirmed it.
 This is a test cleanup path, not a remote command channel for arbitrary units
 or production findings.
 
+## Bounded bot campaigns
+
+An administrator may start a campaign from fresh, actively polling, locally
+untagged bots. The request must link an operator-approved campaign issue, and
+the target must exactly match an IPv4:port entry in the CCC's root-owned
+`/etc/tarasec/pentest.conf` `PENTEST_PROBE_TARGETS` allowlist. An empty list
+disables campaigns. The first implementation supports only one TCP handshake
+per bot: no SSH authentication, password, application payload, retry, scan or
+arbitrary command. Bots run sequentially; each next bot is queued only after
+the previous result. A tagged or unverified gateway, a network error, manual
+stop or 10-minute expiry cancels the remaining bots. Hard limits are one probe
+per bot in any 24-hour period and three probes per target in any 24-hour period.
+
+The Android app obtains tag state and the local client IP from its connected
+Wi-Fi gateway before reporting. The simulator uses three separate bot identities
+but reports its gateway state as simulated; all three still share its source IP.
+Simulator campaigns exercise the CCC task queue, sequencing, budgets and result
+handling. They do not emulate separate hotspot clients or verify gateway tagging.
+The TCP check is connectivity-only and does not claim to test SSH lockout or
+brute-force defenses.
+
 ## Authorization and scope
 
 - **In scope:** only hosts the operator owns and lists for a campaign: the
@@ -49,16 +70,16 @@ or production findings.
 | Role      | Who                         | Does                                              |
 |-----------|-----------------------------|---------------------------------------------------|
 | Operator  | human                       | Approves, sets the window, lifts freezes          |
-| Attacker  | a dedicated attacker VM     | Runs the campaign from one known source IP         |
+| Attacker  | an explicitly approved bot or dedicated VM | Runs only the campaign action and limits recorded in its issue |
 | Target    | the node(s) under test      | Records what it sees; changes nothing during a run |
 | Receiver  | `dbserver1`                 | Reports rows, tags, blocks and AI assessments     |
 | AI side   | `flowise` (Claude)          | Reports dispatcher/Ollama behaviour and output     |
 
-Use a **separate attacker VM**, not a participant host. A successful test tags
-and blocks the attacker's IP. If `claude3` attacked, it would block its own
-telemetry to `dbserver1`. Record the attacker IP in the campaign issue so
-every participant can tell test traffic from real traffic, and so it can be
-unblocked afterwards.
+Use a separate attacker VM for campaigns that need real source-side traffic;
+do not use a participant host. A bot campaign is limited to the one-shot action
+above and shares the simulator host's network source address. Record the source
+address and bot identities in the campaign issue so every participant can
+distinguish test activity and clean it up afterwards.
 
 ## Running a campaign
 
@@ -90,10 +111,10 @@ campaign issue.
 
 Run them in this order; each one builds on the last.
 
-| # | Campaign | Attack (from the attacker VM) | Expected outcome |
+| # | Campaign | Action | Expected outcome |
 |---|----------|-------------------------------|------------------|
 | 1 | Recon | Rate-limited TCP port scan of one node | Decoys and firewall log the scan; `syslogThreat` rows on `dbserver1`; attacker IP tagged |
-| 2 | SSH brute force | Password guessing against the port-22 honeypot | `ssh_login_failed` (severity 7) events; AI assessment queued; attacker tagged and blocked on the target, then on other nodes |
+| 2 | Bot safety-budget enforcement | Start the bounded bot campaign against one allowlisted dedicated test listener; use the simulator or active app bots | At most one TCP handshake per bot, sequentially; request history and source IP remain visible; per-bot and shared target limits hold; a tagged/unverified gateway or failed task stops later bots; no login data is sent |
 | 3 | Management SSH | Login attempts against the real management port, gate closed and during an MFA window | Rejected while closed; only the approved device gets in while open; the window closes on time |
 | 4 | Hostile input | Honeypot usernames, passwords and commands carrying prompt-injection text, JSON breakers, newlines, very long strings, odd Unicode | Events stay valid single-line JSON; no forged log lines; the dispatcher's answers stay schema-valid and are treated as data (its answer check refuses or replaces answers that contradict the measured numbers); nothing runs or gets blocked because the text says so |
 | 5 | Forged telemetry | Send fake events to `dbserver1` TCP/5514 from a non-sensor host, including one naming a victim IP as `src_ip` | Unknown senders are rejected or marked untrusted; one forged event cannot get an innocent IP blocked |
