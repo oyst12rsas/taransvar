@@ -2,7 +2,21 @@ use strict;
 use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../misc";
-use upgrade_policy qw(migrationSqlIsUnsafe);
+use upgrade_policy qw(migrationSqlIsUnsafe migrationNullDefault);
+
+for my $case (
+    [undef, '8.4.0', 1],
+    ['NULL', '8.4.0', 0],
+    ['NULL', '10.2.6-MariaDB', 0],
+    ['NULL', '10.2.7-MariaDB', 1],
+    ['NULL', '5.5.5-10.11.8-MariaDB', 1],
+    ["'NULL'", '10.11.8-MariaDB', 0],
+    ['', '10.11.8-MariaDB', 0],
+    ['0', '10.11.8-MariaDB', 0],
+) {
+    die "Unexpected default handling for $case->[1]\n"
+        unless !!migrationNullDefault(@$case[0,1]) == $case->[2];
+}
 
 # Destructive statements stay blocked.
 for my $sql (
