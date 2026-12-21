@@ -684,7 +684,9 @@ unit, including timer-driven jobs. The single "Needs intervention" dot (issues p
 app and units list) is red while the agent has an issue that is a failed service, is
 blocked, or is still unresolved a day after discovery. Its text lists them. Issues
 the agent is still working on, and resource pressure (shown by the disk, memory and
-load dots), do not turn it red.
+load dots), do not turn it red. Clicking a unit's dots lists every problem the dots
+show on hover, for admins and other viewers alike; the tracked issue details stay
+admin-only.
 
 ## Persistent issue repair lifecycle (schema 100)
 

@@ -59,7 +59,12 @@ function unitRolloutBlocker($unitIp, $enrolled = true)
     return upgradeRolloutBlockers($context['policy'], $context['state'], $context['units'], $own, $enrolled);
 }
 
-function collectUnitIssues($status, $secondsSince, $unitIp = null)
+/**
+ * $intervention: reasons from the status as the unit reported it. Pass them when
+ * $status['operationsAgent']['issues'] was hidden or replaced for display;
+ * otherwise they are read from $status.
+ */
+function collectUnitIssues($status, $secondsSince, $unitIp = null, ?array $intervention = null)
 {
     $issues = array();
     $na = statusNotApplicable($status);
@@ -73,6 +78,15 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
     if (isset($status['df'])) {
         $diskIssue = diskStatusIssue($status['df'], diskStatusThreshold($status));
         if ($diskIssue !== null) $issues[] = $diskIssue;
+    }
+
+    if (isset($status['mem'])) {
+        // Same limits as the memory dot in the units list.
+        $memory = explode('/', (string)$status['mem']);
+        $v = round(100 * sizeToKB($memory[0]) / max(1, sizeToKB($memory[1] ?? '')));
+        $memoryMessage = $v.'% of memory used ('.$memory[0].' of '.($memory[1] ?? '?').').';
+        if ($v >= 95) addUnitIssue($issues, 'red', 'Memory usage', $memoryMessage);
+        elseif ($v > 80) addUnitIssue($issues, 'yellow', 'Memory usage', $memoryMessage);
     }
 
     if (array_key_exists('aiAgent', $status)) {
@@ -104,8 +118,7 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
                 if (++$shown >= 12) break;
             }
         }
-        $notRunning = array_map('trim', explode(',', (string)($status['srvcNtOk'] ?? '')));
-        $intervention = operationsInterventionNeeded($status['operationsAgent'], null, $notRunning);
+        $intervention = $intervention ?? unitInterventionReasons($status);
         if ($intervention) addUnitIssue($issues, 'red', 'Needs intervention', implode(' | ', $intervention));
     }
 
@@ -175,6 +188,10 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null)
     // A field the server marks as not applicable (na) was removed above: it is not missing.
     foreach (array('updates', 'lstUp', 'ld', 'df', 'mem', 'srvcNtOk') as $field)
         if (!array_key_exists($field, $status) && !isset($na[$field])) $missing[] = $field;
+    // The units list also shows a dot when one of these is not reported.
+    foreach (array('knl', 'lnk', 'cron', 'sshListen', 'dmesgOk', 'trfcOk', 'sqlThrds', 'cpu', 'cpuWait', 'dbScan') as $field)
+        if (!array_key_exists($field, $status) && !isset($na[$field])
+            && !($field === 'dmesgOk' && ($status['role'] ?? '') === 'global_db')) $missing[] = $field;
     if (($status['role'] ?? '') !== 'global_db' && !array_key_exists('rsyslog', $status) && !isset($na['rsyslog']))
         $missing[] = 'rsyslog';
     // Gateway maintenance uses authenticated hotspot accounting instead of the
@@ -246,9 +263,9 @@ function unitIssueColor($severity)
     return $severity === "red" ? "red" : ($severity === "green" ? "green" : "#9a6b00");
 }
 
-function printUnitIssues($status, $secondsSince, $unitIp = null)
+function printUnitIssues($status, $secondsSince, $unitIp = null, ?array $intervention = null)
 {
-    $issues = collectUnitIssues($status, $secondsSince, $unitIp);
+    $issues = collectUnitIssues($status, $secondsSince, $unitIp, $intervention);
     print '<h2>Issues</h2>';
     if (!count($issues)) {
         print '<p><b><font color="green">No issues detected.</font></b></p>';
@@ -301,6 +318,9 @@ function unitsMore()
 		//$status = '{"ld":"0.00 0.00 0.00","knl":"1","df":"19G 9.8G 8.6G","updates":"3;0","boot":1000000,"cron":1,"mem":"552Mi/1.9Gi","sqlThrds":"3","nett":0,"dmesg":1,"msg":null,"lnk":1,"usr":0,"rsyslog":"log:1,byte:360,log:10,burst:20,prefix:TARASEC_tomato,rsyslog:active,setup:@100.68.181.35","trfc":58,"bootReq":0,"ip":0,"lstUp":885}';
 
 		$status = json_decode($status, true);
+        // Read before the issue list is replaced (admin) or hidden (others) below:
+        // whatever the red dot in the units list says must also be shown here.
+        $intervention = unitInterventionReasons($status);
         $showAllIssues = isAdmin() && (($_GET['issues'] ?? '') === 'all');
         $issuePage = max(0, min(1000000, (int)($_GET['issuePage'] ?? 0)));
         $hasMoreIssues = false;
@@ -349,9 +369,9 @@ function unitsMore()
 		// Show the issue summary only when there is something to act on.
 		// Healthy units open directly to the complete status list.
 		$unitIp = !empty($row['routerId']) ? ($row['ip'] ?? null) : 'local';
-		$issues = collectUnitIssues($status, $row["seconds_since"]+0, $unitIp);
+		$issues = collectUnitIssues($status, $row["seconds_since"]+0, $unitIp, $intervention);
 		if (count($issues))
-			printUnitIssues($status, $row["seconds_since"]+0, $unitIp);
+			printUnitIssues($status, $row["seconds_since"]+0, $unitIp, $intervention);
 		$routerId = isset($row["routerId"]) ? (int)$row["routerId"] : 0;
 		$allStatusUrl = "index.php?f=unitsMore".($routerId > 0 ? "&id=".$routerId : "")."&view=all";
 		if (count($issues) && (!isset($_GET["view"]) || $_GET["view"] !== "all"))

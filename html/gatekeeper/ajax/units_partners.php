@@ -376,8 +376,7 @@ function getServerStatus($seconds_since, $status, $nId)
 
 	//Maintenance issues that need someone to step in
 	if (isset($json["operationsAgent"]["issues"])) {
-		$notRunning = array_map('trim', explode(',', (string)($json["srvcNtOk"] ?? '')));
-		$intervention = operationsInterventionNeeded($json["operationsAgent"], null, $notRunning);
+		$intervention = unitInterventionReasons($json);
 		$szServerStatus .= getTitledDot(count($intervention) == 0, "No maintenance issue needs intervention",
 			htmlspecialchars("Needs intervention: ".implode(' | ', $intervention), ENT_QUOTES, 'UTF-8'));
 	}

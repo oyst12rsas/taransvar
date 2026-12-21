@@ -90,6 +90,14 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
     return $reasons;
 }
 
+// The reasons behind the "Needs intervention" dot for one reported status. The
+// units list (hover) and the unit page (click) both use this, so they agree.
+function unitInterventionReasons($status)
+{
+    $notRunning = array_map('trim', explode(',', (string)($status['srvcNtOk'] ?? '')));
+    return operationsInterventionNeeded($status['operationsAgent'] ?? null, null, $notRunning);
+}
+
 function operationsStatusIssues($agent)
 {
     if (!is_array($agent)) return array('Operations report is unavailable or invalid.');
