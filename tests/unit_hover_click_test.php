@@ -40,10 +40,10 @@ chdir($here);
 
 function checkClick(bool $ok, string $message) { if (!$ok) { fwrite(STDERR, "FAIL - $message\n"); exit(1); } echo "ok - $message\n"; }
 function hoverText(array $status, bool $asAdmin) { $_SESSION = array('isAdmin' => $asAdmin ? 1 : 0); return html_entity_decode(getServerStatus(10, json_encode($status), 2), ENT_QUOTES); }
-function clickText(array $status, bool $asAdmin, array $stored = array()) {
+function clickText(array $status, bool $asAdmin, array $stored = array(), array $get = array()) {
     global $admin, $unitStatus, $storedRows;
     $admin = $asAdmin; $unitStatus = json_encode($status); $storedRows = $stored;
-    $_GET = array('id' => 2);
+    $_GET = array('id' => 2) + $get;
     ob_start(); unitsMore(); $html = ob_get_clean();
     return html_entity_decode($html, ENT_QUOTES);
 }
@@ -82,6 +82,20 @@ checkClick(strpos($page, 'Not running: tarasec-gateway-app.service') !== false, 
 checkClick(strpos($page, 'Open maintenance issues') === false, 'the maintenance panel stays admin-only');
 checkClick(strpos(hoverText(array('operationsAgent' => array('issues' => array())) + $status, false), 'No maintenance issue needs intervention') !== false, 'not logged in: nothing to do stays green');
 checkClick(unitInterventionForViewer(array('x'), false) === array('1 issue. Login as admin to see the full info.'), 'one issue is singular');
+
+// The agent's own findings and the raw report are admin-only on every view.
+$weak = array('Live firewall accepts administrator SSH from any source although SSH_ALLOWED_SOURCES is set.', 'IPv6 input policy is ACCEPT on this gateway.');
+$found = $status + array('boot' => 1, 'ip' => 0, 'nett' => 0);
+$found['operationsAgent'] += array('deployment_summary' => $weak, 'summary' => 'Private AI report', 'last_assessment_status' => 'reported');
+$secrets = array_merge($weak, $reasons, array('Private AI report', 'deployment_summary'));
+foreach (array('issues' => array(), 'all details' => array('view' => 'all'), 'JSON' => array('view' => 'all', 'json' => '1')) as $name => $get) {
+    $page = clickText($found, false, array(), $get);
+    checkClick(!array_filter($secrets, fn($text) => strpos($page, $text) !== false), "not logged in: no agent findings on the $name view");
+    checkClick(strpos($page, 'Operations agent</td><td>2 issues. Login as admin to see the full info.') !== false && strpos($page, 'json=1') === false, "not logged in: the $name view says to log in, without a JSON link");
+    $page = clickText($found, true, array(), $get);
+    checkClick(strpos($page, $weak[0]) !== false && strpos($page, $weak[1]) !== false, "admin: the findings are on the $name view");
+}
+checkClick(strpos($page, '"deployment_summary"') !== false, 'admin: the JSON view still prints the report');
 
 // The other dots: anything not green is on the clicked page too.
 $labels = fn($changed) => implode("\n", array_map(fn($i) => $i['severity'].' '.$i['label'].' '.$i['message'], collectUnitIssues($changed, 10)));

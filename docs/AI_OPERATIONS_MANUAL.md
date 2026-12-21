@@ -686,7 +686,8 @@ blocked, or is still unresolved a day after discovery. Its text lists them. Issu
 the agent is still working on, and resource pressure (shown by the disk, memory and
 load dots), do not turn it red. Clicking a unit's dots lists every problem the dots
 show on hover. Viewers not logged in as admin see, in both places, only how many
-issues need intervention and that they must log in as admin for the full info.
+issues need intervention and that they must log in as admin for the full info. The
+operations agent's findings and the raw JSON report are admin-only as well.
 
 ## Persistent issue repair lifecycle (schema 100)
 

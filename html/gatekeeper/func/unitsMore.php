@@ -263,9 +263,26 @@ function unitIssueColor($severity)
     return $severity === "red" ? "red" : ($severity === "green" ? "green" : "#9a6b00");
 }
 
-function printUnitIssues($status, $secondsSince, $unitIp = null, ?array $intervention = null)
+// The operations agent's findings name firewall and SSH weaknesses. Admins see
+// them; others get one row saying how many there are.
+function unitIssuesForViewer(array $issues, bool $isAdmin): array
 {
-    $issues = collectUnitIssues($status, $secondsSince, $unitIp, $intervention);
+    if ($isAdmin) return $issues;
+    $shown = array();
+    $at = null;
+    $findings = array();
+    foreach ($issues as $issue) {
+        if ($issue['label'] !== 'Operations agent') { $shown[] = $issue; continue; }
+        if ($at === null) { $at = count($shown); $shown[] = $issue; }
+        $findings[] = $issue['message'];
+    }
+    if ($at !== null) $shown[$at]['message'] = unitInterventionForViewer($findings, false)[0];
+    return $shown;
+}
+
+function printUnitIssues($status, $secondsSince, $unitIp = null, ?array $intervention = null, bool $isAdmin = true)
+{
+    $issues = unitIssuesForViewer(collectUnitIssues($status, $secondsSince, $unitIp, $intervention), $isAdmin);
     print '<h2>Issues</h2>';
     if (!count($issues)) {
         print '<p><b><font color="green">No issues detected.</font></b></p>';
@@ -371,7 +388,7 @@ function unitsMore()
 		$unitIp = !empty($row['routerId']) ? ($row['ip'] ?? null) : 'local';
 		$issues = collectUnitIssues($status, $row["seconds_since"]+0, $unitIp, $intervention);
 		if (count($issues))
-			printUnitIssues($status, $row["seconds_since"]+0, $unitIp, $intervention);
+			printUnitIssues($status, $row["seconds_since"]+0, $unitIp, $intervention, (bool)isAdmin());
 		$routerId = isset($row["routerId"]) ? (int)$row["routerId"] : 0;
 		$allStatusUrl = "index.php?f=unitsMore".($routerId > 0 ? "&id=".$routerId : "")."&view=all";
 		if (count($issues) && (!isset($_GET["view"]) || $_GET["view"] !== "all"))
@@ -393,7 +410,7 @@ function unitsMore()
 		}
 
 		if (array_key_exists('operationsAgent', $status)) {
-			print '<tr><td>Operations agent</td><td>'.operationsStatusDetails($status['operationsAgent'], false).'</td></tr>';
+			print '<tr><td>Operations agent</td><td>'.(isAdmin() ? operationsStatusDetails($status['operationsAgent'], false) : 'Login as admin to see the full info.').'</td></tr>';
 			unset($status['operationsAgent']);
 		}
 
@@ -507,7 +524,10 @@ function unitsMore()
 		print '<td><a href="index.php?f=unitsMore&id='.$row["routerId"].'">[More info]</a></td></tr>'; 
 	*/
 
-		if (isset($_GET["json"]))
+		// The raw report holds everything hidden above, so it is for admins only.
+		if (!isAdmin())
+			print '<tr><td colspan="2">Login as admin to see the full JSON.</td></tr>';
+		elseif (isset($_GET["json"]))
 			print '<tr><td colspan="2"><pre style="white-space:pre-wrap;word-break:break-word">'.htmlspecialchars(json_encode(json_decode($row["status"], true), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), ENT_QUOTES, "UTF-8").'</pre></td></tr>';
 		else {
 			$jsonUrl = "index.php?f=unitsMore".($routerId > 0 ? "&id=".$routerId : "")."&view=all&json=1";
