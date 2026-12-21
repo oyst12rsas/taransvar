@@ -685,8 +685,8 @@ app and units list) is red while the agent has an issue that is a failed service
 blocked, or is still unresolved a day after discovery. Its text lists them. Issues
 the agent is still working on, and resource pressure (shown by the disk, memory and
 load dots), do not turn it red. Clicking a unit's dots lists every problem the dots
-show on hover, for admins and other viewers alike; the tracked issue details stay
-admin-only.
+show on hover. Viewers not logged in as admin see, in both places, only how many
+issues need intervention and that they must log in as admin for the full info.
 
 ## Persistent issue repair lifecycle (schema 100)
 

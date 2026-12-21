@@ -98,6 +98,14 @@ function unitInterventionReasons($status)
     return operationsInterventionNeeded($status['operationsAgent'] ?? null, null, $notRunning);
 }
 
+// What a viewer may read of those reasons: admins all of it, others only how many.
+function unitInterventionForViewer(array $reasons, bool $isAdmin): array
+{
+    if ($isAdmin || !$reasons) return $reasons;
+    $count = count($reasons);
+    return array($count.($count === 1 ? ' issue' : ' issues').'. Login as admin to see the full info.');
+}
+
 function operationsStatusIssues($agent)
 {
     if (!is_array($agent)) return array('Operations report is unavailable or invalid.');

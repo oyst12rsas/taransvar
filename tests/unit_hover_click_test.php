@@ -1,6 +1,7 @@
 <?php
 // Every problem a dot in the units list shows on hover must also be listed on
-// the page that opens when the dots are clicked, whether or not the viewer is admin.
+// the page that opens when the dots are clicked. Viewers who are not admin get, in
+// both places, the number of issues needing intervention but not what they are.
 $admin = false;
 $unitStatus = '';
 $storedRows = array();
@@ -38,7 +39,7 @@ require_once __DIR__.'/../html/gatekeeper/ajax/units_partners.php';
 chdir($here);
 
 function checkClick(bool $ok, string $message) { if (!$ok) { fwrite(STDERR, "FAIL - $message\n"); exit(1); } echo "ok - $message\n"; }
-function hoverText(array $status) { return html_entity_decode(getServerStatus(10, json_encode($status), 2), ENT_QUOTES); }
+function hoverText(array $status, bool $asAdmin) { $_SESSION = array('isAdmin' => $asAdmin ? 1 : 0); return html_entity_decode(getServerStatus(10, json_encode($status), 2), ENT_QUOTES); }
 function clickText(array $status, bool $asAdmin, array $stored = array()) {
     global $admin, $unitStatus, $storedRows;
     $admin = $asAdmin; $unitStatus = json_encode($status); $storedRows = $stored;
@@ -60,17 +61,27 @@ $status = array('role' => 'gateway', 'knl' => '1', 'lnk' => '1', 'cron' => 1, 's
 
 $reasons = unitInterventionReasons($status);
 checkClick(count($reasons) === 3, 'the reported cases need intervention');
-$hover = hoverText($status);
+$hover = hoverText($status, true);
 $stale = array(array('issueId' => 1, 'issueKey' => 'other', 'description' => 'Older stored case', 'status' => 'open',
     'discoveredAt' => time() - 60, 'checkedAt' => 1, 'nextActionAt' => null, 'solvedAt' => null, 'verification' => '', 'blocker' => null));
-foreach (array('not logged in' => array(false, array()), 'admin, nothing stored' => array(true, array()), 'admin, other cases stored' => array(true, $stale)) as $who => $view) {
+foreach (array('admin, nothing stored' => array(true, array()), 'admin, other cases stored' => array(true, $stale)) as $who => $view) {
     $page = clickText($status, $view[0], $view[1]);
     foreach ($reasons as $reason)
         checkClick(strpos($hover, $reason) !== false && strpos($page, $reason) !== false, "hover and click both show ($who): ".substr($reason, 0, 45));
     checkClick(substr_count($page, 'Needs intervention') === 1, "one Needs intervention row ($who)");
     checkClick(strpos($page, 'Not running: tarasec-gateway-app.service') !== false, "the failed service is listed ($who)");
 }
-checkClick(strpos(clickText($status, false), 'Open maintenance issues') === false, 'the maintenance panel stays admin-only');
+$hover = hoverText($status, false);
+$page = clickText($status, false);
+$notice = '3 issues. Login as admin to see the full info.';
+checkClick(strpos($hover, 'Needs intervention: '.$notice) !== false && strpos($page, $notice) !== false, 'not logged in: hover and click both ask for admin login');
+checkClick(strpos($hover, 'red_dot') !== false && substr_count($page, 'Needs intervention') === 1, 'not logged in: still a red dot and one row');
+foreach ($reasons as $reason)
+    checkClick(strpos($hover.$page, $reason) === false, 'not logged in: details hidden: '.substr($reason, 0, 45));
+checkClick(strpos($page, 'Not running: tarasec-gateway-app.service') !== false, 'not logged in: the failed service is listed');
+checkClick(strpos($page, 'Open maintenance issues') === false, 'the maintenance panel stays admin-only');
+checkClick(strpos(hoverText(array('operationsAgent' => array('issues' => array())) + $status, false), 'No maintenance issue needs intervention') !== false, 'not logged in: nothing to do stays green');
+checkClick(unitInterventionForViewer(array('x'), false) === array('1 issue. Login as admin to see the full info.'), 'one issue is singular');
 
 // The other dots: anything not green is on the clicked page too.
 $labels = fn($changed) => implode("\n", array_map(fn($i) => $i['severity'].' '.$i['label'].' '.$i['message'], collectUnitIssues($changed, 10)));

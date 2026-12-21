@@ -320,7 +320,7 @@ function unitsMore()
 		$status = json_decode($status, true);
         // Read before the issue list is replaced (admin) or hidden (others) below:
         // whatever the red dot in the units list says must also be shown here.
-        $intervention = unitInterventionReasons($status);
+        $intervention = unitInterventionForViewer(unitInterventionReasons($status), (bool)isAdmin());
         $showAllIssues = isAdmin() && (($_GET['issues'] ?? '') === 'all');
         $issuePage = max(0, min(1000000, (int)($_GET['issuePage'] ?? 0)));
         $hasMoreIssues = false;
