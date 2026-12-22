@@ -1,4 +1,5 @@
 """Typed automatic maintenance. DB advisories cannot select commands or widen policy."""
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -83,8 +84,18 @@ def update_facts(trusted, now):
     times = [t for t in times if type(t) in (int, float) and 0 <= t <= now + 60]
     facts['last_update_at'] = max(times) if times else None
     try:
-        version = json.loads(trusted(SOFTWARE).read_text()).get('version')
+        software = json.loads(trusted(SOFTWARE).read_text())
+        version = software.get('version')
         facts['release'] = version if type(version) is int else None
+        # The code actually installed: the daily upgrade reinstalls a component whenever
+        # its source revision changes, even within one release number.
+        components = software.get('components')
+        if isinstance(components, dict):
+            revisions = sorted((str(name)[:40], str(record.get('installed_revision'))[:64])
+                               for name, record in components.items()
+                               if isinstance(record, dict) and record.get('installed_revision'))
+            if revisions:
+                facts['installed_code'] = hashlib.sha256(json.dumps(revisions).encode()).hexdigest()[:16]
     except (OSError, ValueError, AttributeError):
         pass
     return facts
