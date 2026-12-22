@@ -273,6 +273,96 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Enroll the node with the security/approval service so /etc/tarasec/agent-node.token exists (docs/OPERATIONS_ACTIVITY_DEPLOYMENT.md).
 - Solved when: The next deployment inventory finds a non-empty token file.
 
+### `deployment:firewall_ssh_guard_conflicts_with_config`
+
+**Hand-written SSH guard stops the firewall from starting**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: The hand-written /usr/local/sbin/tarasec-ssh-source-guard.sh checks old SSH_PORT or SSH_ALLOWED_SOURCES values, so the firewall start fails. /etc/tarasecfw.conf holds the owner's current settings and is correct. firewall_config shows each asserted value next to the config value, the files that call the guard, and the firewall service journal. Steps: copy the guard to a dated .bak file (/usr/bin/cp -p); change each stale asserted value to the config value with /usr/bin/sed -i using a | delimiter and the exact old and new text; check the guard with /usr/bin/bash -n; restart the failed firewall service from firewall_config.units and check that it is active. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding and the firewall service is active.
+
+### `deployment:firewall_ssh_rule_ignores_allowed_sources`
+
+**Firewall accepts administrator SSH from any source**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config`, `firewall_input` (escalates after 2 assessments without progress)
+- How to fix: SSH_ALLOWED_SOURCES is set, but the live INPUT chain has '-A INPUT -p tcp -m tcp --dport <SSH_PORT> -j ACCEPT', which lets anyone reach SSH. firewall_config gives SSH_PORT and SSH_ALLOWED_SOURCES; firewall_input gives the numbered rules. Steps: insert an ACCEPT rule for each allowed source above the broad rule (/usr/sbin/iptables -I INPUT <line> -p tcp -s <source> --dport <port> -j ACCEPT); then delete the exact broad rule (/usr/sbin/iptables -D INPUT -p tcp -m tcp --dport <port> -j ACCEPT; recovery re-inserts it at the same line); then /usr/sbin/netfilter-persistent save. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_ipv6_input_policy_accept`
+
+**IPv6 INPUT policy is ACCEPT on a gateway**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
+- How to fix: Every IPv6 packet not matched by a rule is accepted. firewall_input shows the IPv6 rules and the listeners. Steps: copy /etc/iptables/rules.v6 to a dated .bak file (/usr/bin/cp -p); add explicit IPv6 ACCEPT rules for the listeners that must stay reachable (established/related, loopback, ICMPv6, the services in use); then /usr/sbin/ip6tables -P INPUT DROP (recovery: /usr/sbin/ip6tables -P INPUT ACCEPT); then /usr/sbin/netfilter-persistent save. docs/GATEWAY_IPV6_INPUT.md describes the rules firewall_ipv6.sh would create. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_saved_rules_older_than_config`
+
+**Saved firewall rules are older than the firewall settings**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config`, `firewall_input` (escalates after 2 assessments without progress)
+- How to fix: Boot restores /etc/iptables/rules.v4, which was saved before /etc/tarasecfw.conf last changed. Fix any other open firewall_* finding first, or the old drift is saved. Then check with firewall_input and firewall_config that the live rules match the settings (SSH port, allowed sources, IPv6 policy) and copy the saved files to dated .bak files. Then run /usr/sbin/netfilter-persistent save; recovery copies the .bak files back. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_saved_rules_missing`
+
+**No saved firewall rules**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config`, `firewall_input` (escalates after 2 assessments without progress)
+- How to fix: /etc/iptables/rules.v4 is missing, so a reboot starts without the TaraSec firewall. Check with firewall_input that the live rules are the TaraSec firewall (SSH gate chains present, INPUT not wide open) and fix other firewall_* findings first. Then run /usr/sbin/netfilter-persistent save. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory finds saved rules.
+
+### `deployment:firewall_service_failed`
+
+**The firewall restore service failed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: netfilter-persistent failed, so saved rules may not be restored after a reboot. firewall_config has the unit state and its last journal lines. Fix the cause the journal shows (often the hand-written SSH guard, which has its own finding, or a rule file that does not load), then /usr/bin/systemctl restart netfilter-persistent.service and check it is active. Do not restart again without a fix in between. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_service_not_enabled`
+
+**The firewall restore service is not enabled**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: netfilter-persistent is installed but not enabled, so a reboot starts without saved rules. Make sure the saved rules are current (see the saved-rules findings), then /usr/bin/systemctl enable netfilter-persistent.service (recovery: systemctl disable). Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_service_not_installed`
+
+**The firewall restore service is not installed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: netfilter-persistent is not installed, so firewall rules are lost at reboot. Install it with /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y iptables-persistent, then check with firewall_input that the live rules are still the TaraSec firewall and run /usr/sbin/netfilter-persistent save. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_service_state_unknown`
+
+**The firewall restore service state could not be read**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: systemctl show failed for netfilter-persistent.service. firewall_config repeats the read and shows the journal. If systemd itself does not answer, escalate with what firewall_config returned.
+- Solved when: The next deployment inventory reads the service state.
+
 ### `security:command-tamper`
 
 **Command approval records were changed outside the approval path**

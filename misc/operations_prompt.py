@@ -370,6 +370,18 @@ def progress_feedback(decision, policy, results, snapshot=None):
                 'An unclassified command will enter the normal Gatekeeper approval flow; do not '
                 'stop at a report or wait for approval before making the proposal. Risk alone is '
                 'not a blocker, and leaving the VPN interface fully open is also a risk.')
+    if isinstance(focus, str) and focus.startswith('deployment:firewall_'):
+        if 'firewall_config' not in results:
+            return ('The selected issue is gateway firewall drift. Choose diagnostic=firewall_config '
+                    'to see the firewall settings, the SSH guard and the firewall service journal. '
+                    'This read-only diagnostic is permitted outside quiet time.')
+        if not experimental_enabled(policy):
+            return None
+        return ('Firewall evidence is available and focus_issue_handling gives the repair steps. '
+                'Propose the next step as a command now: argv, expected_result, and recovery_plan '
+                'with the exact restore command. It enters the normal Gatekeeper approval flow; do '
+                'not stop at a report or wait for approval before proposing it. Repairing a firewall '
+                'weakness is permitted; risk alone is not a blocker.')
     if not experimental_enabled(policy):
         return None
     if 'minute_reporter_bridge' in gateway_tools(policy, results, snapshot or {}):

@@ -20,6 +20,7 @@ CATALOG = {
     'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
     'firmware_updates': 'Read available firmware names and versions without device identifiers or serial numbers. Never install firmware.',
     'firewall_logging': 'Read IPv4/IPv6 filter LOG rules in all chains, rsyslog service state and sanitized forwarding destinations. No firewall or logging changes.',
+    'firewall_config': 'Read the firewall settings in /etc/tarasecfw.conf (SSH and interface fields only), the hand-written SSH source guard and the files that call it, the firewall services with their last journal lines, and the saved rule files. No changes.',
 }
 
 
@@ -200,6 +201,86 @@ def firewall_input(run, conf=Path('/etc/tarasecfw.conf')):
                      'SSH gate chains; do not add rules that bypass them.')}
 
 
+FIREWALL_FIELDS = ('IS_GATEWAY', 'SSH_PORT', 'SSH_ALLOWED_SOURCES', 'CONTROL_INTERFACE',
+                   'WAN_INTERFACE', 'LAN_INTERFACE', 'SSH_CLOSED_HONEYPOT')
+FIREWALL_UNITS = ('netfilter-persistent.service', 'tarasec-gateway.service')
+# Where a hand-written guard can be called from. Bounded, no symlinks followed.
+GUARD_CALLERS = ('etc/systemd/system', 'usr/local/sbin', 'usr/local/bin', 'etc/network/if-pre-up.d',
+                 'etc/network/if-up.d', 'usr/share/netfilter-persistent/plugins.d', 'etc/rc.local')
+
+
+def firewall_config(run, root=Path('/')):
+    """Evidence for repairing gateway firewall drift (deployment firewall_* findings). Read-only."""
+    from operations_deployment import FIREWALL_CONFIG, SSH_GUARD, read_firewall_config
+    root = Path(root)
+    local = lambda path: root / path.lstrip('/')
+    def collect(argv, limit=3000):
+        try:
+            result = run(argv, 10)
+        except OSError:
+            return {'exit_code': 127, 'output': 'Diagnostic executable unavailable.'}
+        output = result.get('output', '')
+        return {'exit_code': result['exit_code'], 'output': output[-limit:], 'truncated': len(output) > limit}
+    def stamp(path):
+        try:
+            return int(path.stat().st_mtime)
+        except OSError:
+            return None
+    try:
+        config = read_firewall_config(local(FIREWALL_CONFIG))
+    except OSError:
+        config = {}
+    fields = {name: config[name][:300] for name in FIREWALL_FIELDS if name in config}
+    guard_path = local(SSH_GUARD)
+    guard = {'path': SSH_GUARD, 'exists': guard_path.is_file() and not guard_path.is_symlink()}
+    if guard['exists']:
+        text = guard_path.read_text(errors='replace')
+        guard['text'] = text[:2000]
+        guard['truncated'] = len(text) > 2000
+        guard['assertions'] = [
+            {'name': name, 'asserted': expected[:300], 'config': config.get(name, '')[:300],
+             'matches_config': config.get(name, '') == expected}
+            for name, expected in re.findall(r'test\s+"\$\{([A-Z_]+):-\}"\s*=\s*"?([^\s"]+)"?', text)][:10]
+        guard['backup_copies'] = sorted(p.name for p in guard_path.parent.glob(guard_path.name + '*')
+                                        if p != guard_path)[:5]
+        callers, scanned = [], 0
+        name = guard_path.name
+        for base in GUARD_CALLERS:
+            start = local(base)
+            paths = [start] if start.is_file() else (
+                sorted(start.rglob('*'))[:400] if start.is_dir() and not start.is_symlink() else [])
+            for path in paths:
+                if scanned >= 800 or len(callers) >= 10:
+                    break
+                if path.is_symlink() or not path.is_file() or path == guard_path:
+                    continue
+                scanned += 1
+                try:
+                    if path.stat().st_size > 65536:
+                        continue
+                    lines = [line.strip()[:300] for line in path.read_text(errors='replace').splitlines()
+                             if name in line]
+                except OSError:
+                    continue
+                if lines:
+                    callers.append({'path': '/' + str(path.relative_to(root)), 'lines': lines[:3]})
+        guard['called_from'] = callers
+    units = {}
+    for unit in FIREWALL_UNITS:
+        shown = collect(['/usr/bin/systemctl', 'show', unit, '--no-pager', '--property='
+                         'LoadState,ActiveState,SubState,UnitFileState,Result,ExecMainStatus,FragmentPath,DropInPaths'])
+        units[unit] = {key: value for line in shown['output'].splitlines()
+                       for key, _, value in [line.partition('=')] if key}
+        if units[unit].get('LoadState') not in (None, 'not-found'):
+            units[unit]['journal'] = collect(['/usr/bin/journalctl', '-u', unit, '-n', '25',
+                                              '--no-pager', '-o', 'short-iso'], 2500)
+    return {'config_fields': fields, 'config_changed_at': stamp(local(FIREWALL_CONFIG)),
+            'ssh_guard': guard, 'units': units,
+            'saved_rules': {path: stamp(local(path)) for path in ('/etc/iptables/rules.v4', '/etc/iptables/rules.v6')},
+            'note': ('/etc/tarasecfw.conf holds the owner\'s current settings: repair the firewall and the '
+                     'guard to match it, never the other way round. Use firewall_input for the live rules.')}
+
+
 SQL_CONNECTIONS = (
     "SELECT user, IFNULL(db, ''), command, IFNULL(state, ''), COUNT(*), MAX(time)"
     " FROM information_schema.processlist GROUP BY 1, 2, 3, 4 ORDER BY 5 DESC LIMIT 25;"
@@ -325,6 +406,8 @@ def diagnose(name, run):
         return gateway_app_service(run)
     if name == 'firewall_input':
         return firewall_input(run)
+    if name == 'firewall_config':
+        return firewall_config(run)
     if name == 'top_processes':
         return top_processes(run)
     if name == 'sql_connections':
