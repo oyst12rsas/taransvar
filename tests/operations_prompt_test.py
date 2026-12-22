@@ -180,6 +180,17 @@ class PromptSizeTests(unittest.TestCase):
         observe(state,'service',{},now=1)
         self.assertEqual(len(state['issues']['old']['history']),HISTORY_LIMIT)
 
+
+    def test_firewall_drift_report_asks_for_evidence_then_a_command(self):
+        snapshot={'focus_issue_key':'deployment:firewall_ssh_guard_conflicts_with_config','issues':[]}
+        report={'action':'report','reason':'No permitted way to change the firewall'}
+        self.assertIn('diagnostic=firewall_config',progress_feedback(report,{'mode':'inspect'},{},snapshot))
+        evidence={'firewall_config':{'result':{}}}
+        self.assertIsNone(progress_feedback(report,{'mode':'inspect'},evidence,snapshot))
+        feedback=progress_feedback(report,{'mode':'demo'},evidence,snapshot)
+        self.assertIn('Propose the next step as a command now',feedback)
+        self.assertIsNone(progress_feedback({'action':'command','argv':['/usr/bin/true']},{'mode':'demo'},evidence,snapshot))
+
 if __name__ == '__main__':unittest.main()
 
 class ManualInvestigationTest(unittest.TestCase):

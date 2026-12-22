@@ -87,6 +87,16 @@ class ShippedCatalogTests(unittest.TestCase):
         for text in findings:
             self.assertIn('security_check:' + slug(text), self.catalog['entries'], text)
 
+    def test_every_gateway_firewall_finding_has_its_own_entry_with_evidence(self):
+        source = (MISC / 'operations_deployment.py').read_text()
+        findings = sorted(set(re.findall(r"findings\.append\('(firewall_[a-z0-9_]+)'\)", source)))
+        self.assertGreaterEqual(len(findings), 8)
+        for finding in findings:
+            entry = resolve(self.catalog, 'deployment:' + finding)
+            self.assertEqual(entry['entry'], 'deployment:' + finding)
+            self.assertEqual(entry['action'], 'send_inhouse_ai')
+            self.assertTrue(entry['evidence'], finding)
+
     def test_every_withheld_release_task_has_its_own_entry(self):
         release = json.loads((ROOT / 'release.json').read_text())
         for name, state in release['managed_tasks'].items():

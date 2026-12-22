@@ -232,6 +232,26 @@ gate chains for `SSH_PORT`. The command action exists only where commands
 are enabled (demo mode). In other modes the worker cannot run these steps, and
 the change stays with the operator.
 
+## Gateway firewall drift repairs
+
+The deployment inventory reports gateway firewall drift as `deployment:firewall_*`
+issues (hand-written SSH guard that no longer matches `/etc/tarasecfw.conf`, SSH
+open to any source although `SSH_ALLOWED_SOURCES` is set, IPv6 INPUT policy
+ACCEPT, saved rules missing or older than the settings, restore service failed,
+disabled or missing). Each has its own catalog entry (docs/ISSUES.md) with repair
+steps. The worker collects the read-only `firewall_config` diagnostic first (SSH
+and interface fields of the settings only, the guard's assertions next to the
+config values, the files that call the guard, the firewall units with their last
+journal lines, saved-rule timestamps) and `firewall_input` where the live rules
+matter. The settings file is the owner's truth: the repair changes the firewall
+and the guard, never the settings.
+
+Fixing these weaknesses is permitted. In demo mode the model proposes one command
+per assessment with its exact restore command, and each goes through command
+approvals like the VPN narrowing above. A report on one of these issues is
+answered with a correction asking for the next command, so the case is not handed
+to the owner just because a firewall change carries risk.
+
 Add this to the Flowise Response Prompt (the worker also supplies it):
 Allow action diagnostic in addition to report, procedure and reboot. For a
 diagnostic action include diagnostic as an exact name from Read-only diagnostics.
