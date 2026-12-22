@@ -74,6 +74,14 @@ denied_page() {
 <a class=\"btn btn2\" href=\"$loginbase/index.php?f=main_login\">Hotspot administration</a>"
     fi
 
+    # Only gateways enrolled for Google login have this file.
+    if [ -s /etc/tarasec/gatekeeper-google.php ]; then
+        echo "<h2 style=\"margin-top:24px\">Log in with Google</h2>
+<p>Use the Google account whose email is registered with the hotspot operator.</p>
+<form action=\"$loginbase/portal_google.php\" method=\"get\"><input type=\"hidden\" name=\"fas\" value=\"$fas\"><input class=\"btn\" type=\"submit\" value=\"Continue with Google\"></form>
+<p class=\"small\">If Google does not open here, open <code>$loginbase/portal_google.php</code> in your normal browser.</p>"
+    fi
+
     echo "<h2 style=\"margin-top:24px\">Local hotspot account</h2>
 <p>Log in with a local hotspot username and password supplied by the hotspot operator. Your local subscription or quota determines whether hotspot access is authorized.</p>
 <form id=\"tslogin\" action=\"$loginbase/portal_login.php\" method=\"post\">
