@@ -604,7 +604,13 @@ EOF
     # Capture the complete status before matching it. With `set -o pipefail`,
     # `grep -q` can close a live ndsctl pipe after the first match, causing
     # ndsctl to receive SIGPIPE and making a valid status check fail.
-    NDS_STATUS="$(ndsctl status 2>/dev/null || true)"
+    # Exit status 4 means another ndsctl call holds the lock, so ask again.
+    for _ in $(seq 1 32); do
+        NDS_RC=0
+        NDS_STATUS="$(ndsctl status 2>/dev/null)" || NDS_RC=$?
+        [ "$NDS_RC" -eq 4 ] || break
+        sleep 0.25
+    done
     if ! grep -q "$HOTSPOT_IF" <<<"$NDS_STATUS"; then
         echo "ERROR: openNDS is running but its status does not reference hotspot interface $HOTSPOT_IF." >&2
         printf '%s\n' "$NDS_STATUS" >&2

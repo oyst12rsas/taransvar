@@ -115,15 +115,17 @@ def check_path(c):
             raise RuntimeError('SSH return path changed')
 
 
-def portal_status(attempts=6):
-    # ndsctl exits 4 while another ndsctl call holds its lock. Only that is
-    # retried, and for less time than the forwarding lease lasts.
-    for attempt in range(attempts):
+def portal_status(wait=8):
+    # ndsctl exits 4 while another ndsctl call holds its lock, which the session
+    # watcher does often. Only that is retried, and for less time than the
+    # forwarding lease lasts.
+    deadline = time.monotonic() + wait
+    while True:
         result = run('ndsctl', 'status', check=False, timeout=5)
-        if result.returncode != 4 or attempt == attempts - 1:
+        if result.returncode != 4 or time.monotonic() >= deadline:
             result.check_returncode()
             return result.stdout
-        time.sleep(1)
+        time.sleep(0.25)
 
 
 def health(c):

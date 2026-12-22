@@ -100,9 +100,10 @@ class Gateway(unittest.TestCase):
 class PortalStatusTest(unittest.TestCase):
     def status(self, *codes):
         results = [subprocess.CompletedProcess(['ndsctl'], c, stdout='wlan-test') for c in codes]
-        with patch.object(g, 'run', side_effect=results) as run, patch.object(g.time, 'sleep'):
+        with patch.object(g, 'run', side_effect=results) as run, patch.object(g.time, 'sleep'), \
+                patch.object(g.time, 'monotonic', side_effect=range(10)):
             try:
-                return g.portal_status(attempts=3), run.call_count
+                return g.portal_status(wait=3), run.call_count
             except subprocess.CalledProcessError as error:
                 return error.returncode, run.call_count
 
