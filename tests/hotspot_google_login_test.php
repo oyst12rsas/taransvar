@@ -23,3 +23,8 @@ check(str_contains($html, '<details><summary'), 'password folded');
 check(str_contains($html, 'g?a=1&amp;b=2'), 'escaped link');
 check(str_contains(hotspotLoginChoices('g', '<form>', true), '<details open>'), 'open after failure');
 echo "Hotspot Google login tests passed\n";
+
+// No URL parameter may grant a login.
+foreach (['index.php', 'funcs.php', 'content.php'] as $f)
+    check(!str_contains(file_get_contents(__DIR__.'/../html/hotspot/'.$f), 'hereIam'), "$f has no login bypass");
+echo "No login bypass\n";

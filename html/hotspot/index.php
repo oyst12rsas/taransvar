@@ -26,8 +26,7 @@ if (isSuperUser() && request("f") == "users_printlabels" && isset($_POST) && iss
 }
 
 if (!isset($_SESSION["superuser"]))
-	if ($_SERVER['REMOTE_ADDR'] == "127.0.0.1" || 
-				isset($_GET["theCode"]) && (htmlspecialchars($_GET["theCode"]) == "hereIam"))
+	if ($_SERVER['REMOTE_ADDR'] == "127.0.0.1")
 		$_SESSION["superuser"] = true;
 
 
