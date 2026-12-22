@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__.'/../../script/upgradeNotices.php';
+require_once __DIR__.'/adminLoginLink.php';
 require_once __DIR__.'/agentStatusView.php';
 require_once __DIR__.'/operationsStatusView.php';
 require_once __DIR__.'/diskStatusView.php';
@@ -410,7 +411,7 @@ function unitsMore()
 		}
 
 		if (array_key_exists('operationsAgent', $status)) {
-			print '<tr><td>Operations agent</td><td>'.(isAdmin() ? operationsStatusDetails($status['operationsAgent'], false) : 'Login as admin to see the full info.').'</td></tr>';
+			print '<tr><td>Operations agent</td><td>'.(isAdmin() ? operationsStatusDetails($status['operationsAgent'], false) : adminLoginLink('Log in as admin').' to see the full info.').'</td></tr>';
 			unset($status['operationsAgent']);
 		}
 
@@ -526,7 +527,7 @@ function unitsMore()
 
 		// The raw report holds everything hidden above, so it is for admins only.
 		if (!isAdmin())
-			print '<tr><td colspan="2">Login as admin to see the full JSON.</td></tr>';
+			print '<tr><td colspan="2">'.adminLoginLink('Log in as admin').' to see the full JSON.</td></tr>';
 		elseif (isset($_GET["json"]))
 			print '<tr><td colspan="2"><pre style="white-space:pre-wrap;word-break:break-word">'.htmlspecialchars(json_encode(json_decode($row["status"], true), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), ENT_QUOTES, "UTF-8").'</pre></td></tr>';
 		else {
