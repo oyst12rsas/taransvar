@@ -72,8 +72,8 @@ def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None,
                                guidance=None, diagnostic_results=None):
     """Turn a stalled warning into a visible, actionable operator handoff.
 
-    The case goes to the owner (with_owner); only the owner settles it. On demo
-    units the AI keeps retrying it while it is detected (mark_owner_retries).
+    The case goes to the owner (with_owner); only the owner settles it. After an
+    upgrade to a new release the AI gets one more attempt (mark_owner_retries).
     """
     task = task_state if isinstance(task_state, dict) else {}
     # The reviewed catalog's instructions come first: the AI's own next step can be
@@ -668,7 +668,8 @@ def main():
             state['resource_pressure'] = snapshot['resource_pressure']
             save(path, state)
             return
-        mark_owner_retries(state, now, experimental_enabled(policy))
+        mark_owner_retries(state, now, experimental_enabled(policy)
+                           or policy.get('owner_case_retry_after_upgrade') is True)
         trigger = choose_trigger(state, policy, snapshot['resource_pressure'], failed_services, now, requested)
         state['resource_pressure'] = snapshot['resource_pressure']
         state['diagnostics'] = cached_diagnostics
