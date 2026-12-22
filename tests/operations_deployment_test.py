@@ -107,7 +107,7 @@ class DeploymentTests(unittest.TestCase):
 
 
 class FirewallDriftTests(unittest.TestCase):
-    """Gateway firewalls are never updated by upgrade; drift must be reported."""
+    """Gateway firewall boot restoration and saved-rule drift are reported."""
     BROKEN_V4 = '-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 4563 -j ACCEPT\n-A INPUT -j DROP\n'
     GOOD_V4 = ('-P INPUT DROP\n-A INPUT -s 100.68.10.7/32 -p tcp -m tcp --dport 4563 -j ACCEPT\n'
                '-A INPUT -p tcp -m tcp --dport 4563 -j REJECT --reject-with tcp-reset\n')
@@ -135,10 +135,9 @@ class FirewallDriftTests(unittest.TestCase):
             guard = Path(directory) / 'usr/local/sbin/tarasec-ssh-source-guard.sh'
             guard.parent.mkdir(parents=True)
             guard.write_text('test "${SSH_PORT:-}" = 5822\ntest "${SSH_ALLOWED_SOURCES:-}" = 100.68.10.7\n')
-            unit = ('LoadState=loaded\nActiveState=failed\nExecStart={ path=/usr/local/sbin/tarasec-firewall.sh ; '
-                    'argv[]=/usr/local/sbin/tarasec-firewall.sh ; ignore_errors=no }\n')
+            unit = 'LoadState=loaded\nActiveState=failed\nUnitFileState=enabled\n'
             findings = self.check(directory, unit, self.BROKEN_V4, '-P INPUT ACCEPT\n')
-            self.assertEqual(findings, ['firewall_service_failed', 'firewall_service_runs_unmanaged_script',
+            self.assertEqual(findings, ['firewall_service_failed',
                 'firewall_ssh_guard_conflicts_with_config', 'firewall_ssh_rule_ignores_allowed_sources',
                 'firewall_ipv6_input_policy_accept', 'firewall_saved_rules_older_than_config'])
             self.assertNotIn('100.68', json.dumps(findings))
@@ -146,8 +145,7 @@ class FirewallDriftTests(unittest.TestCase):
     def test_repository_managed_gateway_is_clean(self):
         with tempfile.TemporaryDirectory() as directory:
             self.gateway(directory, 'IS_GATEWAY=1\nSSH_PORT=4563\nSSH_ALLOWED_SOURCES="100.68.10.7"\n', rules_age=10)
-            unit = ('LoadState=loaded\nActiveState=active\nExecStart={ path=/bin/bash ; '
-                    'argv[]=/bin/bash /opt/tarasec/src/misc/firewall.sh ; ignore_errors=no }\n')
+            unit = 'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n'
             self.assertEqual(self.check(directory, unit, self.GOOD_V4, '-P INPUT DROP\n'), [])
 
     def test_missing_service_and_saved_rules_are_reported(self):
@@ -178,7 +176,7 @@ class FirewallDriftTests(unittest.TestCase):
         from operations_reporting import LABELS
         import operations_deployment
         for finding in ('firewall_service_failed', 'firewall_service_not_installed', 'firewall_service_state_unknown',
-                        'firewall_service_runs_unmanaged_script', 'firewall_ssh_guard_conflicts_with_config',
+                        'firewall_service_not_enabled', 'firewall_ssh_guard_conflicts_with_config',
                         'firewall_ssh_rule_ignores_allowed_sources', 'firewall_ipv6_input_policy_accept',
                         'firewall_saved_rules_older_than_config', 'firewall_saved_rules_missing'):
             self.assertIn(finding, LABELS)

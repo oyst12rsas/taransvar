@@ -1310,6 +1310,11 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
                 print('The NetBird input guard was NOT installed or failed its first run. '
                       f"Retry: sudo bash {REPO / 'misc/install_vpn_input_guard.sh'} "
                       '(errors: journalctl -u tarasec-vpn-input-guard)')
+            gateway_firewall = subprocess.run(
+                ['bash', str(REPO / 'misc/install_gateway_firewall.sh'), '--automatic'])
+            if gateway_firewall.returncode:
+                print('Gateway firewall persistence was NOT repaired. Retry with the approved '
+                      f"policy: sudo bash {REPO / 'misc/install_gateway_firewall.sh'}")
         # Nodes with the two-minute node firewall timer run a root-owned copy of
         # firewall.sh; refresh it so firewall fixes reach the timer (no-op elsewhere).
         if Path('/etc/systemd/system/tarasec-node-firewall.service').exists():
@@ -1354,6 +1359,7 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         backup(target, directory)
         copy_tree(REPO / 'html', target, ('dbfunc.php',))
         run(['php', '-l', target / 'deploymentMode.php'])
+        run(['bash', REPO / 'misc/install_pentest_config.sh'])
         import grp
         rollout = Path('/var/lib/tarasec-rollout')
         if rollout.is_symlink(): raise ValueError('Refusing symlinked rollout storage')

@@ -797,11 +797,125 @@ ALTER TABLE unit
 UPDATE unit SET unitType=IF(mac IS NULL, 'network_unit', 'dhcp_client');
 UPDATE setup SET dbVersion = 110;
 
+#version 111 (261218)
+# Consent-based app bot presence and traceable, command-free polling.
+CREATE TABLE appBot (
+  botId CHAR(36) NOT NULL,
+  tokenHash BINARY(32) NOT NULL,
+  active BIT(1) NOT NULL DEFAULT b'0',
+  activatedAt DATETIME NULL,
+  deactivatedAt DATETIME NULL,
+  lastSeen DATETIME NULL,
+  requestCount INT UNSIGNED NOT NULL DEFAULT 0,
+  PRIMARY KEY (botId),
+  KEY appBot_active_seen (active, lastSeen)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE appBotRequest (
+  requestId CHAR(36) NOT NULL,
+  botId CHAR(36) NOT NULL,
+  action ENUM('activate','poll','deactivate') NOT NULL,
+  sourceIp VARCHAR(45) NOT NULL,
+  taggingStatus ENUM('tagged','untagged','unknown') NOT NULL DEFAULT 'unknown',
+  created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (requestId),
+  KEY appBotRequest_bot_created (botId, created),
+  CONSTRAINT appBotRequest_bot_fk FOREIGN KEY (botId) REFERENCES appBot(botId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 111;
+
+#version 112 (261218)
+# Let phone test bots choose a display name for the CCC panel.
+ALTER TABLE appBot ADD COLUMN nickname varchar(40) NOT NULL DEFAULT '' AFTER botId;
+UPDATE setup SET dbVersion = 112;
+
+#version 113 (261218)
+# Queue and audit CCC-issued requests to clear only this bot's local demo tag.
+ALTER TABLE appBotRequest MODIFY action ENUM('activate','poll','deactivate','ack');
+CREATE TABLE IF NOT EXISTS appBotCommand (
+  commandId CHAR(36) NOT NULL,
+  botId CHAR(36) NOT NULL,
+  requestedByUserId INT(10) NOT NULL,
+  state ENUM('pending','delivered','applied','failed','expired') NOT NULL DEFAULT 'pending',
+  result VARCHAR(120) NOT NULL DEFAULT '',
+  created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  deliveredAt DATETIME NULL,
+  completedAt DATETIME NULL,
+  expiresAt DATETIME NOT NULL,
+  PRIMARY KEY (commandId),
+  KEY appBotCommand_bot_state (botId,state,created),
+  CONSTRAINT appBotCommand_bot_fk FOREIGN KEY (botId) REFERENCES appBot(botId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 113;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 111;
+#version 114 (261218)
+# One-shot, operator-approved connectivity probes for a bounded pentest campaign.
+ALTER TABLE appBotRequest ADD COLUMN gatewayTaggingStatus ENUM('tagged','untagged','unknown') NOT NULL DEFAULT 'unknown' AFTER taggingStatus;
+ALTER TABLE appBotRequest ADD COLUMN gatewayReportSource ENUM('phone','simulator','unknown') NOT NULL DEFAULT 'unknown' AFTER gatewayTaggingStatus;
+ALTER TABLE appBotRequest ADD COLUMN gatewayAddress VARCHAR(45) NOT NULL DEFAULT '' AFTER gatewayReportSource;
+ALTER TABLE appBotRequest ADD COLUMN gatewayClientIp VARCHAR(45) NOT NULL DEFAULT '' AFTER gatewayAddress;
+CREATE TABLE IF NOT EXISTS appBotCampaign (
+  campaignId CHAR(36) NOT NULL,
+  issueUrl VARCHAR(255) NOT NULL,
+  targetIp VARCHAR(15) NOT NULL,
+  targetPort SMALLINT UNSIGNED NOT NULL,
+  state ENUM('queued','running','completed','stopped','expired') NOT NULL DEFAULT 'queued',
+  stopReason VARCHAR(120) NOT NULL DEFAULT '',
+  requestedByUserId INT(10) NOT NULL,
+  created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expiresAt DATETIME NOT NULL,
+  completedAt DATETIME NULL,
+  PRIMARY KEY (campaignId),
+  KEY appBotCampaign_target_created (targetIp,targetPort,created),
+  KEY appBotCampaign_state_expiry (state,expiresAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS appBotCampaignParticipant (
+  campaignId CHAR(36) NOT NULL,
+  botId CHAR(36) NOT NULL,
+  participantOrder TINYINT UNSIGNED NOT NULL,
+  state ENUM('queued','running','completed','stopped','withheld') NOT NULL DEFAULT 'queued',
+  result VARCHAR(120) NOT NULL DEFAULT '',
+  commandId CHAR(36) NULL,
+  startedAt DATETIME NULL,
+  completedAt DATETIME NULL,
+  PRIMARY KEY (campaignId,botId),
+  UNIQUE KEY appBotCampaignParticipant_order (campaignId,participantOrder),
+  CONSTRAINT appBotCampaignParticipant_campaign_fk FOREIGN KEY (campaignId) REFERENCES appBotCampaign(campaignId) ON DELETE CASCADE,
+  CONSTRAINT appBotCampaignParticipant_bot_fk FOREIGN KEY (botId) REFERENCES appBot(botId) ON DELETE CASCADE,
+  CONSTRAINT appBotCampaignParticipant_command_fk FOREIGN KEY (commandId) REFERENCES appBotCommand(commandId) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+ALTER TABLE appBotCommand ADD COLUMN commandType ENUM('clear_demo_tag','tcp_probe') NOT NULL DEFAULT 'clear_demo_tag' AFTER botId;
+ALTER TABLE appBotCommand ADD COLUMN campaignId CHAR(36) NULL AFTER commandType;
+ALTER TABLE appBotCommand ADD COLUMN targetIp VARCHAR(15) NULL AFTER campaignId;
+ALTER TABLE appBotCommand ADD COLUMN targetPort SMALLINT UNSIGNED NULL AFTER targetIp;
+CREATE INDEX appBotCommand_campaign ON appBotCommand (campaignId, state);
+ALTER TABLE appBotCommand ADD CONSTRAINT appBotCommand_campaign_fk FOREIGN KEY (campaignId) REFERENCES appBotCampaign(campaignId) ON DELETE CASCADE;
+UPDATE setup SET dbVersion = 114;
+
+CREATE TABLE IF NOT EXISTS demoDeviceSession (clientIp VARCHAR(45) PRIMARY KEY, sessionId INT UNSIGNED NOT NULL, participantId INT UNSIGNED NOT NULL, registeredAt DATETIME NOT NULL, sessionJson MEDIUMTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+#version 115 (261218)
+CREATE TABLE IF NOT EXISTS simulatedBot (
+  simulatedBotId INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  unitId INT NOT NULL,
+  nickname VARCHAR(48) NOT NULL,
+  enabled TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  scenario VARCHAR(32) NOT NULL DEFAULT 'unassigned',
+  expectedSeverity TINYINT UNSIGNED NULL,
+  expectedContained TINYINT UNSIGNED NULL,
+  created DATETIME NOT NULL,
+  lastSeen DATETIME NOT NULL,
+  stopped DATETIME NULL,
+  PRIMARY KEY (simulatedBotId),
+  UNIQUE KEY simulatedBot_unit (unitId),
+  UNIQUE KEY simulatedBot_name (nickname),
+  CONSTRAINT simulatedBot_unit_fk FOREIGN KEY (unitId) REFERENCES unit(unitId) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 115;
+
+#******** NEXT TIME ALSO add *****
+#update setup set dbVersion = 116;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:
 #sudo bash -c 'cd /root/taransvar/perl && perl diagnose.pl'
-
-CREATE TABLE IF NOT EXISTS demoDeviceSession (clientIp VARCHAR(45) PRIMARY KEY, sessionId INT UNSIGNED NOT NULL, participantId INT UNSIGNED NOT NULL, registeredAt DATETIME NOT NULL, sessionJson MEDIUMTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

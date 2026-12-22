@@ -160,6 +160,7 @@ bash "$SCRIPT_DIR/misc/install_tarakernel_dkms.sh" || exit 1
 # them only after the local database and TaraSec runtime are ready so the helper
 # can verify the central-server role before starting either service.
 python3 "$SCRIPT_DIR/misc/install_telemetry_workers.py" || exit 1
+bash "$SCRIPT_DIR/misc/install_pentest_config.sh" || exit 1
 
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" --sync || exit 1
@@ -191,6 +192,13 @@ if [[ "$INSTALL_HOTSPOT" == "1" ]]; then
     fi
     echo "Installing TaraSec hotspot..."
     TARASEC_HOTSPOT_REQUESTED=1 bash "$SCRIPT_DIR/hotspot/distro/install.sh" || exit 1
+fi
+
+# Gateways need a current ruleset saved for netfilter-persistent to restore at
+# boot. The hotspot installer has already applied it; this is a no-op when the
+# saved rules match the configured firewall.
+if [[ -r /etc/tarasecfw.conf ]] && grep -Eq '^[[:space:]]*IS_GATEWAY[[:space:]]*=[[:space:]]*[" ]?1[" ]?([[:space:]]|$)' /etc/tarasecfw.conf; then
+    bash "$SCRIPT_DIR/misc/install_gateway_firewall.sh" || exit 1
 fi
 
 # Keep the database small. See docs/USER_MANUAL.md.

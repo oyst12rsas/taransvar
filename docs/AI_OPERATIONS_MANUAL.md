@@ -232,6 +232,26 @@ gate chains for `SSH_PORT`. The command action exists only where commands
 are enabled (demo mode). In other modes the worker cannot run these steps, and
 the change stays with the operator.
 
+## Gateway firewall drift repairs
+
+The deployment inventory reports gateway firewall drift as `deployment:firewall_*`
+issues (hand-written SSH guard that no longer matches `/etc/tarasecfw.conf`, SSH
+open to any source although `SSH_ALLOWED_SOURCES` is set, IPv6 INPUT policy
+ACCEPT, saved rules missing or older than the settings, restore service failed,
+disabled or missing). Each has its own catalog entry (docs/ISSUES.md) with repair
+steps. The worker collects the read-only `firewall_config` diagnostic first (SSH
+and interface fields of the settings only, the guard's assertions next to the
+config values, the files that call the guard, the firewall units with their last
+journal lines, saved-rule timestamps) and `firewall_input` where the live rules
+matter. The settings file is the owner's truth: the repair changes the firewall
+and the guard, never the settings.
+
+Fixing these weaknesses is permitted. In demo mode the model proposes one command
+per assessment with its exact restore command, and each goes through command
+approvals like the VPN narrowing above. A report on one of these issues is
+answered with a correction asking for the next command, so the case is not handed
+to the owner just because a firewall change carries risk.
+
 Add this to the Flowise Response Prompt (the worker also supplies it):
 Allow action diagnostic in addition to report, procedure and reboot. For a
 diagnostic action include diagnostic as an exact name from Read-only diagnostics.
@@ -684,7 +704,10 @@ unit, including timer-driven jobs. The single "Needs intervention" dot (issues p
 app and units list) is red while the agent has an issue that is a failed service, is
 blocked, or is still unresolved a day after discovery. Its text lists them. Issues
 the agent is still working on, and resource pressure (shown by the disk, memory and
-load dots), do not turn it red.
+load dots), do not turn it red. Clicking a unit's dots lists every problem the dots
+show on hover. Viewers not logged in as admin see, in both places, only how many
+issues need intervention and that they must log in as admin for the full info. The
+operations agent's findings and the raw JSON report are admin-only as well.
 
 ## Persistent issue repair lifecycle (schema 100)
 
@@ -735,9 +758,21 @@ from `issueReport` ordered by `reportId`.
 
 ### Every case ends solved or with the owner
 
-Owner rule: a node never keeps asking the AI about the same issue. An issue the
-AI cannot finish goes to the owner, the AI is not asked about it again, and only
-the owner closes it.
+Owner rule: a node never keeps asking the AI about the same issue without
+progress. An issue the AI cannot finish goes to the owner, and only the owner
+closes it (or a fresh check that stays clear for an hour).
+
+Owner rule (2026-12-22): the AI is there to fix errors, and a fix made in the
+repository should reach every demo unit. After each upgrade to a new TaraSec
+release (a higher release number, not the nightly OS package run), the AI gets one
+fresh attempt at every case that is with the owner and still detected. The case
+stays with the owner during that attempt: no new handover and no new alert. An
+attempt that ends without a fix is recorded as `ai_retry_ended`, and the next one
+waits for the next release. Without a new release nothing changed, so there is
+no retry and no going round in circles. Demo units do this by default; production
+units only when the operator sets `"owner_case_retry_after_upgrade": true` in the
+operations agent policy. Commands still go through command approvals and rule
+packs; settled cases stay settled.
 
 - **Every assessment ends in one of three ways:** a fix with a permitted
   action (a fresh check then closes the issue), a request for one more relevant

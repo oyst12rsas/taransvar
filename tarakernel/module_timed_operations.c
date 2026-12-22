@@ -152,10 +152,16 @@ bool trafficReportToTaralinkFound(int nProcessId)
 
 void sendCheckRequests(int nProcessId)
 {
-    //For now only sending requests to check partner and IP setup after finding forwarded traffic where neither sender or receiver is own IP..
-    char *lpSendBuf = kmalloc(N_SENDBUF_SIZE, GFP_KERNEL);
-        
+    char *lpSendBuf;
     int n;
+
+    if (!pSetup->cCheckThese[0].ip)
+        return;
+
+    lpSendBuf = kmalloc(N_SENDBUF_SIZE, GFP_KERNEL);
+    if (!lpSendBuf)
+        return;  // Keep queued checks for the next poll.
+
     strcpy(lpSendBuf, "CHECK|");
         
     for (n = 0; n < C_CHECK_ARRAY_SIZE; n++)
@@ -181,8 +187,8 @@ void sendCheckRequests(int nProcessId)
 	    memset(pSetup->cCheckThese, 0, sizeof(pSetup->cCheckThese));
 
         sendMessage(nProcessId, lpSendBuf);
-        kfree(lpSendBuf);
     }
+    kfree(lpSendBuf);
 }
 
 void sendTrafficReport(void);

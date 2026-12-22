@@ -20,7 +20,7 @@ from operations_prompt import build_prompt, flowise_body, prompt_issues, validat
 from operations_tools import gateway_tools, resolve_tool, normalize_tool_reference
 from operations_reporting import local_report, stage_error
 from operations_issues import check_ssh_decoy_choice
-from operations_issues import settle as settle_issue, owner_cases, hand_to_owner, plan_tick as plan_issues
+from operations_issues import settle as settle_issue, owner_cases, hand_to_owner, plan_tick as plan_issues, mark_owner_retries, end_owner_retry
 from operations_issues import lasting_failures as lasting_service_failures
 from operations_issues import (observe as observe_issues, progress as issue_progress,
                                report as issue_report, event as issue_event,
@@ -32,7 +32,7 @@ import operations_report_evidence as report_evidence
 from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
 from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
-from operations_policy import maintenance_enabled, effective_policy
+from operations_policy import maintenance_enabled, effective_policy, experimental_enabled
 import operations_commands as command_rules
 import operations_command_flow as command_flow
 from operations_upgrade import maintain as maintain_upgrade
@@ -72,8 +72,8 @@ def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None,
                                guidance=None, diagnostic_results=None):
     """Turn a stalled warning into a visible, actionable operator handoff.
 
-    The case goes to the owner (with_owner): the AI is not asked about it again,
-    and only the owner settles it.
+    The case goes to the owner (with_owner); only the owner settles it. After an
+    upgrade to a new release the AI gets one more attempt (mark_owner_retries).
     """
     task = task_state if isinstance(task_state, dict) else {}
     # The reviewed catalog's instructions come first: the AI's own next step can be
@@ -98,6 +98,10 @@ def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None,
             summaries[name] = result if len(encoded) <= 5000 else {'summary': encoded[:5000]}
     if summaries:
         item['evidence_summary'] = summaries
+    if item.get('status') == 'with_owner':
+        # A retry on a case that is already with the owner: no new handover or alert.
+        end_owner_retry(item, time.time(), str(blocker)[:1000])
+        return
     hand_to_owner(item, time.time(), str(blocker)[:1000],
                   {'proposed_action': item.get('proposed_action'),
                    'evidence': summaries,
@@ -664,6 +668,8 @@ def main():
             state['resource_pressure'] = snapshot['resource_pressure']
             save(path, state)
             return
+        mark_owner_retries(state, now, experimental_enabled(policy)
+                           or policy.get('owner_case_retry_after_upgrade') is True)
         trigger = choose_trigger(state, policy, snapshot['resource_pressure'], failed_services, now, requested)
         state['resource_pressure'] = snapshot['resource_pressure']
         state['diagnostics'] = cached_diagnostics
