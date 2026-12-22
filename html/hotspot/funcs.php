@@ -147,53 +147,41 @@ function doLogin()
 	}*/
 	
 	
-	if (!isset($_GET["theCode"]) || (htmlspecialchars($_GET["theCode"]) != "hereIam"))
-	{
+	$szGoogleUrl = hotspotGoogleLoginUrl();
+	if ($szGoogleUrl == "")
 		print "Please login";
-		$szRows = tr(td("Username").td('<input name="name">')).
-			tr(td("Password").td('<input name="pass" type="password">'));
+	$szRows = tr(td("Username").td('<input name="name">')).
+		tr(td("Password").td('<input name="pass" type="password">'));
 
-		$szRows .= tr(td('<button type="submit">Submit</button>',2));					
-		
-		//Check if initial login
-		$cFlds = array();
+	$szRows .= tr(td('<button type="submit">Submit</button>',2));					
+	
+	//Check if initial login
+	$cFlds = array();
+	$nUsers = CDb::getString("select count(*) from radcheck",$cFlds);
+	if ($nUsers == 1 && onServer())//$_SERVER['REMOTE_ADDR'] == "127.0.0.1"))
+	{
+		$pDb = new CDb;
+		$cRec = $pDb->fetch("select username, value from radcheck",$cFlds);
 		$nUsers = CDb::getString("select count(*) from radcheck",$cFlds);
-		if ($nUsers == 1 && onServer())//$_SERVER['REMOTE_ADDR'] == "127.0.0.1"))
-		{
-			$pDb = new CDb;
-			$cRec = $pDb->fetch("select username, value from radcheck",$cFlds);
-			$nUsers = CDb::getString("select count(*) from radcheck",$cFlds);
-			$szTxt = "<br><br><b>NOTE! We have registered one test user for you.</b><br><br>
-					Username: ".$cRec["username"]."<br>
-					Password: ".$cRec["value"]."<br><br>
-					You should not give this username to others, but rather click add user to register new users.<br><br>
-					Good luck testing the system.<br><br>This message will disappear when you've registered new user. It will also only appear on this computer (and not from other computers you connect)<br>";
-			$szRows .= tr(td($szTxt,2));
-		}
-		else
-		{
-			$szLoginMsg = CDb::getString("select loginmsg from hotspotSetup", $cFlds);
-		
-			$szTxt =  "<br>".$szLoginMsg; //If you don't yet have a user name, then you can obtain one by contacting the owner of this WiFi router. You may be granted a number of MB or unlimited access for a given time."; 
-			$szRows .= tr(td($szTxt,2));
-		}
-		
-		print '<form  action="index.php?f=main_subLogin" method="post">'.table($szRows).'</form>';
-
-		//print "Wrong login!";
-		
-		
-		
-		return;//exit(0);
+		$szTxt = "<br><br><b>NOTE! We have registered one test user for you.</b><br><br>
+				Username: ".$cRec["username"]."<br>
+				Password: ".$cRec["value"]."<br><br>
+				You should not give this username to others, but rather click add user to register new users.<br><br>
+				Good luck testing the system.<br><br>This message will disappear when you've registered new user. It will also only appear on this computer (and not from other computers you connect)<br>";
+		$szRows .= tr(td($szTxt,2));
 	}
 	else
 	{
-		$_SESSION["loggedin"] = true;
-		$_SESSION["superuser"] = true;
-		print h1("Superuser login registered!");
-		print "The code is: ".htmlspecialchars($_GET["theCode"])."<br>";
-		unset($_SESSION["user"]);
+		$szLoginMsg = CDb::getString("select loginmsg from hotspotSetup", $cFlds);
+	
+		$szTxt =  "<br>".$szLoginMsg; //If you don't yet have a user name, then you can obtain one by contacting the owner of this WiFi router. You may be granted a number of MB or unlimited access for a given time."; 
+		$szRows .= tr(td($szTxt,2));
 	}
+	
+	$szForm = '<form  action="index.php?f=main_subLogin" method="post">'.table($szRows).'</form>';
+	print hotspotLoginChoices($szGoogleUrl, $szForm, request("f") == "main_subLogin");
+
+	//print "Wrong login!";
 }
 
 function createSessionAndGrantAccessTo($szName)
