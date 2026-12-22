@@ -12,6 +12,7 @@ ini_set('display_errors', '1');
 include "basics.php";
 include "genlib.php";
 include "radiuslib.php";
+include "googleLogin.php";
 include "funcs.php";
 include "funcs2.php";
 include "content.php";

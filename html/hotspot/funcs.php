@@ -149,7 +149,9 @@ function doLogin()
 	
 	if (!isset($_GET["theCode"]) || (htmlspecialchars($_GET["theCode"]) != "hereIam"))
 	{
-		print "Please login";
+		$szGoogleUrl = hotspotGoogleLoginUrl();
+		if ($szGoogleUrl == "")
+			print "Please login";
 		$szRows = tr(td("Username").td('<input name="name">')).
 			tr(td("Password").td('<input name="pass" type="password">'));
 
@@ -178,7 +180,8 @@ function doLogin()
 			$szRows .= tr(td($szTxt,2));
 		}
 		
-		print '<form  action="index.php?f=main_subLogin" method="post">'.table($szRows).'</form>';
+		$szForm = '<form  action="index.php?f=main_subLogin" method="post">'.table($szRows).'</form>';
+		print hotspotLoginChoices($szGoogleUrl, $szForm, request("f") == "main_subLogin");
 
 		//print "Wrong login!";
 		
