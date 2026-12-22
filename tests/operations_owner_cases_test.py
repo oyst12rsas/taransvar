@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
-from operations_issues import observe, progress, report, settle, owner_cases, ai_eligible, NO_PROGRESS_LIMIT, AI_ROUND_CEILING
+from operations_issues import (observe, progress, report, settle, owner_cases, ai_eligible, mark_owner_retries,
+                               NO_PROGRESS_LIMIT, AI_ROUND_CEILING)
 from operations_schedule import choose_issue
 from operations_manual import sync
 import operations_manual
@@ -181,6 +182,80 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertEqual(item['history'][-1]['detail']['diagnostics'], ['firewall_input'])
         self.assertIsNone(choose_issue(self.state, 10 ** 9, requested=True))
         self.assertTrue(settle(self.state, KEY, 500))
+
+class OwnerCaseRetryTests(unittest.TestCase):
+    """Owner rule (2026-12-22): a fix in the repository reaches owner cases after the next upgrade."""
+    def setUp(self):
+        self.state = {'update_facts': {'release': 50}}
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=10)
+        assess(self.state, 'reported', 100)
+        self.item = lambda: self.state['issues'][KEY]
+        mark_owner_retries(self.state, 110, allowed=True)                   # records release 50
+
+    def upgrade(self, release, now, allowed=True):
+        self.state['update_facts'] = {'release': release}
+        mark_owner_retries(self.state, now, allowed)
+
+    def test_no_retry_without_a_new_release(self):
+        for now in (200, 10 ** 6, 10 ** 7):
+            mark_owner_retries(self.state, now, allowed=True)
+            self.assertFalse(ai_eligible(self.item()))
+            self.assertIsNone(choose_issue(self.state, now))
+        self.state['update_facts'] = {'release': 50, 'last_update_at': 10 ** 7}   # nightly OS packages only
+        mark_owner_retries(self.state, 10 ** 7, allowed=True)
+        self.assertFalse(ai_eligible(self.item()))
+
+    def test_production_units_retry_only_if_the_operator_chose_it(self):
+        self.upgrade(51, 1000, allowed=False)
+        self.assertFalse(ai_eligible(self.item()))
+        self.assertIsNone(choose_issue(self.state, 1000, requested=True))
+
+    def test_one_attempt_per_release_and_the_case_stays_with_the_owner(self):
+        handed = self.item()['handed_at']
+        self.upgrade(51, 1000)
+        self.assertTrue(ai_eligible(self.item()))
+        self.assertEqual(self.item()['history'][-1]['kind'], 'ai_retry_after_upgrade')
+        self.assertEqual(choose_issue(self.state, 1000), KEY)
+        assess(self.state, 'command_executed', 1000, argv=['/usr/bin/true'])
+        self.assertEqual((self.item()['status'], self.item()['handed_at']), ('with_owner', handed))
+        self.assertEqual(self.item()['next_action_at'], 1900)                 # keeps working on it
+        assess(self.state, 'reported', 1900)
+        item = self.item()
+        self.assertEqual((item['status'], item['handed_at']), ('with_owner', handed))
+        self.assertEqual(item['history'][-1]['kind'], 'ai_retry_ended')
+        self.assertIsNone(item['next_action_at'])
+        self.assertNotIn('ai_reports', item)
+        self.assertEqual(sum(e['kind'] == 'handed_to_owner' for e in item['history']), 1)
+        self.upgrade(51, 5000)                                               # same release: no circling
+        self.assertFalse(ai_eligible(self.item()))
+        self.upgrade(52, 6000)
+        self.assertTrue(ai_eligible(self.item()))
+
+    def test_open_issues_come_before_owner_case_retries(self):
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed',
+                                        'other.service': 'Other failed'}, now=1000)
+        self.upgrade(51, 1000)
+        self.assertEqual(choose_issue(self.state, 1000), 'service:other.service')
+
+    def test_no_retry_once_the_check_no_longer_finds_it_or_the_owner_settled_it(self):
+        observe(self.state, 'service', {}, now=200)
+        self.upgrade(51, 1000)
+        self.assertFalse(ai_eligible(self.item()))
+        self.assertTrue(settle(self.state, KEY, 1100))
+        self.upgrade(52, 1200)
+        self.assertEqual(self.item()['status'], 'settled')
+        self.assertFalse(ai_eligible(self.item()))
+
+    def test_evidence_escalation_during_a_retry_is_not_a_new_handover(self):
+        import operations_agent as agent
+        self.upgrade(51, 1000)
+        agent.escalate_issue_to_operator(self.item(), 'No progress after collecting firewall_input',
+                                         {}, ['firewall_input'])
+        item = self.item()
+        self.assertEqual(item['history'][-1]['kind'], 'ai_retry_ended')
+        self.assertEqual(sum(e['kind'] == 'handed_to_owner' for e in item['history']), 1)
+        self.assertFalse(ai_eligible(item))
+
 
 if __name__ == '__main__':
     unittest.main()

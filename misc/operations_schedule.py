@@ -120,7 +120,9 @@ def choose_issue(state, now, requested=False):
         # Upgrade existing state without assessing its oldest issue once again.
         previous = (state.get('last_assessment_checked_at', 0)
                     if not state.get('fair_issue_queue') and state.get('active_issue_key') == item['key'] else 0)
-        return (item.get('last_assessed_at', previous), item['discovered_at'], item['key'])
+        # Open work comes before retries of cases that are with the owner.
+        return (item.get('status') == 'with_owner', item.get('last_assessed_at', previous),
+                item['discovered_at'], item['key'])
     return min(candidates, key=priority)['key'] if candidates else None
 
 
@@ -142,5 +144,5 @@ def activate_issue(state, key):
 
 def mark_issue_assessed(state, now):
     item = state.get('issues', {}).get(state.get('active_issue_key'))
-    if item and item['status'] not in ('solved', 'with_owner', 'settled'):
+    if item and item['status'] not in ('solved', 'settled'):
         item['last_assessed_at'] = now

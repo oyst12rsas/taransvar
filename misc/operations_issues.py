@@ -18,8 +18,15 @@ REPORT_HISTORY_BYTES = 12000
 REPORT_ISSUE_BYTES = 40000
 AI_ACTION = 'send_inhouse_ai'
 # Every case ends solved or with the owner (a human). "with_owner": the AI could
-# not take it further, so it is the owner's; the AI is not asked about it again.
-# A fresh complete check that stays clear for an hour closes it automatically.
+# not take it further, so it is the owner's. A fresh complete check that stays
+# clear for an hour closes it automatically.
+# Owner rule (2026-12-22): the AI is there to fix errors, and a fix made in the
+# repository should reach every demo unit. So after each upgrade to a new TaraSec
+# release, the AI gets one fresh attempt at every case that is with the owner and
+# still detected (production units only if the operator opts in). Without a new
+# release nothing changed, so there is no retry: no circling. The case stays with
+# the owner meanwhile (no new handover, no new alert); commands still go through
+# command approvals and rule packs.
 # "settled": the owner marked an active issue settled. If it returns, it is a
 # new issue with a new incarnation and its own history.
 OWNER_STATES = ('with_owner', 'settled')
@@ -49,9 +56,54 @@ WAITING_FOR_RESULT = ('command_executed', 'procedure_ok', 'resource_ok', 'awaiti
 def ai_eligible(item):
     """Issues the issue catalog leaves to the AI; issues from before the catalog count too.
 
-    Issues with the owner, or settled by the owner, are never the AI's.
+    Settled issues are never the AI's. Issues with the owner are the AI's again only
+    while mark_owner_retries() allows it (demo units).
     """
-    return item.get('action', AI_ACTION) == AI_ACTION and item.get('status') not in OWNER_STATES
+    if item.get('action', AI_ACTION) != AI_ACTION or item.get('status') == 'settled':
+        return False
+    return item.get('status') != 'with_owner' or item.get('ai_retry') is True
+
+
+def mark_owner_retries(state, now, allowed):
+    """After an upgrade to a new release, give the AI one attempt at each owner case. Each tick.
+
+    owner_release is the release the case was last with the owner under; the first
+    tick after a handover records it. Only a higher release (new code from the
+    repository) starts a retry; OS package runs do not.
+    """
+    release = (state.get('update_facts') or {}).get('release')
+    release = release if type(release) is int else None
+    for item in state.get('issues', {}).values():
+        if item.get('status') != 'with_owner' or item.get('action', AI_ACTION) != AI_ACTION:
+            item.pop('ai_retry', None)
+            continue
+        if not allowed:
+            if item.pop('ai_retry', None):
+                item['next_action_at'] = None
+            continue
+        if release is None or item.get('ai_retry'):
+            continue
+        known = item.get('owner_release')
+        if type(known) is not int:
+            item['owner_release'] = release
+        elif release > known and item.get('detected', True) is not False:
+            item.update(ai_retry=True, owner_release=release, next_action_at=now)
+            event(item, 'ai_retry_after_upgrade', now, {'release': release})
+
+
+def _reset_attempt(item):
+    import operations_evidence
+    for field in ('ai_rounds', 'ai_reports', 'ai_idle_rounds'):
+        item.pop(field, None)
+    operations_evidence.forget(item)
+
+
+def end_owner_retry(item, now, reason):
+    """A retry on an owner case ended without a fix: it stays with the owner until the next release."""
+    _reset_attempt(item)
+    item.pop('ai_retry', None)
+    item['next_action_at'] = None
+    event(item, 'ai_retry_ended', now, {'reason': str(reason)[:600]})
 
 
 def new_issue(identity, description, now, category, note=None):
@@ -67,6 +119,11 @@ def hand_to_owner(item, now, reason, detail=None):
     reason = str(reason or 'The AI could not take this further.')[:1000]
     item.update(status='with_owner', handed_at=now, owner_note=reason, blocker=reason,
                 next_action_at=None, detected=item.get('detected', True))
+    # A retry after a later release starts with fresh round and evidence counters,
+    # and the release it was handed over under is recorded on the next tick.
+    _reset_attempt(item)
+    for field in ('ai_retry', 'owner_release'):
+        item.pop(field, None)
     event(item, 'handed_to_owner', now, dict(detail or {}, reason=reason))
 
 
@@ -302,7 +359,7 @@ def observe(state, category, findings, now=None, complete=True):
             item = issues[identity] = new_issue(identity, description, now, category,
                                                 'Found again after the owner settled it: ' + description)
         elif item['status'] == 'solved' and now - item.get('closed_by_update_at', -10 ** 12) < CAME_BACK_DAYS * 86400:
-            # An update fixed it and it is back: the AI is not asked about it again.
+            # An update fixed it and it is back: it goes to the owner (retried after the next release).
             item.update(solved_at=None, detected=True)
             hand_to_owner(item, now, 'It returned within seven days after a verified recovery.')
         elif item['status'] == 'solved':
@@ -581,6 +638,24 @@ def progress(state, now=None):
         if item['status'] == 'solved' or item.get('progress_fingerprint') == digest or not ai_eligible(item):
             continue
         selected = state.get('active_issue_key') in (None, item['key'])
+        if item['status'] == 'with_owner':
+            # A retry on an owner case: only its own assessment counts, and it stays
+            # with the owner until a fresh check clears it or the owner settles it.
+            if state.get('active_issue_key') != item['key']:
+                continue
+            item['progress_fingerprint'] = digest
+            reason = handoff_reason(item, status, state.get('decision_feedback'), round_steps(state))
+            if decision.get('argv'):
+                item['commands'] = decision['argv']
+            if reason:
+                item['ai_last_reason'] = str(state.get('summary') or '')[:1000]
+                event(item, 'progress', now, detail)
+                end_owner_retry(item, now, reason)
+            else:
+                item['checked_at'] = now
+                item['next_action_at'] = now + 900
+                event(item, 'progress', now, detail)
+            continue
         item['progress_fingerprint'] = digest
         if selected and state.get('active_issue_key') == item['key']:
             reason = handoff_reason(item, status, state.get('decision_feedback'), round_steps(state))
@@ -631,7 +706,7 @@ def report(state, acknowledgements=None):
             'blocked': 'Progress is blocked; the recorded reason must be addressed.',
             'verification_pending': 'An action returned success; recovery has not yet been verified.',
             'solved': 'A fresh check no longer detected this condition.',
-            'with_owner': 'The AI could not take this further; it is with the owner. A fresh check that stays clear for an hour closes it automatically.',
+            'with_owner': 'The AI could not take this further; it is with the owner. After each upgrade to a new release the AI tries it again (demo units). A fresh check that stays clear for an hour closes it automatically.',
             'settled': 'The owner settled it. If its check finds the problem again, that is a new issue.'}.get(item['status'], 'Unknown lifecycle state.')
         public['verification_needed'] = {
             'service': 'Recheck ' + item['key'].split(':', 1)[1] + ' and confirm it is no longer failed.',

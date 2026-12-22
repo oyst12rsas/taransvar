@@ -758,9 +758,21 @@ from `issueReport` ordered by `reportId`.
 
 ### Every case ends solved or with the owner
 
-Owner rule: a node never keeps asking the AI about the same issue. An issue the
-AI cannot finish goes to the owner, the AI is not asked about it again, and only
-the owner closes it.
+Owner rule: a node never keeps asking the AI about the same issue without
+progress. An issue the AI cannot finish goes to the owner, and only the owner
+closes it (or a fresh check that stays clear for an hour).
+
+Owner rule (2026-12-22): the AI is there to fix errors, and a fix made in the
+repository should reach every demo unit. After each upgrade to a new TaraSec
+release (a higher release number, not the nightly OS package run), the AI gets one
+fresh attempt at every case that is with the owner and still detected. The case
+stays with the owner during that attempt: no new handover and no new alert. An
+attempt that ends without a fix is recorded as `ai_retry_ended`, and the next one
+waits for the next release. Without a new release nothing changed, so there is
+no retry and no going round in circles. Demo units do this by default; production
+units only when the operator sets `"owner_case_retry_after_upgrade": true` in the
+operations agent policy. Commands still go through command approvals and rule
+packs; settled cases stay settled.
 
 - **Every assessment ends in one of three ways:** a fix with a permitted
   action (a fresh check then closes the issue), a request for one more relevant
