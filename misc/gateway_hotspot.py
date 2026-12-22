@@ -115,9 +115,20 @@ def check_path(c):
             raise RuntimeError('SSH return path changed')
 
 
+def portal_status(attempts=6):
+    # ndsctl exits 4 while another ndsctl call holds its lock. Only that is
+    # retried, and for less time than the forwarding lease lasts.
+    for attempt in range(attempts):
+        result = run('ndsctl', 'status', check=False, timeout=5)
+        if result.returncode != 4 or attempt == attempts - 1:
+            result.check_returncode()
+            return result.stdout
+        time.sleep(1)
+
+
 def health(c):
     check_path(c)
-    if c['wifi'] not in run('ndsctl', 'status', timeout=5).stdout:
+    if c['wifi'] not in portal_status():
         raise RuntimeError('Portal is not serving this interface')
     if c['address'] not in run('ip', '-4', 'addr', 'show', 'dev', c['wifi']).stdout.split():
         raise RuntimeError('Hotspot address is missing')

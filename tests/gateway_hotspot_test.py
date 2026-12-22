@@ -97,5 +97,20 @@ class Gateway(unittest.TestCase):
                 self.assertEqual(r.returncode, code)
 
 
+class PortalStatusTest(unittest.TestCase):
+    def status(self, *codes):
+        results = [subprocess.CompletedProcess(['ndsctl'], c, stdout='wlan-test') for c in codes]
+        with patch.object(g, 'run', side_effect=results) as run, patch.object(g.time, 'sleep'):
+            try:
+                return g.portal_status(attempts=3), run.call_count
+            except subprocess.CalledProcessError as error:
+                return error.returncode, run.call_count
+
+    def test_busy_is_retried_but_failures_are_not(self):
+        self.assertEqual(self.status(4, 4, 0), ('wlan-test', 3))
+        self.assertEqual(self.status(4, 4, 4), (4, 3))
+        self.assertEqual(self.status(1), (1, 1))
+
+
 if __name__ == '__main__':
     unittest.main()

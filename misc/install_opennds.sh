@@ -283,6 +283,14 @@ walledgarden_fqdn_list tarasec.org accounts.google.com oauth2.googleapis.com www
 walledgarden_port_list 443
 EOF
 
+    # openNDS 10.x compares version parts separately and so rejects the newer
+    # libmicrohttpd 1.0.0 as older than 0.9.71. Override that only for 1.x.
+    MHD_VERSION="$(python3 -c 'import ctypes; m = ctypes.CDLL("libmicrohttpd.so.12"); m.MHD_get_version.restype = ctypes.c_char_p; print(m.MHD_get_version().decode())' 2>/dev/null || true)"
+    if [[ "$MHD_VERSION" =~ ^[1-9][0-9]*\. ]]; then
+        echo "    option use_outdated_mhd '1'" >> /etc/config/opennds
+        echo "use_outdated_mhd 1" >> /etc/opennds/opennds.conf
+    fi
+
     # dnsmasq reads nftset directives only when its process starts. Cycle only
     # the hotspot connection, and only when the generated mapping changed.
     # Existing Wi-Fi clients must reconnect after this one-time configuration.
