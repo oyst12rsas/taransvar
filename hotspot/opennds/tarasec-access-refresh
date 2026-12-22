@@ -157,7 +157,10 @@ if command -v ndsctl >/dev/null 2>&1 && [ -x "$ACCESS_CHECKER" ]; then
         done < <(python3 - "$NDS_TMP" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding='utf-8') as f:
-    data = json.load(f)
+    # openNDS may include unescaped control bytes in client metadata (for
+    # example a malformed hostname). Its own JSON is then rejected by the
+    # strict Python decoder even though the clients map is otherwise usable.
+    data = json.load(f, strict=False)
 for mac, client in data.get('clients', {}).items():
     print(f"{mac}\t{client.get('ip','')}\t{client.get('state','')}")
 PY
