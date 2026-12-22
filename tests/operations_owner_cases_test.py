@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
-from operations_issues import observe, progress, report, settle, owner_cases, ai_eligible, NO_PROGRESS_LIMIT, AI_ROUND_CEILING
+from operations_issues import (observe, progress, report, settle, owner_cases, ai_eligible, mark_owner_retries,
+                               NO_PROGRESS_LIMIT, AI_ROUND_CEILING, OWNER_RETRY_SECONDS)
 from operations_schedule import choose_issue
 from operations_manual import sync
 import operations_manual
@@ -181,6 +182,62 @@ class OwnerCaseTests(unittest.TestCase):
         self.assertEqual(item['history'][-1]['detail']['diagnostics'], ['firewall_input'])
         self.assertIsNone(choose_issue(self.state, 10 ** 9, requested=True))
         self.assertTrue(settle(self.state, KEY, 500))
+
+class OwnerCaseRetryTests(unittest.TestCase):
+    """Owner rule (2026-12-22): on demo units the AI keeps trying cases that are with the owner."""
+    def setUp(self):
+        self.state = {}
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=10)
+        assess(self.state, 'reported', 100)
+        self.item = lambda: self.state['issues'][KEY]
+        self.due = 100 + OWNER_RETRY_SECONDS
+
+    def test_production_units_leave_owner_cases_to_the_owner(self):
+        mark_owner_retries(self.state, self.due, allowed=False)
+        self.assertFalse(ai_eligible(self.item()))
+        self.assertIsNone(choose_issue(self.state, self.due, requested=True))
+
+    def test_demo_unit_retries_after_the_interval_and_the_case_stays_with_the_owner(self):
+        mark_owner_retries(self.state, self.due - 1, allowed=True)
+        self.assertTrue(ai_eligible(self.item()))
+        self.assertIsNone(choose_issue(self.state, self.due - 1))           # not due yet
+        self.assertEqual(choose_issue(self.state, self.due), KEY)
+        handed = self.item()['handed_at']
+        assess(self.state, 'command_executed', self.due, argv=['/usr/bin/true'])
+        self.assertEqual((self.item()['status'], self.item()['handed_at']), ('with_owner', handed))
+        self.assertEqual(self.item()['next_action_at'], self.due + 900)   # keeps working on it
+        assess(self.state, 'reported', self.due + 900)
+        item = self.item()
+        self.assertEqual((item['status'], item['handed_at']), ('with_owner', handed))
+        self.assertEqual(item['history'][-1]['kind'], 'ai_retry_ended')
+        self.assertEqual(item['next_action_at'], self.due + 900 + OWNER_RETRY_SECONDS)
+        self.assertNotIn('ai_reports', item)
+        self.assertEqual(sum(e['kind'] == 'handed_to_owner' for e in item['history']), 1)
+
+    def test_open_issues_come_before_owner_case_retries(self):
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed',
+                                        'other.service': 'Other failed'}, now=self.due)
+        mark_owner_retries(self.state, self.due, allowed=True)
+        self.assertEqual(choose_issue(self.state, self.due), 'service:other.service')
+
+    def test_no_retry_once_the_check_no_longer_finds_it_or_the_owner_settled_it(self):
+        observe(self.state, 'service', {}, now=200)
+        mark_owner_retries(self.state, self.due, allowed=True)
+        self.assertFalse(ai_eligible(self.item()))
+        observe(self.state, 'service', {'tarasec-node-firewall.service': 'Firewall service failed'}, now=300)
+        self.assertTrue(settle(self.state, KEY, 400))
+        mark_owner_retries(self.state, self.due, allowed=True)
+        self.assertNotEqual(self.item()['status'], 'with_owner')
+
+    def test_evidence_escalation_during_a_retry_is_not_a_new_handover(self):
+        import operations_agent as agent
+        mark_owner_retries(self.state, self.due, allowed=True)
+        agent.escalate_issue_to_operator(self.item(), 'No progress after collecting firewall_input',
+                                         {}, ['firewall_input'])
+        item = self.item()
+        self.assertEqual(item['history'][-1]['kind'], 'ai_retry_ended')
+        self.assertEqual(sum(e['kind'] == 'handed_to_owner' for e in item['history']), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

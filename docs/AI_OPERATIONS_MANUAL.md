@@ -738,9 +738,17 @@ from `issueReport` ordered by `reportId`.
 
 ### Every case ends solved or with the owner
 
-Owner rule: a node never keeps asking the AI about the same issue. An issue the
-AI cannot finish goes to the owner, the AI is not asked about it again, and only
-the owner closes it.
+Owner rule: a node never keeps asking the AI about the same issue without
+progress. An issue the AI cannot finish goes to the owner, and only the owner
+closes it (or a fresh check that stays clear for an hour).
+
+Owner rule (2026-12-22): the AI is there to fix errors. On **demo** units it keeps
+trying a case that is with the owner: every 6 hours (`OWNER_RETRY_SECONDS`), after
+open issues, for as long as the same issue key is still detected and the owner has
+not settled it. The case stays with the owner during a retry: no new handover and
+no new alert. A retry that ends without a fix is recorded as `ai_retry_ended` and
+the next one is 6 hours later. Commands still go through command approvals and
+rule packs. Production units leave owner cases to the owner.
 
 - **Every assessment ends in one of three ways:** a fix with a permitted
   action (a fresh check then closes the issue), a request for one more relevant
