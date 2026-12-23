@@ -274,20 +274,8 @@ def annotate(state, catalog, roles):
             item['catalog_escalated'] = True
         else:
             item.pop('catalog_escalated', None)
-        if (item.get('status') == 'with_owner' and previous_entry != result['entry']
-                and action == AI):
-            # A newly specific catalog entry can add evidence or a repair path
-            # that did not exist when this issue was handed to the owner. Give
-            # the configured AI one fresh attempt using that reviewed guidance.
-            from operations_issues import event
-            now = time.time()
-            item.update(status='open', next_action_at=now, blocker=None)
-            for field in ('owner_note', 'handed_at', 'proposed_action', 'evidence_summary'):
-                item.pop(field, None)
-            for field in ('ai_rounds', 'ai_idle_rounds', 'ai_tried'):
-                item.pop(field, None)
-            operations_evidence.forget(item)
-            event(item, 'reopened', now, 'Updated issue guidance enables a new automatic assessment.')
+        # The worker evaluates changed guidance under the same owner retry
+        # policy as upgrades. Annotation alone must never remove a handoff.
         item['action'] = action
         item['catalog_entry'] = result['entry']
         item['severity'] = result['severity']

@@ -196,6 +196,104 @@ class OwnerCaseRetryTests(unittest.TestCase):
         self.state['update_facts'] = {'release': release}
         mark_owner_retries(self.state, now, allowed)
 
+    def test_guidance_change_keeps_handoff_and_does_not_repeat(self):
+        from operations_issues import end_owner_retry
+        from operations_issue_catalog import annotate
+        from operations_agent import owner_retry_inputs
+        entry = {'title': 'Test', 'origin': 'local', 'action': 'send_inhouse_ai',
+                 'handling': 'check logs', 'evidence': ['firewall_config']}
+        catalog = {'meta': {}, 'entries': {'service:*': entry}}
+        inputs = lambda item: owner_retry_inputs(item, catalog, [], {}, {}, None)
+        annotate(self.state, catalog, [])
+        mark_owner_retries(self.state, 120, True, inputs)
+        handed = self.item()['handed_at']
+        entry['handling'] = 'compare guard assertions'
+        annotate(self.state, catalog, [])
+        mark_owner_retries(self.state, 130, True, inputs)
+        self.assertEqual(choose_issue(self.state, 130), KEY)
+        self.assertEqual(self.item()['status'], 'with_owner')
+        self.assertEqual(self.item()['handed_at'], handed)
+        self.assertEqual(self.item()['history'][-1]['kind'], 'ai_retry_inputs_changed')
+        end_owner_retry(self.item(), 140, 'no progress')
+        for text in ('compare guard assertions', 'check logs', 'compare guard assertions'):
+            entry['handling'] = text
+            mark_owner_retries(self.state, 150, True, inputs)
+            self.assertFalse(ai_eligible(self.item()))
+        catalog['entries'][KEY] = dict(entry)
+        annotate(self.state, catalog, [])
+        mark_owner_retries(self.state, 160, False, inputs)
+        self.assertEqual(self.item()['status'], 'with_owner')
+        self.assertFalse(ai_eligible(self.item()))
+        mark_owner_retries(self.state, 170, True, inputs)
+        self.assertTrue(ai_eligible(self.item()))
+
+    def test_only_relevant_evidence_changes_count(self):
+        from operations_agent import owner_retry_inputs
+        from operations_issues import end_owner_retry
+        catalog = {'entries': {KEY: {'title': 'Guard', 'origin': 'local', 'handling': 'compare',
+                                    'action': 'send_inhouse_ai', 'evidence': ['firewall_config']}}}
+        cache = {}
+        inputs = lambda item: owner_retry_inputs(item, catalog, [], {}, cache, None)
+        mark_owner_retries(self.state, 120, True, inputs)
+        cache['gateway_startup'] = {'result': {'available': True}}
+        mark_owner_retries(self.state, 125, True, inputs)
+        self.assertFalse(ai_eligible(self.item()))
+        guard = {'ssh_guard': {'assertions': ['private-marker']}, 'journal': 'old'}
+        cache['firewall_config'] = {'result': guard}
+        mark_owner_retries(self.state, 130, True, inputs)
+        self.assertTrue(ai_eligible(self.item()))
+        self.assertNotIn('private-marker', json.dumps(self.item()))
+        self.assertNotIn('owner_inputs', json.dumps(report(self.state)))
+        end_owner_retry(self.item(), 135, 'no progress')
+        cache.clear()
+        mark_owner_retries(self.state, 140, True, inputs)
+        guard['journal'] = 'new'
+        cache['firewall_config'] = {'checked_at': 150, 'result': guard}
+        mark_owner_retries(self.state, 150, True, inputs)
+        self.assertFalse(ai_eligible(self.item()))
+        guard['ssh_guard']['assertions'] = ['changed']
+        mark_owner_retries(self.state, 160, True, inputs)
+        self.assertTrue(ai_eligible(self.item()))
+        self.item()['detected'] = False
+        mark_owner_retries(self.state, 170, True, inputs)
+        self.assertFalse(ai_eligible(self.item()))
+
+    def test_owner_probe_is_scoped_and_throttled(self):
+        from unittest.mock import patch
+        from operations_agent import refresh_owner_evidence
+        entry = {'title': 'Guard', 'origin': 'local', 'handling': 'compare',
+                 'action': 'send_inhouse_ai', 'evidence': ['firewall_config', 'package_updates']}
+        catalog = {'entries': {KEY: entry}}
+        self.item()['action'] = 'send_inhouse_ai'
+        with patch('operations_agent.diagnose', return_value={'available': True}) as probe:
+            refresh_owner_evidence(self.state, catalog, [], {'auto_evidence': False}, {}, 1000)
+            probe.assert_not_called()
+            refresh_owner_evidence(self.state, catalog, [], {}, {}, 1000)
+            refresh_owner_evidence(self.state, catalog, [], {}, {}, 1600)
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(probe.call_args.args[0], 'firewall_config')
+            self.item()['action'] = 'send_to_owner'
+            refresh_owner_evidence(self.state, catalog, [], {}, {}, 2100)
+            self.assertEqual(probe.call_count, 1)
+
+    def test_new_command_permission_and_partial_inventory(self):
+        from types import SimpleNamespace
+        from operations_agent import owner_retry_inputs
+        registry = SimpleNamespace(rules=[], record={})
+        catalog = {'entries': {}, 'unknown_action': 'send_inhouse_ai'}
+        self.item()['commands'] = ['/bin/true']
+        inputs = lambda item: owner_retry_inputs(item, catalog, [], {}, {}, registry)
+        self.state['update_facts']['installed_code'] = 'v1'
+        mark_owner_retries(self.state, 120, True, inputs)
+        del self.state['update_facts']['installed_code']
+        mark_owner_retries(self.state, 130, True, inputs)
+        self.assertFalse(ai_eligible(self.item()))
+        from unittest.mock import patch
+        with patch('operations_agent.command_rules.evaluate', return_value=('run', None)):
+            mark_owner_retries(self.state, 140, True, inputs)
+        self.assertTrue(ai_eligible(self.item()))
+
+
     def test_no_retry_without_a_new_release(self):
         for now in (200, 10 ** 6, 10 ** 7):
             mark_owner_retries(self.state, now, allowed=True)
