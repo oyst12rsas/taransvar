@@ -256,6 +256,34 @@ class OwnerCaseRetryTests(unittest.TestCase):
         self.assertEqual(sum(e['kind'] == 'handed_to_owner' for e in item['history']), 1)
         self.assertFalse(ai_eligible(item))
 
+    def test_new_code_within_the_same_release_is_an_upgrade_too(self):
+        self.state['update_facts'] = {'release': 50, 'installed_code': 'aaaa'}
+        mark_owner_retries(self.state, 1000, allowed=True)                 # the older rule's record carries over
+        self.assertFalse(ai_eligible(self.item()))
+        self.state['update_facts'] = {'release': 50, 'installed_code': 'bbbb'}
+        mark_owner_retries(self.state, 2000, allowed=True)
+        self.assertTrue(ai_eligible(self.item()))
+        assess(self.state, 'reported', 2000)
+        mark_owner_retries(self.state, 3000, allowed=True)                 # same code: no circling
+        self.assertFalse(ai_eligible(self.item()))
+
+    def test_update_facts_fingerprint_the_installed_component_revisions(self):
+        import json, tempfile
+        import operations_upgrade as upgrade
+        with tempfile.TemporaryDirectory() as directory:
+            files = {upgrade.MANAGED_STATE: Path(directory) / 'state.json',
+                     upgrade.SOFTWARE: Path(directory) / 'software.json'}
+            files[upgrade.MANAGED_STATE].write_text('{}')
+            def facts(revision):
+                files[upgrade.SOFTWARE].write_text(json.dumps({'version': 13, 'components': {
+                    'operations': {'installed_version': 13, 'installed_revision': revision},
+                    'runtime': {'installed_version': 13, 'installed_revision': 'r1'}}}))
+                return upgrade.update_facts(lambda path: files[path], 10 ** 6)
+            first, again, other = facts('abc'), facts('abc'), facts('def')
+        self.assertEqual(first['release'], 13)
+        self.assertEqual(first['installed_code'], again['installed_code'])
+        self.assertNotEqual(first['installed_code'], other['installed_code'])
+
 
 if __name__ == '__main__':
     unittest.main()

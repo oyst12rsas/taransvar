@@ -763,12 +763,13 @@ progress. An issue the AI cannot finish goes to the owner, and only the owner
 closes it (or a fresh check that stays clear for an hour).
 
 Owner rule (2026-12-22): the AI is there to fix errors, and a fix made in the
-repository should reach every demo unit. After each upgrade to a new TaraSec
-release (a higher release number, not the nightly OS package run), the AI gets one
+repository should reach every demo unit. After each upgrade that installs new TaraSec
+code (a new release, or new source revisions of its components, as recorded in
+`/var/lib/tarasec/upgrade/software.json`; not the nightly OS package run), the AI gets one
 fresh attempt at every case that is with the owner and still detected. The case
 stays with the owner during that attempt: no new handover and no new alert. An
 attempt that ends without a fix is recorded as `ai_retry_ended`, and the next one
-waits for the next release. Without a new release nothing changed, so there is
+waits for the next upgrade with new code. Without new code nothing changed, so there is
 no retry and no going round in circles. Demo units do this by default; production
 units only when the operator sets `"owner_case_retry_after_upgrade": true` in the
 operations agent policy. Commands still go through command approvals and rule

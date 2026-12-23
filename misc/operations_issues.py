@@ -21,12 +21,13 @@ AI_ACTION = 'send_inhouse_ai'
 # not take it further, so it is the owner's. A fresh complete check that stays
 # clear for an hour closes it automatically.
 # Owner rule (2026-12-22): the AI is there to fix errors, and a fix made in the
-# repository should reach every demo unit. So after each upgrade to a new TaraSec
-# release, the AI gets one fresh attempt at every case that is with the owner and
-# still detected (production units only if the operator opts in). Without a new
-# release nothing changed, so there is no retry: no circling. The case stays with
-# the owner meanwhile (no new handover, no new alert); commands still go through
-# command approvals and rule packs.
+# repository should reach every demo unit. So after each upgrade that installs new
+# TaraSec code (a new release, or new source revisions of its components), the AI
+# gets one fresh attempt at every case that is with the owner and still detected
+# (production units only if the operator opts in). Without new code nothing
+# changed, so there is no retry: no circling. The case stays with the owner
+# meanwhile (no new handover, no new alert); commands still go through command
+# approvals and rule packs.
 # "settled": the owner marked an active issue settled. If it returns, it is a
 # new issue with a new incarnation and its own history.
 OWNER_STATES = ('with_owner', 'settled')
@@ -65,14 +66,16 @@ def ai_eligible(item):
 
 
 def mark_owner_retries(state, now, allowed):
-    """After an upgrade to a new release, give the AI one attempt at each owner case. Each tick.
+    """After an upgrade installs new code, give the AI one attempt at each owner case. Each tick.
 
-    owner_release is the release the case was last with the owner under; the first
-    tick after a handover records it. Only a higher release (new code from the
-    repository) starts a retry; OS package runs do not.
+    owner_code is the installed code the case was last with the owner under (release
+    and component source revisions); the first tick after a handover records it. Only
+    a change (new code from the repository) starts a retry; OS package runs do not.
     """
-    release = (state.get('update_facts') or {}).get('release')
-    release = release if type(release) is int else None
+    facts = state.get('update_facts') or {}
+    release = facts.get('release') if type(facts.get('release')) is int else None
+    code = facts.get('installed_code') if isinstance(facts.get('installed_code'), str) else None
+    installed = None if release is None and code is None else str(release) + ':' + str(code)
     for item in state.get('issues', {}).values():
         if item.get('status') != 'with_owner' or item.get('action', AI_ACTION) != AI_ACTION:
             item.pop('ai_retry', None)
@@ -81,14 +84,18 @@ def mark_owner_retries(state, now, allowed):
             if item.pop('ai_retry', None):
                 item['next_action_at'] = None
             continue
-        if release is None or item.get('ai_retry'):
+        if installed is None or item.get('ai_retry'):
             continue
-        known = item.get('owner_release')
-        if type(known) is not int:
-            item['owner_release'] = release
-        elif release > known and item.get('detected', True) is not False:
-            item.update(ai_retry=True, owner_release=release, next_action_at=now)
+        known = item.pop('owner_release', None)   # set by the first version of this rule
+        known = item.get('owner_code') or (str(known) + ':' + str(code) if type(known) is int else None)
+        if known is None or (known == str(release) + ':None' and code is not None):
+            # First record, or the first record that includes the code fingerprint.
+            item['owner_code'] = installed
+        elif known != installed and item.get('detected', True) is not False:
+            item.update(ai_retry=True, owner_code=installed, next_action_at=now)
             event(item, 'ai_retry_after_upgrade', now, {'release': release})
+        else:
+            item['owner_code'] = known
 
 
 def _reset_attempt(item):
@@ -122,7 +129,7 @@ def hand_to_owner(item, now, reason, detail=None):
     # A retry after a later release starts with fresh round and evidence counters,
     # and the release it was handed over under is recorded on the next tick.
     _reset_attempt(item)
-    for field in ('ai_retry', 'owner_release'):
+    for field in ('ai_retry', 'owner_release', 'owner_code'):
         item.pop(field, None)
     event(item, 'handed_to_owner', now, dict(detail or {}, reason=reason))
 
