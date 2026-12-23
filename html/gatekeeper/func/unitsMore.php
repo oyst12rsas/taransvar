@@ -120,7 +120,10 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null, ?array $inter
             }
         }
         $intervention = $intervention ?? unitInterventionReasons($status);
-        if ($intervention) addUnitIssue($issues, 'red', 'Needs intervention', implode(' | ', $intervention));
+        if ($intervention) {
+            addUnitIssue($issues, 'red', 'Needs intervention', implode(' | ', $intervention));
+            $issues[count($issues) - 1]['reasons'] = $intervention;
+        }
     }
 
     // Reported by crontasks.pl from ssh_controls_status.py. Non-demo units keep
@@ -292,6 +295,14 @@ function printUnitIssues($status, $secondsSince, $unitIp = null, ?array $interve
     print '<table>';
     foreach ($issues as $issue) {
         $color = unitIssueColor($issue["severity"]);
+        if (isset($issue['reasons'])) {
+            $reasons = $issue['reasons'];
+            $label = unitInterventionLabel(count($reasons));
+            print '<tr><td><span style="color:'.$color.'">&#9679;</span> '.$label.':</td><td>';
+            print implode('<br>', array_map(fn($reason) => htmlspecialchars($reason, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'), $reasons));
+            print '</td></tr>';
+            continue;
+        }
         print '<tr><td><span style="color:'.$color.'">&#9679;</span> '.htmlspecialchars($issue["label"]).'</td><td>'.($issue['label'] === 'Operations agent' ? operationsIssueHtml($issue['message'], $status['operationsAgent'] ?? null) : htmlspecialchars($issue['message'])).'</td></tr>';
     }
     print '</table>';

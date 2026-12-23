@@ -762,17 +762,31 @@ Owner rule: a node never keeps asking the AI about the same issue without
 progress. An issue the AI cannot finish goes to the owner, and only the owner
 closes it (or a fresh check that stays clear for an hour).
 
-Owner rule (2026-12-22): the AI is there to fix errors, and a fix made in the
-repository should reach every demo unit. After each upgrade to a new TaraSec
-release (a higher release number, not the nightly OS package run), the AI gets one
-fresh attempt at every case that is with the owner and still detected. The case
-stays with the owner during that attempt: no new handover and no new alert. An
-attempt that ends without a fix is recorded as `ai_retry_ended`, and the next one
-waits for the next release. Without a new release nothing changed, so there is
-no retry and no going round in circles. Demo units do this by default; production
-units only when the operator sets `"owner_case_retry_after_upgrade": true` in the
-operations agent policy. Commands still go through command approvals and rule
-packs; settled cases stay settled.
+**Retrying an owner case (2026-12-23).** Demo units automatically reconsider
+still-detected owner cases routed to the AI. Production requires
+`"owner_case_retry_after_upgrade": true` in the operations agent policy for
+both upgrade and same-release retries. The case stays with its owner, with
+no new handoff or alert. All normal command approvals, rule packs, quiet
+periods and model budgets still apply. Settled cases remain settled.
+
+- A changed release or installed component revision in
+  `/var/lib/tarasec/upgrade/software.json` enables one attempt.
+  A nightly OS package run alone does not count.
+- Within the same build, the worker compares the effective catalog entry,
+  repair and verification instructions, enabled diagnostic names, newly permitted
+  actions for the last command, available gateway startup tools and selected
+  diagnostic facts.
+  The first eligible tick establishes a baseline. A new input records
+  `ai_retry_inputs_changed`. Unchanged readings, timestamps, journal text,
+  cache expiry and previously seen values do not trigger additional attempts.
+  Each input tracks at most eight distinct values per installed build and handoff.
+- The worker reuses recent observations. On eligible ticks without resource
+  pressure, it can refresh one catalog-requested read-only check every 15
+  minutes across the node, rotating firewall configuration, gateway startup
+  and gateway app service checks. Disabling automatic evidence disables these
+  probes. Other checks rely on already collected evidence.
+- An unsuccessful attempt records `ai_retry_ended`. The next attempt waits for
+  another qualifying change. A retry never authorizes a command.
 
 - **Every assessment ends in one of three ways:** a fix with a permitted
   action (a fresh check then closes the issue), a request for one more relevant
@@ -801,16 +815,12 @@ packs; settled cases stay settled.
 - **Straight to the owner.** Catalog entries with `send_to_owner` (work done by
   hand, firmware, updates the nightly run left behind) skip the AI: it has no
   permitted action for them. The case carries the catalog's instructions.
-- **Closed by an update.** A case with the owner closes itself when an update
-  installed after the handover (the named release, if any) made the check stop
-  finding it for an hour. Gone without any update: still the owner's call. Back
-  within 7 days of such a close: straight to the owner, not the AI.
-- **What the owner sees.** The red "Needs intervention" dot and the app's issue
-  list show every case with the owner, whatever its age, until it is settled.
-  Gatekeeper's Issues page lists them first.
-- **While with the owner** the AI, local handlers and the scheduler leave the
-  issue alone. Fresh checks still run: when they stop finding the problem, the
-  issue records `no_longer_detected` but stays with the owner.
+- **Verified recovery.** A complete clean check records `no_longer_detected`
+  and removes the immediate intervention warning. Redetection resets the
+  recovery timer. After one hour clear the worker marks the issue solved,
+  even without an update. Recurrence within seven days of automatic closure
+  goes directly to the owner.
+
 - **Settled (`settled`).** The owner settles a case in Gatekeeper (Issues →
   the issue → "Mark as settled", with a note) or on the node with
   `sudo operations_agent.py --settle KEY --note "what was done"`. Gatekeeper

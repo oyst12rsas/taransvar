@@ -62,12 +62,24 @@ $status = array('role' => 'gateway', 'knl' => '1', 'lnk' => '1', 'cron' => 1, 's
 $reasons = unitInterventionReasons($status);
 checkClick(count($reasons) === 3, 'the reported cases need intervention');
 $hover = hoverText($status, true);
+$headline = 'Needs intervention (3): firewall ssh rule ignores allowed sources';
+checkClick(str_contains($hover, $headline) && !str_contains($hover, $handed)
+    && !str_contains($hover, 'firewall ipv6 input policy accept'), 'only the first headline and total on hover');
+$priority = $status;
+array_unshift($priority['operationsAgent']['issues'], ['status'=>'blocked', 'key'=>'deployment:test', 'description'=>'Blocked case']);
+checkClick(str_contains(hoverText($priority, true), 'Needs intervention (4): firewall ssh rule ignores allowed sources')
+    && unitInterventionReasons($priority)[0] === $reasons[0], 'owner action comes before blocked in both views');
+$long = $status;
+$long['operationsAgent']['issues'] = [$case('deployment:test', str_repeat('ø', 130))];
+checkClick(str_ends_with(unitInterventionTooltip($long, true), str_repeat('ø', 100).'…')
+    && str_contains(clickText($long, true), str_repeat('ø', 130)), 'long UTF-8 headline expands on click');
 $stale = array(array('issueId' => 1, 'issueKey' => 'other', 'description' => 'Older stored case', 'status' => 'open',
     'discoveredAt' => time() - 60, 'checkedAt' => 1, 'nextActionAt' => null, 'solvedAt' => null, 'verification' => '', 'blocker' => null));
 foreach (array('admin, nothing stored' => array(true, array()), 'admin, other cases stored' => array(true, $stale)) as $who => $view) {
     $page = clickText($status, $view[0], $view[1]);
+    checkClick(str_contains($page, 'Needs intervention (3):</td><td>'.$reasons[0]), "clicked row starts with the hover issue ($who)");
     foreach ($reasons as $reason)
-        checkClick(strpos($hover, $reason) !== false && strpos($page, $reason) !== false, "hover and click both show ($who): ".substr($reason, 0, 45));
+        checkClick(strpos($page, $reason) !== false, "click shows full reason ($who): ".substr($reason, 0, 45));
     checkClick(substr_count($page, 'Needs intervention') === 1, "one Needs intervention row ($who)");
     checkClick(strpos($page, 'Not running: tarasec-gateway-app.service') !== false, "the failed service is listed ($who)");
 }

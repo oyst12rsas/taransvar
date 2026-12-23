@@ -96,7 +96,17 @@ function getSetup($szCat = "")
 	else
 		$szExtraFlds = "";
 	
-	return $cDb->fetch("select loginmsg, selfreg, CAST(ananlyzeAll as UNSIGNED) as ananlyzeAll, defaultpurpose, defaultSubscriptionType, internalIP $szExtraFlds from hotspotSetup", $cFlds);
+	$szSQL = "select loginmsg, selfreg, CAST(ananlyzeAll as UNSIGNED) as ananlyzeAll, defaultpurpose, defaultSubscriptionType, internalIP $szExtraFlds from hotspotSetup";
+	$cSetup = $cDb->fetch($szSQL, $cFlds);
+	if (!$cSetup)
+	{
+		// Gateway hotspots are installed without this row. Without it the pages show
+		// warnings and every settings change, being an UPDATE, is silently lost.
+		$cDb->execute("insert into hotspotSetup (hashkey, loginmsg) select UUID(), :msg from dual where not exists (select 1 from hotspotSetup)",
+			array(":msg" => "If you don't yet have a user name, then you can obtain one by contacting the owner of this WiFi router. You may be granted a number of MB or unlimited access for a given time."));
+		$cSetup = $cDb->fetch($szSQL, $cFlds);
+	}
+	return $cSetup;
 }
 
 function selfRegistrationEnabled($cSetup = false)

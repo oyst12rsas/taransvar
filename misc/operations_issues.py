@@ -21,12 +21,13 @@ AI_ACTION = 'send_inhouse_ai'
 # not take it further, so it is the owner's. A fresh complete check that stays
 # clear for an hour closes it automatically.
 # Owner rule (2026-12-22): the AI is there to fix errors, and a fix made in the
-# repository should reach every demo unit. So after each upgrade to a new TaraSec
-# release, the AI gets one fresh attempt at every case that is with the owner and
-# still detected (production units only if the operator opts in). Without a new
-# release nothing changed, so there is no retry: no circling. The case stays with
-# the owner meanwhile (no new handover, no new alert); commands still go through
-# command approvals and rule packs.
+# repository should reach every demo unit. So after each upgrade that installs new
+# TaraSec code (a new release, or new source revisions of its components), the AI
+# gets one fresh attempt at every case that is with the owner and still detected
+# (production units only if the operator opts in). Relevant new repair inputs also
+# qualify once per distinct change. The case stays with the owner
+# meanwhile (no new handover, no new alert); commands still go through command
+# approvals and rule packs.
 # "settled": the owner marked an active issue settled. If it returns, it is a
 # new issue with a new incarnation and its own history.
 OWNER_STATES = ('with_owner', 'settled')
@@ -57,38 +58,76 @@ def ai_eligible(item):
     """Issues the issue catalog leaves to the AI; issues from before the catalog count too.
 
     Settled issues are never the AI's. Issues with the owner are the AI's again only
-    while mark_owner_retries() allows it (demo units).
+    while mark_owner_retries() allows it.
     """
     if item.get('action', AI_ACTION) != AI_ACTION or item.get('status') == 'settled':
         return False
     return item.get('status') != 'with_owner' or item.get('ai_retry') is True
 
 
-def mark_owner_retries(state, now, allowed):
-    """After an upgrade to a new release, give the AI one attempt at each owner case. Each tick.
+def changed_retry_inputs(item, current, reset=False):
+    """Remember digests only. Cache expiry and reappearance are not new evidence."""
+    if reset:
+        item.pop('owner_inputs', None)
+    baseline = 'owner_inputs' not in item
+    seen = item.setdefault('owner_inputs', {})
+    changed = []
+    for key, value in current.items():
+        # A tighter rule cannot give the operator a new repair capability.
+        if key == 'permission':
+            rank = {'never': 0, 'ask': 1, 'run': 2}[value]
+            previous = seen.get(key)
+            if previous is None or rank > previous:
+                seen[key] = rank
+                if previous is not None:
+                    changed.append(key)
+            continue
+        digest = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:24]
+        prior = seen.setdefault(key, [])
+        if digest in prior or len(prior) >= 8:
+            continue
+        if not baseline and (prior or key.startswith('evidence:')):
+            changed.append(key)
+        prior.append(digest)
+    return changed
 
-    owner_release is the release the case was last with the owner under; the first
-    tick after a handover records it. Only a higher release (new code from the
-    repository) starts a retry; OS package runs do not.
-    """
-    release = (state.get('update_facts') or {}).get('release')
-    release = release if type(release) is int else None
+
+def mark_owner_retries(state, now, allowed, inputs=None):
+    """One attempt per upgrade or distinct issue-specific change, with ownership retained."""
+    facts = state.get('update_facts') or {}
+    release = facts.get('release') if type(facts.get('release')) is int else None
+    code = facts.get('installed_code') if isinstance(facts.get('installed_code'), str) else None
+    installed = None if release is None and code is None else str(release) + ':' + str(code)
     for item in state.get('issues', {}).values():
-        if item.get('status') != 'with_owner' or item.get('action', AI_ACTION) != AI_ACTION:
+        if item.get('status') != 'with_owner':
             item.pop('ai_retry', None)
             continue
-        if not allowed:
+        if not allowed or item.get('action', AI_ACTION) != AI_ACTION or item.get('detected') is False:
             if item.pop('ai_retry', None):
                 item['next_action_at'] = None
             continue
-        if release is None or item.get('ai_retry'):
+        known = item.pop('owner_release', None) if installed else None
+        known = item.get('owner_code') or (str(known) + ':' + str(code) if type(known) is int else None)
+        upgraded = False
+        if installed is not None:
+            # A missing component hash is not an upgrade. Keep the previous
+            # baseline through partial inventory reads.
+            old_release, _, old_code = (known or 'None:None').partition(':')
+            upgraded = ((release is not None and old_release != 'None' and str(release) != old_release)
+                        or (code is not None and old_code != 'None' and code != old_code))
+            item['owner_code'] = ((str(release) if release is not None else old_release) + ':' +
+                                  (code if code is not None else old_code))
+        changed = changed_retry_inputs(item, inputs(item), upgraded) if inputs else []
+        if item.get('ai_retry') or not (upgraded or changed):
             continue
-        known = item.get('owner_release')
-        if type(known) is not int:
-            item['owner_release'] = release
-        elif release > known and item.get('detected', True) is not False:
-            item.update(ai_retry=True, owner_release=release, next_action_at=now)
+        _reset_attempt(item)
+        item.pop('progress_fingerprint', None)
+        item.pop('ai_tried', None)
+        item.update(ai_retry=True, next_action_at=now)
+        if upgraded:
             event(item, 'ai_retry_after_upgrade', now, {'release': release})
+        else:
+            event(item, 'ai_retry_inputs_changed', now, {'changed': changed})
 
 
 def _reset_attempt(item):
@@ -99,7 +138,7 @@ def _reset_attempt(item):
 
 
 def end_owner_retry(item, now, reason):
-    """A retry on an owner case ended without a fix: it stays with the owner until the next release."""
+    """A retry on an owner case ended without a fix: it stays with the owner until another material change."""
     _reset_attempt(item)
     item.pop('ai_retry', None)
     item['next_action_at'] = None
@@ -119,10 +158,9 @@ def hand_to_owner(item, now, reason, detail=None):
     reason = str(reason or 'The AI could not take this further.')[:1000]
     item.update(status='with_owner', handed_at=now, owner_note=reason, blocker=reason,
                 next_action_at=None, detected=item.get('detected', True))
-    # A retry after a later release starts with fresh round and evidence counters,
-    # and the release it was handed over under is recorded on the next tick.
+    # Establish the new baseline on the next eligible tick.
     _reset_attempt(item)
-    for field in ('ai_retry', 'owner_release'):
+    for field in ('ai_retry', 'owner_release', 'owner_code', 'owner_inputs'):
         item.pop(field, None)
     event(item, 'handed_to_owner', now, dict(detail or {}, reason=reason))
 
@@ -658,6 +696,8 @@ def progress(state, now=None):
             continue
         item['progress_fingerprint'] = digest
         if selected and state.get('active_issue_key') == item['key']:
+            if decision.get('argv'):
+                item['commands'] = decision['argv']
             reason = handoff_reason(item, status, state.get('decision_feedback'), round_steps(state))
             if reason:
                 # The AI's last reasoning stays local (operations_agent.py --cases).
@@ -694,7 +734,7 @@ def report(state, acknowledgements=None):
         acknowledgements = {}
     result = []
     for item in state.get('issues', {}).values():
-        public = {k: v for k, v in item.items() if k not in ('commands', 'progress_fingerprint', 'history', 'ai_last_reason', 'ai_tried')}
+        public = {k: v for k, v in item.items() if k not in ('commands', 'progress_fingerprint', 'owner_inputs', 'history', 'ai_last_reason', 'ai_tried')}
         ack = acknowledgements.get(item.get('incarnation'), 0)
         if isinstance(ack, str) and ack.isascii() and ack.isdigit() and len(ack) <= 20:
             ack = int(ack)
@@ -706,7 +746,7 @@ def report(state, acknowledgements=None):
             'blocked': 'Progress is blocked; the recorded reason must be addressed.',
             'verification_pending': 'An action returned success; recovery has not yet been verified.',
             'solved': 'A fresh check no longer detected this condition.',
-            'with_owner': 'The AI could not take this further; it is with the owner. After each upgrade to a new release the AI tries it again (demo units). A fresh check that stays clear for an hour closes it automatically.',
+            'with_owner': 'The AI could not take this further; it is with the owner. Eligible cases can be retried after code, guidance, permission or evidence changes. A fresh check that stays clear for an hour closes it automatically.',
             'settled': 'The owner settled it. If its check finds the problem again, that is a new issue.'}.get(item['status'], 'Unknown lifecycle state.')
         public['verification_needed'] = {
             'service': 'Recheck ' + item['key'].split(':', 1)[1] + ' and confirm it is no longer failed.',

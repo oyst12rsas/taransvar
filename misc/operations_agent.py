@@ -72,8 +72,8 @@ def escalate_issue_to_operator(item, blocker, task_state=None, diagnostics=None,
                                guidance=None, diagnostic_results=None):
     """Turn a stalled warning into a visible, actionable operator handoff.
 
-    The case goes to the owner (with_owner); only the owner settles it. After an
-    upgrade to a new release the AI gets one more attempt (mark_owner_retries).
+    The case goes to the owner (with_owner); only the owner settles it. Material changes can enable
+    another attempt while the case remains with the owner (mark_owner_retries).
     """
     task = task_state if isinstance(task_state, dict) else {}
     # The reviewed catalog's instructions come first: the AI's own next step can be
@@ -244,6 +244,69 @@ def safe_error(error):
     if isinstance(error, urllib.error.HTTPError):
         return read_model_http_error(error)['message']
     return "Unclassified " + type(error).__name__ + "; inspect local prerequisites"
+
+
+def refresh_owner_evidence(state, catalog, roles, policy, diagnostics, now):
+    """Rotate at most one read-only check per 15 minutes on existing ticks."""
+    if now - state.get('owner_probe_at', 0) < 900:
+        return
+    candidates = set()
+    for item in state.get('issues', {}).values():
+        if (item.get('status') != 'with_owner' or item.get('action') != 'send_inhouse_ai'
+                or item.get('detected') is False or item.get('ai_retry')):
+            continue
+        guidance = issue_catalog.resolve(catalog, item['key'], roles)
+        candidates.update(evidence_flow.evidence_for(guidance, policy, CATALOG))
+    # Only probes with stable configuration or service fields. Avoid running
+    # package simulations, broad scans or arbitrary commands in the background.
+    names = sorted((candidates & {'firewall_config', 'gateway_startup', 'gateway_app_service'})
+                   - diagnostics.keys())
+    if not names:
+        return
+    name = next((n for n in names if n > state.get('owner_probe_name', '')), names[0])
+    state.update(owner_probe_at=now, owner_probe_name=name)
+    try:
+        result = diagnose(name, run)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    diagnostics[name] = {'checked_at': now, 'result': result}
+
+
+def owner_retry_inputs(item, catalog, roles, policy, diagnostics, registry, last_action=None):
+    """Only this issue's effective guidance, permissions and recent local observations."""
+    guidance = issue_catalog.resolve(catalog, item['key'], roles)
+    names = evidence_flow.evidence_for(guidance, policy, CATALOG)
+    inputs = {'guidance': [guidance.get(k) for k in
+                           ('entry', 'handling', 'verification', 'handler', 'fixed_in_release')],
+              'diagnostics': sorted(names)}
+    argv = item.get('commands')
+    if registry is not None and isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):
+        verdict, _ = command_rules.evaluate(argv, registry.rules, registry.record)
+        inputs['permission'] = verdict
+    for name in names:
+        result = diagnostics.get(name, {}).get('result')
+        if not isinstance(result, dict) or not result or result.get('error'):
+            continue
+        # Never key a retry on journal lines, counters, timestamps or raw output.
+        # For other checks, gaining a diagnostic is useful once per handoff.
+        facts = {k: result[k] for k in ('available', 'installed', 'enabled', 'config_fields')
+                 if k in result}
+        if name == 'gateway_startup':
+            facts['tools'] = sorted(gateway_tools(policy, {name: diagnostics[name]},
+                                                  {'last_action_result': last_action}))
+        guard = result.get('ssh_guard')
+        if isinstance(guard, dict):
+            facts['guard'] = [guard.get('exists'), guard.get('assertions'), guard.get('callers')]
+        props = result.get('properties')
+        if name == 'gateway_app_service':
+            props = result.get('service', {}).get('properties')
+        if isinstance(props, dict):
+            facts['service'] = [props.get(k) for k in ('LoadState', 'ActiveState', 'Result', 'ExecMainStatus')]
+            executable = props.get('executable')
+            if isinstance(executable, dict):
+                facts['executable'] = [executable.get(k) for k in ('path', 'exists', 'regular_file', 'executable_by_root')]
+        inputs['evidence:' + name] = facts
+    return inputs
 
 
 def recent_diagnostics(state, now, boot):
@@ -668,8 +731,13 @@ def main():
             state['resource_pressure'] = snapshot['resource_pressure']
             save(path, state)
             return
-        mark_owner_retries(state, now, experimental_enabled(policy)
-                           or policy.get('owner_case_retry_after_upgrade') is True)
+        allow_retry = experimental_enabled(policy) or policy.get('owner_case_retry_after_upgrade') is True
+        if allow_retry and args.tick and not snapshot['resource_pressure']['triggered']:
+            refresh_owner_evidence(state, catalog, roles, policy, cached_diagnostics, now)
+        mark_owner_retries(state, now, allow_retry,
+                           inputs=lambda case: owner_retry_inputs(case, catalog, roles, policy,
+                                                                 cached_diagnostics, registry,
+                                                                 state.get('last_action_result')))
         trigger = choose_trigger(state, policy, snapshot['resource_pressure'], failed_services, now, requested)
         state['resource_pressure'] = snapshot['resource_pressure']
         state['diagnostics'] = cached_diagnostics

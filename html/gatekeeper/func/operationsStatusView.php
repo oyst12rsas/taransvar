@@ -51,11 +51,12 @@ function operationsActivityBlockerLabel($blocker)
 // Only critical owner handoffs need the red immediate-intervention indicator.
 // Non-urgent warnings remain visible in the yellow tracked-issue list. Issues
 // still being worked and resource pressure already shown elsewhere are omitted.
-function operationsInterventionNeeded($agent, $now = null, array $notRunning = array())
+function operationsInterventionEntries($agent, $now = null, array $notRunning = array())
 {
     if (!is_array($agent) || !is_array($agent['issues'] ?? null)) return array();
     $now = $now ?? time();
-    $reasons = array();
+    // Stable within each priority: owner action, blocked, other actionable cases.
+    $groups = [[], [], []];
     foreach ($agent['issues'] as $item) {
         if (!is_array($item)) continue;
         $state = (string)($item['status'] ?? '');
@@ -66,6 +67,7 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
         if (in_array(($item['severity'] ?? 'critical'), array('warning', 'info'), true)) continue;
         // Nothing to do on this unit (catalog action "ignore"): listed, never red.
         if (($item['action'] ?? '') === 'ignore') continue;
+        $title = trim((string)($item['description'] ?? '')) ?: ($key ?: 'Maintenance issue');
         if ($state === 'with_owner') {
             // Keep the history and one-hour recovery confirmation for an owner
             // case, but stop calling it immediate intervention after a fresh
@@ -73,7 +75,8 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
             if (($item['detected'] ?? true) === false) continue;
             $note = is_string($item['owner_note'] ?? null) && $item['owner_note'] !== '' ? $item['owner_note']
                 : (is_string($item['blocker'] ?? null) ? $item['blocker'] : '');
-            $reasons[] = (string)($item['description'] ?? $key).' (with you; settle it on the Issues page when done)'.($note !== '' ? ': '.$note : '');
+            $reason = $title.' (with you; settle it on the Issues page when done)'.($note !== '' ? ': '.$note : '');
+            $groups[0][] = ['title' => $title, 'reason' => $reason];
             continue;
         }
         if (!in_array($state, array('open', 'pending', 'blocked', 'verification_pending'), true)) continue;
@@ -83,19 +86,46 @@ function operationsInterventionNeeded($agent, $now = null, array $notRunning = a
         $age = max(0, $now - (float)($item['discovered_at'] ?? $now));
         if ($service === null && $state !== 'blocked' && $age < 86400) continue;
         $since = $age >= 86400 ? floor($age / 86400).' days' : ($age >= 3600 ? floor($age / 3600).' hours' : 'under an hour');
-        $reason = (string)($item['description'] ?? $key).' ('.str_replace('_', ' ', $state).' for '.$since.')';
+        $reason = $title.' ('.str_replace('_', ' ', $state).' for '.$since.')';
         if (is_string($item['blocker'] ?? null) && $item['blocker'] !== '') $reason .= ': '.$item['blocker'];
-        $reasons[] = $reason;
+        $groups[$state === 'blocked' ? 1 : 2][] = ['title' => $title, 'reason' => $reason];
     }
-    return $reasons;
+    return array_merge(...$groups);
+}
+
+function operationsInterventionNeeded($agent, $now = null, array $notRunning = array())
+{
+    return array_column(operationsInterventionEntries($agent, $now, $notRunning), 'reason');
 }
 
 // The reasons behind the "Needs intervention" dot for one reported status. The
 // units list (hover) and the unit page (click) both use this, so they agree.
-function unitInterventionReasons($status)
+function unitInterventionEntries($status)
 {
     $notRunning = array_map('trim', explode(',', (string)($status['srvcNtOk'] ?? '')));
-    return operationsInterventionNeeded($status['operationsAgent'] ?? null, null, $notRunning);
+    return operationsInterventionEntries($status['operationsAgent'] ?? null, null, $notRunning);
+}
+
+function unitInterventionReasons($status)
+{
+    return array_column(unitInterventionEntries($status), 'reason');
+}
+
+function unitInterventionLabel(int $count): string
+{
+    return 'Needs intervention'.($count > 1 ? " ($count)" : '');
+}
+
+function unitInterventionTooltip($status, bool $isAdmin): string
+{
+    $entries = unitInterventionEntries($status);
+    if (!$entries) return '';
+    if (!$isAdmin) {
+        return 'Needs intervention: '.unitInterventionForViewer(array_column($entries, 'reason'), false)[0];
+    }
+    $title = preg_replace('/\s+/u', ' ', $entries[0]['title']);
+    if (preg_match('/^(.{100})./u', $title, $match)) $title = rtrim($match[1]).'…';
+    return unitInterventionLabel(count($entries)).': '.$title;
 }
 
 // What a viewer may read of those reasons: admins all of it, others only how many.
