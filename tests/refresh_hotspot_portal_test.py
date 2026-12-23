@@ -67,6 +67,18 @@ class PortalRefresh(unittest.TestCase):
         self.refresh(); self.put(p.THEME, 'older\n'); self.calls.clear(); self.refresh()
         self.assertEqual(self.calls, [])
 
+    def test_access_helper_gets_the_same_retries_as_the_source(self):
+        new = (p.REPO / 'hotspot/opennds/tarasec-access-refresh').read_text()
+        self.assertEqual(p.access(new), new)
+        old = ('# local\n    if ndsctl json >"$NDS_TMP" 2>/dev/null; then\n'
+               '                if ndsctl auth "$ip" >/dev/null 2>&1; then\n')
+        self.put(p.ACCESS, old); (self.root / p.ACCESS).chmod(0o755)
+        self.refresh()
+        lines = (self.root / p.ACCESS).read_text().splitlines()
+        self.assertEqual(lines[0], '# local')
+        for line in lines[1:]: self.assertIn(line, new.splitlines())
+        self.assertEqual((self.root / p.ACCESS).stat().st_mode & 0o777, 0o755)
+
     def test_guard_is_started_before_the_portal(self):
         self.refresh(guarded=True)
         units = [c[1:] for c in self.calls if c[0] == 'systemctl' and c[1] in ('start', 'stop')]

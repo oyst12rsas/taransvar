@@ -43,12 +43,14 @@ hotspot_web_base() {
 }
 
 authenticated_status_page() {
+    # Shown while openNDS has yet to let the device through, so leaving too soon
+    # leads straight back here. Wait, and stay once the guest uses the page.
     local loginbase
     loginbase="$(hotspot_web_base)"
     echo "<div class=\"ok\">Internet access active</div>
 <p class=\"lead\">This device is already authorized on this TaraSec hotspot.</p>
-<div class=\"note\">No additional confirmation is required. TaraSec will now leave the captive portal.</div>
-<script>setTimeout(function(){window.location.replace('http://neverssl.com/');},500);</script>
+<div class=\"note\">Connecting this device. This can take a few seconds, and no confirmation is needed.</div>
+<script>(function(){var t=setTimeout(function(){window.location.replace('http://neverssl.com/');},6000);function stay(){clearTimeout(t);}['touchstart','mousedown','keydown','wheel'].forEach(function(e){window.addEventListener(e,stay);});})();</script>
 <a class=\"btn\" href=\"http://neverssl.com/\">Open Internet</a>
 <a class=\"btn btnlogout\" href=\"$loginbase/portal_status.php\">Log out</a>
 <a class=\"btn btn2\" href=\"$loginbase/portal_status.php\">My access / account information</a>

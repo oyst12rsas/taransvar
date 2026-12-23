@@ -18,6 +18,7 @@ UCI = 'etc/config/opennds'
 CONF = 'etc/opennds/opennds.conf'
 DNS = 'etc/NetworkManager/dnsmasq-shared.d/tarasec-walledgarden.conf'
 VHOST = 'etc/apache2/conf-available/tarasec-captive-login.conf'
+ACCESS = 'usr/local/sbin/tarasec-access-refresh'
 GUARD = 'tarasec-gateway-hotspot.service'
 # Reachable before login: TaraSec's sign-in page and what Google's pages load.
 HOSTS = ('tarasec.org', 'accounts.google.com', 'oauth2.googleapis.com', 'www.googleapis.com',
@@ -68,6 +69,14 @@ def vhost(text):
     return text if 'portal_google' in text else text.replace('(portal_login|', '(portal_login|portal_google|', 1)
 
 
+def access(text):
+    # Change only the two openNDS calls: the rest depends on the machine's database.
+    for call, quiet in (('ndsctl json >"$NDS_TMP"', '2>/dev/null'), ('ndsctl auth "$ip"', '>/dev/null 2>&1')):
+        text = text.replace(f'if {call} {quiet}; then',
+                            f'if (for _ in 1 2 3 4; do {call} && exit 0; sleep 0.5; done; exit 1) {quiet}; then')
+    return text
+
+
 def plan(root, repo=REPO):
     """Return {path: new bytes} for files that differ, or None without a TaraSec portal."""
     try:
@@ -75,7 +84,7 @@ def plan(root, repo=REPO):
     except FileNotFoundError:
         return None
     changes = {}
-    for name, update in ((UCI, uci), (CONF, conf), (DNS, dns), (VHOST, vhost)):
+    for name, update in ((UCI, uci), (CONF, conf), (DNS, dns), (VHOST, vhost), (ACCESS, access)):
         path = root / name
         if path.is_symlink(): raise ValueError('Refusing symlink: ' + str(path))
         if not path.exists() and name != DNS: continue
@@ -147,6 +156,7 @@ def main(root=Path('/'), repo=REPO):
             run('apache2ctl', 'configtest')
             run('systemctl', 'reload', 'apache2')
         if network and connection: restart(interface, connection, guarded)
+        if ACCESS in changes: write(root / ACCESS, changes[ACCESS], old[ACCESS][1])
         # The page that shows the new choices goes in last, once they work.
         if THEME in changes: write(root / THEME, changes[THEME], 0o755)
     except BaseException:
