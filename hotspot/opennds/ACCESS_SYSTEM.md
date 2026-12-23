@@ -18,6 +18,13 @@ sudo bash hotspot/distro/install.sh
 
 The installer calls `misc/install_opennds.sh` and `misc/setupWifiNicAsHotspot.pl`. Global subscriber/accounting schemas are installed only on the DB server from the private `tarasec_payment` repository.
 
+The hotspot installer also installs `rsyslog` and configures the managed
+TaraSec forwarding rules from `DBSERVER` in `/etc/tarasecfw.conf` to the
+central DB server. The gateway firewall's rate-limited LOG rules are applied
+by `misc/firewall.sh`; the forwarding target comes from the same local
+`DBSERVER` policy. The central DB server itself does not forward telemetry to
+itself.
+
 ## TaraSec subscriber model
 
 A subscriber belongs to **TaraSec**, not to an individual hotspot. A device maps to a network-wide `hotspotCustomer`, which has a global credit account. The customer and each hotspot are linked to owners/jurisdictions for later settlement, but jurisdiction does not prevent the subscriber from roaming.
@@ -37,6 +44,12 @@ The serving price and provider reward percentage are copied into `hotspotSession
 7. Usage accounting posts cumulative byte counters to `accounting-api.php`. Only the increase since the previous report is charged.
 8. Subscriber credits are debited at the session price. The serving hotspot owner's reward account is credited separately according to `providerRewardBps`.
 9. If the subscriber balance reaches zero, accounting returns `allow:false` and closes the session.
+
+## Reconnecting Wi-Fi clients
+
+Wi-Fi disconnect is not a subscriber logout by default. After a successful local password login, the captive portal remembers the hotspot's per-SSID device MAC by default. Access refresh can then resume that same subscriber session when the device reconnects, including when DHCP assigns a different address, for up to 24 hours after its last activity. The subscriber must still be enabled, in quota, and unexpired. The captive portal's explicit **Log out** action removes the device binding and closes the session immediately. Unchecking **Keep me logged in on this device** skips the device binding; a first-time client still needs to log in or bind an account in the TaraSec app.
+
+An operator who requires a new login after every disconnect can set `TARASEC_LOGOUT_ON_DISCONNECT=1` in `/etc/tarasec/hotspot-session.conf`. Set `TARASEC_RECONNECT_GRACE_HOURS` there to a value from 1 to 720 to tune how long a disconnected login can resume. New installations default to disconnect logout off and a 24-hour reconnect grace. The remembered device key is the private MAC address the phone presents for this SSID; devices configured to rotate that address may need to log in again.
 
 ## Settlement model
 

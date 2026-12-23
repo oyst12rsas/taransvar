@@ -10,6 +10,7 @@ use func;
 use LWP::UserAgent;
 use JSON;
 use Time::HiRes qw(time);
+use request_trace qw(new_request_trace);
 
 my $nDaysChecked       = 30;
 my $nMinimumIpsVisited = 5;
@@ -44,25 +45,56 @@ my $aiCfg = read_tarasec_config();
 # larger one only after it has spent minutes on it.
 my $nPromptMaxBytes = $aiCfg->{TARASEC_AI_PROMPT_MAX_BYTES} // 24000;
 $nPromptMaxBytes = 24000 unless $nPromptMaxBytes =~ /^\d+$/ && $nPromptMaxBytes >= 8000;
-our $szAiUrl = $aiCfg->{TARASEC_FLOWISE_URL} // $aiCfg->{FLOWISE_URL} // '';
-our $szAiKey = $aiCfg->{TARASEC_FLOWISE_API_KEY} // $aiCfg->{FLOWISE_API_KEY} // '';
-die "TARASEC_FLOWISE_URL is not configured in /etc/tarasec.conf\n" unless length $szAiUrl;
-die "TARASEC_FLOWISE_API_KEY is not configured in /etc/tarasec.conf\n" unless length $szAiKey;
+# The global assessment can use its own endpoint (e.g. a dispatcher lane with a
+# larger context and its own token). TARASEC_FLOWISE_* stays shared with the
+# operations agent and gateway assessment, so it is only the fallback here.
+our $szAiUrl = $aiCfg->{TARASEC_GLOBAL_AI_URL} || $aiCfg->{TARASEC_FLOWISE_URL} // $aiCfg->{FLOWISE_URL} // '';
+our $szAiKey = length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '')
+    ? ($aiCfg->{TARASEC_GLOBAL_AI_TOKEN} // '')
+    : ($aiCfg->{TARASEC_FLOWISE_API_KEY} // $aiCfg->{FLOWISE_API_KEY} // '');
+die "TARASEC_GLOBAL_AI_URL or TARASEC_FLOWISE_URL must be configured in /etc/tarasec.conf\n" unless length $szAiUrl;
+die((length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '') ? 'TARASEC_GLOBAL_AI_TOKEN' : 'TARASEC_FLOWISE_API_KEY')
+    ." is not configured in /etc/tarasec.conf\n") unless length $szAiKey;
+# A dispatcher lane may queue a request for ~20 s before 15-40 s of generation.
+my $nAiTimeout = ($aiCfg->{TARASEC_GLOBAL_AI_TIMEOUT} // '') =~ /^\d+$/ ? $aiCfg->{TARASEC_GLOBAL_AI_TIMEOUT} : 120;
+# The dispatcher lane uses the server AI's private certificate, the same one the
+# node's /reports channel trusts, not a public CA. Verification stays on.
+my $szAiCaFile = '';
+if (length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '')) {
+    $szAiCaFile = $aiCfg->{TARASEC_GLOBAL_AI_CA_FILE} // '';
+    $szAiCaFile = '/etc/tarasec/server-ai-reports.crt' if !length($szAiCaFile) && -f '/etc/tarasec/server-ai-reports.crt';
+    die "TARASEC_GLOBAL_AI_CA_FILE $szAiCaFile is not readable\n" if length($szAiCaFile) && !-r $szAiCaFile;
+}
 
 sub sendRequest {
     my ($logs) = @_;
-    my $json = encode_json({ question => $logs });
+    my $trace = new_request_trace();
+    my $request_id = $trace->{request_id};
+    my $source_ip = $trace->{source_ip} || 'unknown';
+    warn "Flowise request starting request_id=$request_id source_ip=$source_ip\n";
+    my $json = encode_json({
+        question => $logs,
+        request_id => $request_id,
+        source_ip => $source_ip,
+        chatId => $request_id,
+    });
     open(my $out, '>', '/tmp/flowise-request.json');
     print $out $json;
     close($out);
-    my $ua = LWP::UserAgent->new(timeout => 60, agent => 'TaraSec-AI/1.3');
+    my $ua = LWP::UserAgent->new(timeout => $nAiTimeout, agent => 'TaraSec-AI/1.3',
+        (length $szAiCaFile ? (ssl_opts => {SSL_ca_file => $szAiCaFile, verify_hostname => 1}) : ()));
     my $response = $ua->post(
         $szAiUrl,
         'Content-Type' => 'application/json',
         'Authorization' => "Bearer $szAiKey",
+        'X-Request-ID' => $request_id,
         Content => $json
     );
-    die "Flowise request failed: ".$response->status_line."\n" unless $response->is_success;
+    die "Flowise request $request_id from $source_ip failed: ".$response->status_line."\n"
+        unless $response->is_success;
+    my $reply = eval { decode_json($response->decoded_content) };
+    warn "Flowise request completed request_id=$request_id source_ip=$source_ip".
+        (ref($reply) eq 'HASH' && $reply->{chatMessageId} ? " chat_message_id=$reply->{chatMessageId}" : '')."\n";
     return $response;
 }
 

@@ -26,6 +26,7 @@ class PolicyTests(unittest.TestCase):
                 programs['ipset'] = '/usr/sbin/ipset'
 
         with mock.patch.object(setup.shutil, 'which', side_effect=lambda name: programs.get(name, '/mock/' + name)), \
+             mock.patch.object(setup.route, 'run', return_value=subprocess.CompletedProcess(['/usr/bin/python3'], 0, '', '')), \
              mock.patch.object(setup.subprocess, 'run', side_effect=run) as apt, \
              contextlib.redirect_stdout(io.StringIO()):
             setup.ensure_migration_dependencies()
@@ -152,6 +153,8 @@ class MigrationTests(unittest.TestCase):
             original = 'SSH_PORT="5822"\nSSH_HONEYPOT_PORT="22"\nSSH_HONEYPOT_PORTS="22"\n'
             conf.write_text(original)
             conf.chmod(0o640)
+            policy = root / 'server-manager.conf'
+            policy.write_text('AGENT_APPROVAL_URL=https://example.test/ops/agent/api.php\n')
             events = []
             def command(*args, **kwargs):
                 events.append(args)
@@ -171,12 +174,14 @@ class MigrationTests(unittest.TestCase):
                 for name, value in replacements.items():
                     stack.enter_context(mock.patch.object(setup, name, value))
                 stack.enter_context(mock.patch.object(window, 'STATE', str(root / 'run/window.json')))
+                stack.enter_context(mock.patch.object(window, 'POLICY', str(policy)))
                 stack.enter_context(mock.patch.object(window, 'configuration', return_value=(5822, [])))
                 stack.enter_context(mock.patch.object(window, 'write_state'))
                 stack.enter_context(mock.patch.object(window, 'apply_rules', side_effect=lambda *args: events.append(('gate', args))))
                 stack.enter_context(mock.patch.object(window, 'reconcile'))
                 stack.enter_context(mock.patch.object(setup, 'socket_mode', return_value=False))
                 stack.enter_context(mock.patch.object(setup, 'command', side_effect=command))
+                stack.enter_context(mock.patch.object(route, 'excluded_ports', return_value=set()))
                 stack.enter_context(mock.patch.object(setup, 'listener', side_effect=[False, True, backend_ready]))
                 stack.enter_context(mock.patch.object(setup.shutil, 'which', return_value='/mock'))
                 stack.enter_context(mock.patch.object(setup.sys.stdin, 'isatty', return_value=True))
@@ -187,7 +192,7 @@ class MigrationTests(unittest.TestCase):
                     setup.migrate(console_recovery=console_recovery)
                     self.assertIn('SSH_PORT="2345"', conf.read_text())
                     self.assertTrue((root / 'state/pending.json').exists())
-                    self.assertNotIn('2345', output.getvalue())
+                    self.assertIn('TCP/2345', output.getvalue())
                 else:
                     with self.assertRaisesRegex(RuntimeError, 'backend is not listening'):
                         setup.migrate(console_recovery=console_recovery)

@@ -22,12 +22,25 @@ def choose_trigger(state, policy, evidence, failed_services, now, requested=Fals
     old = state.get('last_model_pressure', {})
     worsening = (evidence.get('disk_used_percent', 0) >= old.get('disk_used_percent', 100) + 2
         or evidence.get('memory_available_percent', 100) <= old.get('memory_available_percent', 0) - 5)
+    # Disk growth is measured over 30-60 minutes, not between two ticks: a node that
+    # writes 5 MB of logs in one minute is not filling its disk. And it only matters
+    # when, at that rate, the disk would reach its threshold within a day. Before this,
+    # healthy nodes called the model every 15-25 minutes (2026-12-17).
     previous = state.get('resource_sample')
     growth = False
-    if isinstance(previous, dict) and 60 <= now - previous.get('at', now) <= 7200:
-        delta = evidence.get('disk_used_bytes', 0) - previous.get('disk_used_bytes', 0)
-        growth = delta * 3600 / (now - previous['at']) >= cfg['disk_growth_bytes_per_hour'] > 0
-    state['resource_sample'] = dict(at=now, disk_used_bytes=evidence.get('disk_used_bytes', 0))
+    age = now - previous.get('at', now) if isinstance(previous, dict) else None
+    if age is not None and 1800 <= age <= 7200:
+        rate = (evidence.get('disk_used_bytes', 0) - previous.get('disk_used_bytes', 0)) * 3600 / age
+        if rate >= cfg['disk_growth_bytes_per_hour'] > 0:
+            used, free = evidence.get('disk_used_bytes', 0), evidence.get('disk_available_bytes')
+            limit = evidence.get('disk_threshold_percent')
+            if isinstance(free, (int, float)) and isinstance(limit, (int, float)):
+                room = limit / 100 * (used + free) - used
+                growth = room <= rate * 24
+            else:
+                growth = True
+    if age is None or not 0 <= age < 3600:
+        state['resource_sample'] = dict(at=now, disk_used_bytes=evidence.get('disk_used_bytes', 0))
     failed = sorted(failed_services)
     new_failure = failed and failed != state.get('last_model_failed_services', [])
     if requested:
@@ -98,7 +111,8 @@ def choose_issue(state, now, requested=False):
     """Rotate due work by last assessment; discovery order only breaks ties."""
     # Ignored and locally handled issues never reach the model.
     pending = [item for item in state.get('issues', {}).values()
-               if item.get('status') != 'solved' and ai_eligible(item)]
+               if item.get('status') != 'solved' and ai_eligible(item)
+               and not item.get('waiting_for')]
     due = [item for item in pending if isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
     candidates = due or (pending if requested else [])
@@ -106,7 +120,9 @@ def choose_issue(state, now, requested=False):
         # Upgrade existing state without assessing its oldest issue once again.
         previous = (state.get('last_assessment_checked_at', 0)
                     if not state.get('fair_issue_queue') and state.get('active_issue_key') == item['key'] else 0)
-        return (item.get('last_assessed_at', previous), item['discovered_at'], item['key'])
+        # Open work comes before retries of cases that are with the owner.
+        return (item.get('status') == 'with_owner', item.get('last_assessed_at', previous),
+                item['discovered_at'], item['key'])
     return min(candidates, key=priority)['key'] if candidates else None
 
 
@@ -128,5 +144,5 @@ def activate_issue(state, key):
 
 def mark_issue_assessed(state, now):
     item = state.get('issues', {}).get(state.get('active_issue_key'))
-    if item and item['status'] != 'solved':
+    if item and item['status'] not in ('solved', 'settled'):
         item['last_assessed_at'] = now

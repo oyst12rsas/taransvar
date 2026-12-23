@@ -37,8 +37,11 @@ not stop the separately managed `taralink.service`. No fields or tables are
 deleted by these reviewed migrations. Future migrations must be reviewed and
 added to the allowed range before they run automatically.
 
-A machine that already installed DKMS before this migration feature can
-enable the database updater separately:
+Machines on the standard upgrade (`sudo tarasec upgrade`) get their migrations
+from the upgrade itself; there the installer below does nothing, and upgrade
+retires an older `tarasec-db-migrate.timer`, which ran a fixed checkout and failed
+once that checkout was behind the database. Other machines that installed DKMS
+before this migration feature can enable the database updater separately:
 
 ```bash
 clear
@@ -53,10 +56,15 @@ starts. Run `sudo perl misc/check_db_version.pl` manually to inspect a
 mismatch. Inspect migration failures with
 `journalctl -u tarasec-db-migrate.service -b`.
 
-The installer reuses `/usr/src/tarakernel-1.0` only when it matches the
-checkout's source exactly; it refuses to overwrite a different registered
-source. A future TaraSec module source update needs a deliberate DKMS version
-bump and installation of that version. Building a module for a new kernel does
+The installer reuses `/usr/src/tarakernel-1.0` when it matches the release's
+source; build output left in that directory (`.o`, `.ko`, `.cmd`,
+`Module.symvers` and similar) is ignored. When the registered source differs
+(an older checkout registered the same version), it keeps a copy under
+`/var/lib/tarasec/upgrade/backups/dkms-source-<time>/`, re-registers the release
+source and builds it. If that build or install fails, the previous source is
+restored and reinstalled for the running kernel. The loaded module is never
+replaced before a reboot. A future TaraSec module source update should still
+bump the DKMS version. Building a module for a new kernel does
 not fix a kernel bug in the module or a module-signing requirement such as
 Secure Boot. After reboot, check `systemctl status taralink`,
 `lsmod | grep tarakernel`, and `journalctl -u taralink -b`.

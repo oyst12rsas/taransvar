@@ -1,9 +1,17 @@
-# Set the address here and in hotspot-gateway-registration.php to the central
-# server's NetBird IP. Allow only the hotspot group to reach TCP 8091 via NetBird.
-Listen 100.68.126.0:8091
-<VirtualHost 100.68.126.0:8091>
+# Hotspot gateway registration and status heartbeat listener on the central
+# server. Set the central server's NetBird IP in hotspot-gateway-registration.php.
+#
+# Listen on every interface, not on the NetBird IP: at boot Apache can start
+# before NetBird has assigned its address, and a bind to a missing address stops
+# all of Apache, port 80 included. Access is limited to NetBird peers below;
+# also allow only the hotspot group to reach TCP 8091 in NetBird policy.
+Listen 8091
+<VirtualHost *:8091>
     DocumentRoot /var/www/html
     <Location "/">
-        Require expr "%{REQUEST_URI} =~ m#^/script/(hotspotGatewayRegister|statusReport)[.]php$#"
+        <RequireAll>
+            Require ip 100.68.0.0/16
+            Require expr "%{REQUEST_URI} =~ m#^/script/(hotspotGatewayRegister|statusReport)[.]php$#"
+        </RequireAll>
     </Location>
 </VirtualHost>

@@ -37,6 +37,7 @@ tests passed. Each applicable capability needs a reviewed procedure record.
 | Local manager | Enrolled nodes | Fresh local assessment and approval-service connection | misc/install_agent_approvals.sh |
 | SSH | Managed nodes | Effective auth, IPv4/IPv6 filtering, login report and verified recovery | misc/setup_ssh_honeypot.sh, misc/install_ssh_login_report.sh |
 | App management | App-enabled | Node identity, manager login, current status/assessment | misc/setup_node_app_services.sh |
+| Special server status | AI, mail, log archive and similar servers without the web app | `tarasec-server status` is fresh; a paired phone receives it | misc/setup_managed_server.sh, docs/MANAGED_SERVER.md |
 | Partner observation | Configured participants | Incident received, distributed and restrictions observed | misc/install_partner_observation.sh |
 | Hotspot | Explicitly enabled hotspot | Real-client DHCP, TaraSec portal, access, quota, Internet and logout | misc/setupWifiNicAsHotspot.pl, misc/install_opennds.sh |
 | Demos | Explicit test participants | Expected start, observations, release/cleanup for each enabled demo | docs/DEMO5_PARTNER_CONTAINMENT.md and demo routines |
@@ -214,22 +215,42 @@ fresh assessment stops reporting it.
 
 For a broad VPN INPUT finding the model uses the read-only `firewall_input`
 diagnostic: IPv4/IPv6 INPUT rules with packet counters, `iptables -S INPUT`,
-TCP/UDP listeners and the configured `WAN_INTERFACE` and `SSH_PORT`. It then
+TCP/UDP listeners and the configured `CONTROL_INTERFACE` and `SSH_PORT`. It then
 proposes the narrowing as commands, one per step, each with the exact restore
 command as its recovery plan:
 
-1. insert explicit ACCEPT rules on the VPN interface for the ports that carry traffic;
+1. insert explicit ACCEPT rules on the control interface for the ports that carry traffic;
 2. delete the exact `-A INPUT -i <interface> -j ACCEPT` rule (IPv4 and IPv6 separately);
 3. set the IPv6 INPUT policy to DROP once the explicit IPv6 rules exist;
 4. persist with `netfilter-persistent save`.
 
 Every command goes through command approvals (`docs/OPERATIONS_COMMAND_APPROVALS.md`),
 so the operator approves each step. Risk alone is not a reason to report a
-blocker, because leaving the VPN interface fully open is also a risk. Chain
+blocker, because leaving the control interface fully open is also a risk. Chain
 flushes stay blocked by the base rule pack, and rules must not bypass the SSH
 gate chains for `SSH_PORT`. The command action exists only where commands
 are enabled (demo mode). In other modes the worker cannot run these steps, and
 the change stays with the operator.
+
+## Gateway firewall drift repairs
+
+The deployment inventory reports gateway firewall drift as `deployment:firewall_*`
+issues (hand-written SSH guard that no longer matches `/etc/tarasecfw.conf`, SSH
+open to any source although `SSH_ALLOWED_SOURCES` is set, IPv6 INPUT policy
+ACCEPT, saved rules missing or older than the settings, restore service failed,
+disabled or missing). Each has its own catalog entry (docs/ISSUES.md) with repair
+steps. The worker collects the read-only `firewall_config` diagnostic first (SSH
+and interface fields of the settings only, the guard's assertions next to the
+config values, the files that call the guard, the firewall units with their last
+journal lines, saved-rule timestamps) and `firewall_input` where the live rules
+matter. The settings file is the owner's truth: the repair changes the firewall
+and the guard, never the settings.
+
+Fixing these weaknesses is permitted. In demo mode the model proposes one command
+per assessment with its exact restore command, and each goes through command
+approvals like the VPN narrowing above. A report on one of these issues is
+answered with a correction asking for the next command, so the case is not handed
+to the owner just because a firewall change carries risk.
 
 Add this to the Flowise Response Prompt (the worker also supplies it):
 Allow action diagnostic in addition to report, procedure and reboot. For a
@@ -503,10 +524,18 @@ initramfs, headers, matching TaraKernel vermagic, installed DKMS registration an
 resolvable module dependencies. The first GRUB Linux entry must match that kernel,
 with explicit default entry zero and no saved/one-shot override. Custom bootloaders
 and enabled/unverified Secure Boot remain blocked for owner-specific verification.
-It checks the continuous activity observer and `loginctl` twice; active interactive
-sessions or missing session evidence defer reboot. Failed or interrupted operations
-remain visible; a reboot attempt consumes the configured daily allowance even if
-systemctl fails. Readiness and quiet time are rechecked immediately before dispatch.
+On non-gateway nodes it checks the continuous activity observer and `loginctl`
+twice; active interactive sessions or missing session evidence defer reboot. On a
+node explicitly enrolled with the `gateway` role, reboot readiness instead checks
+authenticated hotspot accounting. A client blocks maintenance only after at least
+256 KiB of measured use in a usage minute, and only until two minutes after its
+latest meaningful-usage minute. Wi-Fi association, radio frames, and low-volume phone
+background requests do not keep a gateway busy. Central DB traffic, demo activity,
+and local login sessions do not hold a gateway reboot. Missing or unreadable activity
+evidence alone does not classify a client as busy. Automatic upgrades use the same
+hotspot-use check and recheck it before dispatch. Failed or interrupted operations remain visible; a reboot attempt
+consumes the configured daily allowance even if systemctl fails. Readiness and
+the applicable activity check are repeated immediately before dispatch.
 
 The root-local checkpoint retains the target kernel, old boot ID, reason, packages,
 service requirements, forwarding settings and current task before dispatch. After
@@ -609,6 +638,34 @@ choices exhaust the bounded loop and report model_stalled with decision_feedback
 in status details; no arbitrary cleanup or action-guard bypass is authorized.
 Actual reboot dispatch still rechecks readiness, activity and the attempt budget.
 
+### Resource pressure debounce and hysteresis
+
+The worker measures disk, memory and load every minute against one threshold
+each. A value that hovers at its threshold (for example MemAvailable near 10% on
+a 1 GB node without swap) would otherwise open and solve the `resource:pressure`
+issue on alternate ticks; one node reported about 689 such events per day, each
+crossing also counted as a new `resource_threshold_crossed` model trigger.
+
+The tick therefore passes raw measurements through a gate before the issue
+lifecycle, model scheduling and configured automatic actions:
+
+- Pressure counts only after `pressure_trigger_samples` consecutive raw triggers
+  (default 3, i.e. three minutes). Shorter spikes from cron jobs are ignored.
+- Once active, pressure clears only when every value is past its threshold by a
+  margin: disk below `disk_used_percent - disk_clear_margin_percent` (default 3),
+  memory above `memory_available_percent + memory_clear_margin_percent`
+  (default 5) and load below `load_per_cpu * load_clear_ratio` (default 0.8).
+- A re-measurement within the same tick, after housekeeping, may clear pressure
+  but never adds a sample.
+
+All four keys are optional in `resource_protection`; invalid values fall back to
+the defaults and `pressure_trigger_samples: 1` restores the earlier immediate
+behaviour. Reports keep the raw result as `resource_pressure.raw_triggered` and
+the gate state as `resource_pressure_gate`. Disk-based log rotation and typed
+resource actions still check the measured values directly. The gate removes the
+event flood; it does not make a node with too little memory healthy, which
+remains an owner sizing decision (swap, RAM or service limits).
+
 ### Automatic log rotation under disk pressure
 
 Demo and Production workers run `/usr/sbin/logrotate /etc/logrotate.conf` when
@@ -640,6 +697,17 @@ The overview disk dot and issues page use the automatic disk maintenance thresho
 (default 85%, reported as resource_pressure.disk_threshold_percent). Yellow begins
 at that threshold; red begins at 90%. Older reports use the 85% default until the
 worker is updated. Below that threshold disk usage is green.
+
+A red dot means someone needs to step in. The Services dot turns red for a service
+in the configured list that is not running, and for any failed `tarasec-*` systemd
+unit, including timer-driven jobs. The single "Needs intervention" dot (issues page,
+app and units list) is red while the agent has an issue that is a failed service, is
+blocked, or is still unresolved a day after discovery. Its text lists them. Issues
+the agent is still working on, and resource pressure (shown by the disk, memory and
+load dots), do not turn it red. Clicking a unit's dots lists every problem the dots
+show on hover. Viewers not logged in as admin see, in both places, only how many
+issues need intervention and that they must log in as admin for the full info. The
+operations agent's findings and the raw JSON report are admin-only as well.
 
 ## Persistent issue repair lifecycle (schema 100)
 
@@ -687,6 +755,79 @@ model; these tables do not add node authentication or authorize remote execution
 Gatekeeper unit details show status, discovery, blockers, next action and the most
 recent 16 centrally received lifecycle events. Complete history can be queried
 from `issueReport` ordered by `reportId`.
+
+### Every case ends solved or with the owner
+
+Owner rule: a node never keeps asking the AI about the same issue without
+progress. An issue the AI cannot finish goes to the owner, and only the owner
+closes it (or a fresh check that stays clear for an hour).
+
+**Retrying an owner case (2026-12-23).** Demo units automatically reconsider
+still-detected owner cases routed to the AI. Production requires
+`"owner_case_retry_after_upgrade": true` in the operations agent policy for
+both upgrade and same-release retries. The case stays with its owner, with
+no new handoff or alert. All normal command approvals, rule packs, quiet
+periods and model budgets still apply. Settled cases remain settled.
+
+- A changed release or installed component revision in
+  `/var/lib/tarasec/upgrade/software.json` enables one attempt.
+  A nightly OS package run alone does not count.
+- Within the same build, the worker compares the effective catalog entry,
+  repair and verification instructions, enabled diagnostic names, newly permitted
+  actions for the last command, available gateway startup tools and selected
+  diagnostic facts.
+  The first eligible tick establishes a baseline. A new input records
+  `ai_retry_inputs_changed`. Unchanged readings, timestamps, journal text,
+  cache expiry and previously seen values do not trigger additional attempts.
+  Each input tracks at most eight distinct values per installed build and handoff.
+- The worker reuses recent observations. On eligible ticks without resource
+  pressure, it can refresh one catalog-requested read-only check every 15
+  minutes across the node, rotating firewall configuration, gateway startup
+  and gateway app service checks. Disabling automatic evidence disables these
+  probes. Other checks rely on already collected evidence.
+- An unsuccessful attempt records `ai_retry_ended`. The next attempt waits for
+  another qualifying change. A retry never authorizes a command.
+
+- **Every assessment ends in one of three ways:** a fix with a permitted
+  action (a fresh check then closes the issue), a request for one more relevant
+  check, or escalation with the exact change a person should make. A "report"
+  fixes nothing, so it counts as an escalation.
+- **With the owner (`with_owner`).** The selected issue goes to the owner when
+  the AI escalates and no paid tier is configured (`needs_escalation`), when it
+  answers `report`, or when it goes round in circles: 2 assessments in a row
+  that try nothing new (no step or diagnostic it has not already tried on this
+  issue; the same fix "succeeding" again while the problem stays is not new).
+  A complex issue may take as many assessments as it needs while each one makes
+  progress, up to a safety net of 10, after which a person looks at it. Waiting
+  for an approval, a running command or quiet time counts neither way. Ticks
+  without a model answer
+  (cooldown, budget) are not counted, and nothing is handed over while a command
+  is running or an approval is awaited. The handover note is fixed text
+  (why it was handed over); the AI's last reasoning stays on the node and is
+  shown by `operations_agent.py --cases`.
+- **Planned fixes: wait instead of asking.** When the issue catalog says a fix is
+  already on its way (`handled_by: nightly_upgrade` or `fixed_in_release: N`), a
+  unit with managed upgrades waits for it and asks nobody. The card says what it is
+  waiting for. The node decides from its own records (release number, when the
+  last update finished), never from model text. Still there an hour after that
+  update, or no update within a day (a release within 14 days): it goes on as
+  usual, and never waits for the same thing twice.
+- **Straight to the owner.** Catalog entries with `send_to_owner` (work done by
+  hand, firmware, updates the nightly run left behind) skip the AI: it has no
+  permitted action for them. The case carries the catalog's instructions.
+- **Verified recovery.** A complete clean check records `no_longer_detected`
+  and removes the immediate intervention warning. Redetection resets the
+  recovery timer. After one hour clear the worker marks the issue solved,
+  even without an update. Recurrence within seven days of automatic closure
+  goes directly to the owner.
+
+- **Settled (`settled`).** The owner settles a case in Gatekeeper (Issues →
+  the issue → "Mark as settled", with a note) or on the node with
+  `sudo operations_agent.py --settle KEY --note "what was done"`. Gatekeeper
+  stores a `settle_requested` row; the local bridge hands it to the agent on its
+  next run, and the agent reports `settled`.
+- **Found again after settling** is a new issue: a new incarnation with its own
+  history and a fresh AI budget, not a reopening of the settled one.
 
 ### Issue catalog: ignore, handle locally or send to the AI
 
@@ -839,7 +980,7 @@ configured under `escalation` in `/etc/tarasec/operations-agent.json`
 budget is the `model_schedule` inside `escalation`. The paid tier cannot
 escalate again. Without an `escalation` block the issue becomes
 `needs_escalation`; with the budget spent it becomes
-`escalation_budget_deferred`. Both are retried after an hour and shown to the
-operator. `model_schedule.max_calls_per_day: 0` at top level still disables
+`escalation_budget_deferred`. A `needs_escalation` issue goes to the owner
+(below); a budget-deferred one is retried after an hour. `model_schedule.max_calls_per_day: 0` at top level still disables
 all model calls.
 

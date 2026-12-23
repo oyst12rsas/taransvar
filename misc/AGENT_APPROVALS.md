@@ -31,9 +31,9 @@ For each node:
 
 The first operator-approved executable proposal is
 `disable_obsolete_gateway_unit`. The
-worker proposes it only on a non-gateway with a failed, non-executable,
-enabled `tarasec-gateway.service` while `netfilter-persistent` is active
-and enabled. It rechecks these conditions after approval. The operation
+worker proposes it only on a non-gateway with a failed, enabled
+`tarasec-gateway.service` (any exit status: a missing program or a script
+that fails) while `netfilter-persistent` is active and enabled. It rechecks these conditions after approval. The operation
 only disables the obsolete unit and clears its failed state; it does not
 run the firewall script, reload SSH, or modify live rules. All other
 findings produce an attention status for operator review.

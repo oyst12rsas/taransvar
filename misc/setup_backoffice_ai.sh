@@ -19,7 +19,10 @@ install_rsyslog_conf() {
     local dst="$2"
     install -m 0644 "$src" "$dst"
     rsyslogd -N1
+    systemctl enable rsyslog
     systemctl restart rsyslog
+    systemctl is-active --quiet rsyslog
+    systemctl is-enabled --quiet rsyslog
 }
 
 install_unit() {
@@ -31,6 +34,11 @@ install_ai_worker() {
     local name="$1"
     install -d -m 0755 /root/taransvar/perl
     install -m 0755 "$SCRIPT_DIR/$name" "/root/taransvar/perl/$name"
+}
+
+install_ai_trace_helper() {
+    install -d -m 0755 /root/taransvar/perl
+    install -m 0644 "$SCRIPT_DIR/request_trace.pm" /root/taransvar/perl/request_trace.pm
 }
 
 case "$ROLE" in
@@ -50,6 +58,7 @@ case "$ROLE" in
         # systemd runs the deployed copies below /root/taransvar/perl, not the
         # source checkout in ~/taransvar/misc. Keep those worker copies current.
         install_ai_worker request-AI.pl
+        install_ai_trace_helper
         install_ai_worker persist_ai_candidates.pl
         install_ai_worker remote_syslog_normalizer.pl
         install_ai_worker queue_ai_assessment.pl

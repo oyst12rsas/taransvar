@@ -17,7 +17,7 @@ $cases = [
     'rejected' => [['rejectedTime' => '2026-10-28 11:00:00'], 'rejected', false],
     'revoked' => [['active' => '0'], 'revoked', false],
     'revoked binary bit' => [['active' => "\x00"], 'revoked', false],
-    'email pending' => [['emailVerifiedTime' => null, 'active' => '0'], 'email_pending', false],
+    'no email confirmation needed' => [['emailVerifiedTime' => null], 'active', true],
     'admin pending' => [['gatewayApprovedTime' => null, 'active' => '0'], 'admin_pending', false],
     'credential pending' => [['credentialHash' => null, 'active' => '0'], 'credential_pending', false],
     'missing expiry allowed' => [['expires' => null], 'active', true],

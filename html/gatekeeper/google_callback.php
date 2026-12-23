@@ -14,7 +14,8 @@ if (!preg_match('/^[a-f0-9]{48}$/D', $state) || !preg_match('/^[a-f0-9]{64}$/D',
     || (int)($_SESSION['google_admin_until'] ?? 0) < time())
     gatekeeperGoogleFail('Sign-in request expired. Please try again.');
 $startedService = $_SESSION['google_admin_service'] ?? null;
-unset($_SESSION['google_admin_state'], $_SESSION['google_admin_until'], $_SESSION['google_admin_service']);
+$returnTo = $_SESSION['google_admin_return'] ?? 'gatekeeper';
+unset($_SESSION['google_admin_state'], $_SESSION['google_admin_until'], $_SESSION['google_admin_service'], $_SESSION['google_admin_return']);
 $cfgPath = '/etc/tarasec/gatekeeper-google.php';
 $cfg = is_readable($cfgPath) ? require $cfgPath : null;
 if (!is_array($cfg) || !preg_match('/^[a-f0-9]{64}$/D', (string)($cfg['shared_secret'] ?? '')))
@@ -72,4 +73,12 @@ session_regenerate_id(true);
 $_SESSION['userid'] = (int)$user['userId'];
 $_SESSION['isAdmin'] = 1;
 $_SESSION['hold'] = 0;
+if ($returnTo === 'hotspot') {
+    // The hotspot back office shares this PHP session but has its own login keys.
+    $_SESSION['loggedin'] = true;
+    $_SESSION['user'] = $email;
+    $_SESSION['superuser'] = true;
+    header('Location: ../hotspot/index.php?f=main', true, 303);
+    exit;
+}
 header('Location: index.php?f=main', true, 303);

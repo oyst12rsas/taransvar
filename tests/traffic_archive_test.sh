@@ -6,7 +6,7 @@ t=$(mktemp -d); sock=$t/s; mkdir "$t/bin" "$t/remote" "$t/data"
 trap 'kill $(cat "$t/pid" 2>/dev/null) 2>/dev/null || true; sleep 1; rm -rf "$t"' EXIT
 mariadb-install-db --no-defaults --datadir="$t/data" --auth-root-authentication-method=normal --skip-test-db >/dev/null 2>&1
 server=$(command -v mariadbd || echo /usr/sbin/mariadbd)
-"$server" --no-defaults --datadir="$t/data" --socket="$sock" --pid-file="$t/pid" --skip-networking >"$t/log" 2>&1 &
+"$server" --no-defaults --user="$(id -un)" --datadir="$t/data" --socket="$sock" --pid-file="$t/pid" --skip-networking >"$t/log" 2>&1 &
 for i in {1..30}; do mariadb --no-defaults -uroot -S "$sock" -e 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
 real=$(command -v mariadb); realdump=$(command -v mariadb-dump)
 printf '#!/bin/bash\nexec %s --no-defaults -uroot -S %s "$@"\n' "$real" "$sock" >"$t/bin/mariadb"
