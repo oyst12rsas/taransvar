@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ class PolicyTests(unittest.TestCase):
                 programs['ipset'] = '/usr/sbin/ipset'
 
         with mock.patch.object(setup.shutil, 'which', side_effect=lambda name: programs.get(name, '/mock/' + name)), \
+             mock.patch.object(setup.route, 'run', return_value=subprocess.CompletedProcess(['/usr/bin/python3'], 0, '', '')), \
              mock.patch.object(setup.subprocess, 'run', side_effect=run) as apt, \
              contextlib.redirect_stdout(io.StringIO()):
             setup.ensure_migration_dependencies()
@@ -104,15 +106,26 @@ class PolicyTests(unittest.TestCase):
             return json.dumps({'MESSAGE': json.dumps({'sensor': 'tarasec-ssh-lite', 'event': 'ssh_login_failed',
                                                      'dst_port': port, 'timestamp': stamp})})
         def run(*args, **kwargs):
-            return subprocess.CompletedProcess(args, 0, '\n'.join(events) if args[0] == 'journalctl' else '', '')
+            if args[0] != 'journalctl':
+                return subprocess.CompletedProcess(args, 0, '', '')
+            pattern = args[args.index('--grep') + 1]
+            limit = int(args[args.index('-n') + 1])
+            matching = [line for line in events if re.search(pattern, json.loads(line)['MESSAGE'])]
+            return subprocess.CompletedProcess(args, 0 if matching else 1, '\n'.join(matching[-limit:]), '')
         with mock.patch.object(route, 'config', return_value=(cfg, 2345, 22, [])), mock.patch.object(route.time, 'time', return_value=1000), mock.patch.object(route, 'run', side_effect=run):
-            events[:] = [event(4000)] * 10 + [event(2345, 800)] * 10
+            events[:] = [event(4000)] * 2100 + [event(23450)] * 10
             route.require_quiet(2345)
-            events += [event(2345)] * 5
+            events += [event(2345, 800)] * 10
+            route.require_quiet(2345)
+            events[:0] = [event(2345)] * 5
             with self.assertRaisesRegex(RuntimeError, 'recent credential attacks'):
                 route.require_quiet(2345)
-            events[:] = ['{}'] * 2001
+            events[:] = [event(2345)] * 2001
             with self.assertRaisesRegex(RuntimeError, 'overloaded'):
+                route.require_quiet(2345)
+        with mock.patch.object(route, 'config', return_value=(cfg, 2345, 22, [])), mock.patch.object(
+                route, 'run', return_value=subprocess.CompletedProcess([], 1, '', 'journal read failed')):
+            with self.assertRaises(route.DecoyCommandError):
                 route.require_quiet(2345)
         with mock.patch.object(route, 'config', return_value=(cfg, 2345, 22, [])), mock.patch.object(route, 'run', side_effect=RuntimeError('reader failed')):
             with self.assertRaises(RuntimeError):
@@ -140,6 +153,8 @@ class MigrationTests(unittest.TestCase):
             original = 'SSH_PORT="5822"\nSSH_HONEYPOT_PORT="22"\nSSH_HONEYPOT_PORTS="22"\n'
             conf.write_text(original)
             conf.chmod(0o640)
+            policy = root / 'server-manager.conf'
+            policy.write_text('AGENT_APPROVAL_URL=https://example.test/ops/agent/api.php\n')
             events = []
             def command(*args, **kwargs):
                 events.append(args)
@@ -159,12 +174,14 @@ class MigrationTests(unittest.TestCase):
                 for name, value in replacements.items():
                     stack.enter_context(mock.patch.object(setup, name, value))
                 stack.enter_context(mock.patch.object(window, 'STATE', str(root / 'run/window.json')))
+                stack.enter_context(mock.patch.object(window, 'POLICY', str(policy)))
                 stack.enter_context(mock.patch.object(window, 'configuration', return_value=(5822, [])))
                 stack.enter_context(mock.patch.object(window, 'write_state'))
                 stack.enter_context(mock.patch.object(window, 'apply_rules', side_effect=lambda *args: events.append(('gate', args))))
                 stack.enter_context(mock.patch.object(window, 'reconcile'))
                 stack.enter_context(mock.patch.object(setup, 'socket_mode', return_value=False))
                 stack.enter_context(mock.patch.object(setup, 'command', side_effect=command))
+                stack.enter_context(mock.patch.object(route, 'excluded_ports', return_value=set()))
                 stack.enter_context(mock.patch.object(setup, 'listener', side_effect=[False, True, backend_ready]))
                 stack.enter_context(mock.patch.object(setup.shutil, 'which', return_value='/mock'))
                 stack.enter_context(mock.patch.object(setup.sys.stdin, 'isatty', return_value=True))
@@ -175,7 +192,7 @@ class MigrationTests(unittest.TestCase):
                     setup.migrate(console_recovery=console_recovery)
                     self.assertIn('SSH_PORT="2345"', conf.read_text())
                     self.assertTrue((root / 'state/pending.json').exists())
-                    self.assertNotIn('2345', output.getvalue())
+                    self.assertIn('TCP/2345', output.getvalue())
                 else:
                     with self.assertRaisesRegex(RuntimeError, 'backend is not listening'):
                         setup.migrate(console_recovery=console_recovery)

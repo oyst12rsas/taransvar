@@ -14,15 +14,55 @@ without role, mode or per-component prompts. Merely having tarasecfw.conf does
 not identify a gateway. Database/Gatekeeper tasks are omitted on protection-only
 nodes. This maintenance scope does not reconfigure network or central-server roles.
 
-Paused rollouts, test cohorts, the 24-hour promotion gate, active traffic/sessions,
-failed candidates and missing local credentials remain respected. A held check
-reports its reason instead of asking for a terminal decision. Initial secrets,
-manager/key enrollment and experimental kernel testing remain explicit setup.
+A manual invocation skips the quiet-activity and idle-session checks. Once
+the central gate allows the release, a manual run can retry a previous local
+failure on the same revision and generation. The previous diagnostics are in
+`/var/lib/tarasec/upgrade/last-daily-error.json`. It also
+selects the newest offered `main` revision when the central gate otherwise
+permits only the older stable fleet revision, and runs tasks marked
+`being_tested` on the requested node. If the central rollout evidence cannot be
+obtained (central server unreachable, feed not enrolled, stale or invalid answer),
+a manual run is not blocked: it reports the reason and installs the fetched `main`
+revision, as `--standalone` would. An open AI collaboration freeze is reported but
+does not stop a manual run. A freeze status that cannot be read is never treated
+as a freeze, for manual or scheduled runs. An explicit
+central pause, failed-candidate hold and local prerequisites still apply; when one of them
+stops a manual run, the message names `sudo tarasec upgrade --standalone` as the
+local-only alternative. Scheduled fleet
+runs and invocations with `--automatic` keep the quiet-activity, inactive-session,
+freeze and promotion checks. Test-cohort nightly runs continue to skip activity
+checks and the collaboration freeze. Local tasks marked for manual installation
+or local testing remain withheld. A held check reports its reason instead of
+asking for a terminal decision. Initial secrets and manager/key enrollment remain
+explicit setup.
 
 `--plan`, `--status` and `--help` remain read-only. `--enable-daily` configures
 the same scheduler without an immediate run; `--roles` can set the first scope.
 Saved roles require `--enable-daily --assign-roles --roles ...` to change.
 Existing Never exclusions are retained during initial automatic enrollment.
+
+## Standalone upgrades from the public repository
+
+Any owner with local sudo access can upgrade the installed core from a reviewed
+TaraSec checkout:
+
+```bash
+cd ~/taransvar
+sudo ./tarasec upgrade --standalone
+```
+
+This applies the local database, runtime, Taralink and Gatekeeper steps as
+applicable, and refreshes what is already installed so nothing keeps running
+older code: an installed AI operations agent is updated (never installed for
+the first time), and on a unit enrolled in managed upgrades the installed
+upgrade controller (`/usr/local/lib/tarasec-upgrade`) is refreshed from the
+same checkout once every step has succeeded. The local sudo invocation authorizes the run. It runs without a
+terminal or confirmation prompts and takes required backups automatically.
+A failed backup stops the migration.
+Standalone upgrades use no central activity credential, Google approval or
+fleet rollout decision. They leave automatic fleet enrollment and optional
+integrations to their respective setup commands. Use `--no-pull` with a
+reviewed, pinned checkout.
 
 The older interactive setup workflow is available explicitly with
 `sudo ./tarasec upgrade --interactive` on an unenrolled installation. The
@@ -41,6 +81,12 @@ When migration is needed, free space must cover a conservative size estimate and
 a 256 MiB reserve before dumping. A dump is published as taransvar.sql only after
 success; interrupted or failed dumps created by this run are removed. Completed
 recovery backups are preserved. No migration runs after a failed backup.
+With MariaDB's dump client, the backup keeps every table definition but leaves out
+the rows of the bulk telemetry tables `traffic`, `partnerRouterStatusLog` and
+`syslog`, and the space estimate excludes them too. Those rows have their own
+retention and archive path and dominate the database size, so this lets upgrades
+run on small disks. A client without `--ignore-table-data` (for example older
+MySQL) keeps the full dump and full space estimate.
 
 At model setup, **blank selects the TaraSec system** (including at the Flowise
 prediction URL prompt); **none postpones**. A custom Flowise HTTP(S) prediction
@@ -144,6 +190,23 @@ safe verified upgrade adapters. Production disables the legacy independent DB-mi
 schema migrator also requires confirmation in Production; unattended timer calls
 cannot bypass it. Other system package-maintenance policies are unchanged.
 
+The managed rollout has a separate low risk telemetry task before database
+migrations. It installs the kernel-log and conntrack collector scripts and
+their systemd services on non-central nodes, even when a later database task
+fails. The runtime installer also refreshes these files. Both paths check the
+local `setup.isGlobalDbServer` value before enabling the workers, and repeated
+healthy installs do not restart them. The central database server skips these
+packet collectors. Verify a node with:
+
+```sh
+sudo systemctl status worker_read_dmesg.service worker_conntrack.service --no-pager
+sudo journalctl -u worker_read_dmesg.service -u worker_conntrack.service -n 80 --no-pager
+```
+
+An upgrade does not rewrite the gateway firewall or remove broad VPN INPUT
+rules. Those changes can interrupt management access and require a reviewed
+firewall plan plus verified recovery access.
+
 ## Modes
 
 `/etc/tarasec-deployment-mode` is a root-owned, world-readable policy file with
@@ -176,6 +239,11 @@ logical database dump must succeed before the additive schema migration runs.
 Restore configuration files from the printed backup path after inspecting them;
 restore the SQL dump with a DBA's supervision. Restore is deliberately not
 performed automatically after partially applied DDL.
+
+Managed database failures identify the failing stage and exit code in the
+central status. Bounded subprocess output is retained locally, root-readable
+only, at `/var/lib/tarasec/upgrade/last-daily-error.json` for diagnosis; it is
+not sent to the central server.
 
 Local DB credentials in web `dbfunc.php` are preserved. Non-credential runtime
 and web files are overwritten from the reviewed checkout; local customizations
@@ -353,7 +421,7 @@ diagnosis; a failed listener check is not automatically treated as success.
 
 ### Require both SSH key and account password
 
-The `ssh-auth` step checks the effective SSH policy for the invoking administrator. `AuthenticationMethods any` produces a warning and offers `yes/no/never`. This high-risk step always requires confirmation, even in demo mode; `never` can be reconsidered with `--review-declined`. An effective `publickey,password` policy skips the offer. Custom policies are reported and require manual review.
+The `ssh-auth` step checks the effective SSH policy for the invoking administrator. `AuthenticationMethods any` produces a warning and offers `yes/no/never`. This high-risk step always requires confirmation, even in demo mode; `never` can be reconsidered with `--review-declined`. An effective `publickey,password` policy skips the offer. Custom policies are reported and require manual review. On a unit with daily managed maintenance, `ssh-auth` is withheld (`requires_local_testing`) and `--interactive` is refused; apply it with `sudo tarasec upgrade --configure-ssh-auth` in an interactive terminal. It arms a ten-minute rollback, and keeps the change only after you confirm a NEW login that asked for both the key and the account password.
 
 Yes asks for the administrator account, requires a set account password and confirmation of a tested key login and independent console recovery. It backs up its managed drop-in, arms a ten-minute rollback, validates SSH syntax and effective policy, then reloads SSH. The operator must test a new connection with connection sharing disabled and confirm that both the key and server account password were required. Only then is rollback cancelled. Refusal or interruption restores the previous drop-in immediately; loss of the terminal leaves the recovery timer armed. Google/TOTP opening, SSH ports and firewall rules are preserved. A private-key passphrase is not the server account password. This applies to new connections; existing sessions remain available during verification.
 
@@ -363,7 +431,7 @@ The operations upgrade now verifies its configured authenticated demo collector 
 
 Run `sudo tarasec upgrade` normally. The operations step checks activity readiness before testing the model connection. It reuses existing feed settings without another prompt; when the URL is missing, the interactive upgrade includes feed enrollment in the normal flow. Enter preserves existing settings, and `none` postpones. HTTPS is the default; explicitly entered literal NetBird/loopback HTTP URLs require their corresponding verified route. See `docs/OPERATIONS_ACTIVITY_DEPLOYMENT.md` for central source-IP enrollment and secure key transfer. Missing enrollment remains an explicit operations issue, never presumed inactivity. The former `--configure-activity` option remains compatible for older instructions but is not required.
 
-Reboot reports now distinguish a missing/stale observer, missing demo URL/key, HTTP failures, active demos, routed traffic and a quiet period still accumulating. Collector diagnostics exclude raw exception strings and credentials. Session activity and demo-feed failures are reported together rather than one hiding the other.
+For non-gateway roles, reboot reports distinguish a missing/stale observer, missing demo URL/key, HTTP failures, active demos, routed traffic and a quiet period still accumulating. Gateway nodes use authenticated hotspot accounting: a client blocks maintenance only after at least 256 KiB of measured use in a usage minute, and only until two minutes after its latest meaningful-usage minute. Wi-Fi association, radio frames, and low-volume phone background requests do not keep the gateway busy. Gateway checks do not wait on central DB traffic, demo activity or local login sessions. Missing or unreadable activity evidence alone does not classify a client as busy. Collector diagnostics exclude credentials.
 
 During every agent cycle, activity readiness is sampled before model budget checks and reboot maintenance. In demo/production maintenance modes, a configured but stopped observer is enabled/started and a stale running observer is restarted, with attempts limited to once per five minutes. A healthy observer is not restarted, so continuous quiet time is preserved. Fresh incomplete samples retry within the observer itself. Custom probes retain their owner-managed lifecycle; inspection mode does not change services. Activity-monitoring issues are reported even when no reboot is pending. This uses the installed source-IP-bound feed credentials; it does not create credentials or assume the absence of client traffic proves the absence of all demo sessions.
 
@@ -435,7 +503,13 @@ mode. Other nodes use the same one-time enrollment command. Unassigned units reu
 changes require `--enable-daily --assign-roles --roles ...`.
 
 The daily window is **03:00–03:10 Europe/Oslo**, including daylight-saving changes.
-Units which were off catch up through the persistent timer. Busy units defer,
+Units which were off catch up through the persistent timer. A busy unit (demo,
+traffic, active session, or another upgrade task running) tries again after one
+hour until it is no longer busy. When it is busy because of local activity, the
+minute health checker also runs the same local quiet check every minute and
+starts the upgrade in the first quiet minute, at any time of day: people may be
+busy all night, and a quiet afternoon is as good a time as 03:00. Busy is not a
+failure and does not hold other units. Busy units defer,
 rather than disrupting demos, forwarded traffic or recently active sessions.
 A small root health checker runs every minute, independent of the model, and
 checks eligible services, schema and local Gatekeeper HTTP response. These bounded
@@ -452,6 +526,11 @@ Release task states live in `release.json.managed_tasks`:
 
 An absent or unsupported task is never converted into a command. New task IDs
 need a reviewed typed adapter; unknown IDs are flagged for manual installation.
+An owner-requested manual upgrade may run the reviewed `tarakernel` DKMS adapter
+even while its nightly state is `requires_local_testing`. It builds/verifies the
+running and newest installed kernels without replacing the loaded module or
+rebooting; the task remains withheld from nightly fleet upgrades until its
+release state is separately promoted.
 An unchanged, verified working component is not reinstalled. The controller uses
 component content fingerprints, recorded source revisions and effective checks;
 a downloaded source revision alone does not count as an installed release.
@@ -462,13 +541,46 @@ without terminal prompts. For example, an existing Cowrie listener is not replac
 and a ready taralink task cannot silently install an experimental kernel module.
 
 The central service pins exact Git revisions. Only test units may nominate a new
-candidate. Fleet units receive the previous promoted revision until the new one
-has accumulated **24 continuous hours** of fresh, healthy test-unit reports and
-fresh post-deployment health evidence. The next daily fleet window deploys it.
-Pending setup, missing/stale reports, stale health samples or wrong-generation
-receipts cannot promote a candidate. A test failure latches a hold; automatic
-retry cannot clear it. **Discard failed candidate and test latest** explicitly
-resets the generation and starts testing again. **Pause all upgrades** prevents
+candidate. Fleet units receive the previous promoted revision until enough test
+units (setting *Test units that must be healthy*, default **3**) report the new one
+installed, verified and healthy with fresh post-deployment health evidence. There is
+**no observation period by default**: the number of units is the evidence, so the
+candidate is promoted at the first evaluation after that. Test units that have not
+reported for 30 minutes (switched off, asleep) lower the requirement to the number
+online, but never below two (or the setting, if lower) while two or more are assigned,
+so one machine alone cannot release to the fleet. An explicit `soak_seconds` in
+`policy.json` still adds a waiting period; the 82800 and 86400 values older installers
+wrote are read as none.
+
+Test units take the newest candidate in the 03:00–03:10 window. A fleet unit waiting for
+a candidate (no fleet release yet, or a newer candidate under test) asks again every
+30 minutes, and installs a promoted release once it is quiet, so a release verified in
+the nightly window normally reaches the fleet the same night. Pending setup,
+missing/stale reports, stale health samples or wrong-generation receipts cannot promote
+a candidate. Silence is never success: a test unit whose last report shows it started
+the candidate (`running`) and that has no verified or failed result 40 minutes later,
+on central time and whether or not it is still reporting, is failing the candidate.
+A test failure holds the fleet only. Test units keep running: they retry the candidate
+at each daily run, report every failure (unit, version, part and reason, listed on the
+Upgrade rollout page), and may nominate a newer revision that fixes it. The fleet
+continues once each failing unit reports the candidate verified and healthy again.
+The newest revision wins. A test unit offers the `main` head it has just fetched, and
+an offer newer than an unpromoted candidate nominates that revision at once, without a
+manual reset. Test units are therefore never sent back to an older revision than the
+one they fetched, and test units the owner upgrades by hand count for the candidate they
+install: upgrading two or three more test units to current `main` is enough for it to
+promote. Upgrader fixes ship inside the candidate, so they reach test units the same
+way. Only a candidate in a configured observation period (`soak_seconds` above zero)
+with enough healthy units is kept until that period ends.
+Test units do not wait for 03:00 once a candidate is approved: when the first test
+unit shows as ready on it, the other test units install that candidate on their own from
+30 minutes later. Each test unit asks central every 15 minutes (from the minute health
+check) without offering its own `main`, so this never nominates a newer candidate; a
+failed attempt is retried by the nightly run. Kernel module and taralink being down are
+shown as warnings on the rollout page and do not hold promotion.
+Health failures are rechecked every minute; a failed installation clears only through
+another upgrade run. **Discard failed candidate and test latest** still resets the
+generation and starts testing again. **Pause all upgrades** prevents
 subsequent dispatch, but cannot undo an installer already running.
 
 Scheduled fetching does not execute newly fetched `main`. The fixed installed
@@ -486,9 +598,31 @@ Deployment status is reported through the existing minute report. The TaraSec
 upgrade dot and unit issue details show withheld tasks, pending prerequisites and
 failed checks. Use the central web page for pause/reset instead of logging into
 individual units. This release has automated regression coverage; live test-unit
-enrollment, complete observation-period promotion and real fleet deployment still
+enrollment, promotion without an observation period and real fleet deployment still
 require deployment verification. No units are enrolled merely by merging code.
 
+
+### OS package updates in the nightly window
+
+Each nightly run (and every `sudo tarasec upgrade` on an enrolled unit) first
+installs pending Ubuntu package updates, before the TaraSec release, so package
+service restarts never collide with a release or its health checks:
+`apt-get update`, then a non-interactive `apt-get --with-new-pkgs upgrade`. It
+never removes packages and keeps local configuration files (`--force-confold`).
+It runs at most once a day, waits for the same quiet/session check as the
+release (a hand-run upgrade does not wait), and holds the upgrade lock so the
+minute health check pauses meanwhile. Ubuntu's own `apt-daily-upgrade.timer` is
+switched off on enrolled units; `apt-daily.timer` (package list refresh) stays.
+A kernel update leaves `reboot-required`, which the operations agent's governed
+reboot handles.
+
+The result is kept as `os_packages` in `/var/lib/tarasec/upgrade/state.json` and
+`software.json`. A failure is recorded, never fatal: the release still runs. The
+operations agent does not ask the AI about pending package updates until the
+nightly run has tried (or 26 h passed without one), and not for an hour after a
+successful run; only updates still there after that become an AI case. Set
+`"os_packages": false` in `/etc/tarasec/managed-upgrade.json` to leave package
+updates to Ubuntu (then re-enable `apt-daily-upgrade.timer` yourself).
 
 ## Approval-worker updates, including SSH countdown reporting
 
@@ -572,7 +706,9 @@ connections do not repeat model enrollment. A custom endpoint/provider with a
 missing, empty or unreadable credential file remains selected and reports that
 specific prerequisite; it is not treated as a brand-new setup and is not silently
 replaced with TaraSec enrollment. Incomplete hosted enrollment resumes its existing
-approval flow. The provider picker is reserved for an unconfigured connection.
+approval flow. For an unconfigured connection, use
+`--configure-operations --choose-model-provider` to open the custom provider picker.
+Without that option, setup uses TaraSec enrollment if no existing connection can be reused.
 For an unconfigured agent, an existing root-trusted `/etc/tarasec.conf` Flowise
 connection is discovered before the provider picker. It reads `TARASEC_FLOWISE_URL`
 and `TARASEC_FLOWISE_API_KEY` (or the existing `FLOWISE_*` aliases) using the same

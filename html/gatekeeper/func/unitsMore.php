@@ -1,8 +1,10 @@
 <?php
 require_once __DIR__.'/../../script/upgradeNotices.php';
+require_once __DIR__.'/adminLoginLink.php';
 require_once __DIR__.'/agentStatusView.php';
 require_once __DIR__.'/operationsStatusView.php';
 require_once __DIR__.'/diskStatusView.php';
+require_once __DIR__.'/managedServerView.php';
 //unitsMore.php
 
 
@@ -30,25 +32,106 @@ function addUnitIssue(&$issues, $severity, $label, $message)
     $issues[] = array("severity" => $severity, "label" => $label, "message" => $message);
 }
 
-function collectUnitIssues($status, $secondsSince)
+/**
+ * Central server only: what blocks upgrades for one unit, naming the other units responsible.
+ * $unitIp is the unit's address, 'local' for this computer, or null when unknown (no entry).
+ */
+function unitRolloutBlocker($unitIp, $enrolled = true)
+{
+    static $context = false;
+    if ($unitIp === null || $unitIp === '') return null;
+    if ($context === false) {
+        $context = null;
+        $dir = '/var/lib/tarasec-rollout';
+        $policy = @json_decode((string)@file_get_contents($dir.'/policy.json'), true);
+        $state = @json_decode((string)@file_get_contents($dir.'/state.json'), true);
+        if (is_array($policy) && is_array($state) && function_exists('getConnection')) {
+            require_once __DIR__.'/../../script/upgradeRolloutLib.php';
+            try {
+                $directory = upgradeRolloutUnitDirectory(getConnection());
+                $units = $directory['units'];
+                $local = $directory['local'];
+            } catch (Throwable $e) { return null; }
+            $context = array('policy' => $policy, 'state' => $state, 'units' => $units, 'local' => $local);
+        }
+    }
+    if ($context === null) return null;
+    $own = $unitIp === 'local' ? $context['local'] : array((string)$unitIp);
+    return upgradeRolloutBlockers($context['policy'], $context['state'], $context['units'], $own, $enrolled);
+}
+
+/**
+ * $intervention: reasons from the status as the unit reported it. Pass them when
+ * $status['operationsAgent']['issues'] was hidden or replaced for display;
+ * otherwise they are read from $status.
+ */
+function collectUnitIssues($status, $secondsSince, $unitIp = null, ?array $intervention = null)
 {
     $issues = array();
-    $upgrade = taraSecUpgradeView($status);
+    $na = statusNotApplicable($status);
+    $status = array_diff_key($status, $na);     // no issue for a field the server says does not apply
+    $upgrade = isset($na['upgrade']) ? array('color' => 'green') : taraSecUpgradeView($status);
     if ($upgrade['color'] !== 'green') addUnitIssue($issues, $upgrade['color'], 'TaraSec upgrade', $upgrade['message']);
+    $software = is_array($status['software'] ?? null) ? $status['software'] : array();
+    $enrolled = !empty($software['managed_upgrade']) || (($software['automatic_upgrade']['enrolled'] ?? null) === true);
+    $blocker = unitRolloutBlocker($unitIp, $enrolled);
+    if ($blocker !== null) addUnitIssue($issues, $blocker['severity'], 'Blocked by', $blocker['message']);
     if (isset($status['df'])) {
         $diskIssue = diskStatusIssue($status['df'], diskStatusThreshold($status));
         if ($diskIssue !== null) $issues[] = $diskIssue;
     }
 
+    if (isset($status['mem'])) {
+        // Same limits as the memory dot in the units list.
+        $memory = explode('/', (string)$status['mem']);
+        $v = round(100 * sizeToKB($memory[0]) / max(1, sizeToKB($memory[1] ?? '')));
+        $memoryMessage = $v.'% of memory used ('.$memory[0].' of '.($memory[1] ?? '?').').';
+        if ($v >= 95) addUnitIssue($issues, 'red', 'Memory usage', $memoryMessage);
+        elseif ($v > 80) addUnitIssue($issues, 'yellow', 'Memory usage', $memoryMessage);
+    }
+
     if (array_key_exists('aiAgent', $status)) {
         $agentView = agentStatusView($status['aiAgent']);
-        if ($agentView['issue'] && !(operationsSecurityFindings($status['operationsAgent'] ?? null) && is_array($status['aiAgent']) && ($status['aiAgent']['status'] ?? '') === 'unavailable'))
+        if ($agentView['issue'] && !(operationsSecurityFindings($status['operationsAgent'] ?? null) && is_array($status['aiAgent']) && ($status['aiAgent']['status'] ?? '') === 'unavailable' && agentApprovalReportProblem($status['aiAgent']) === ''))
             addUnitIssue($issues, $agentView['color'], 'Server manager', $agentView['reason']);
     }
 
+    $trackedCategories = array();
     if (array_key_exists('operationsAgent', $status)) {
         foreach (operationsStatusIssues($status['operationsAgent']) as $message)
             addUnitIssue($issues, 'yellow', 'Operations agent', $message);
+        // Keep the worker's actual tracked findings visible in the same issue
+        // list as legacy status thresholds. Otherwise reports can show warning
+        // indicators while hiding the underlying issue descriptions.
+        $tracked = $status['operationsAgent']['issues'] ?? null;
+        if (is_array($tracked)) {
+            $shown = 0;
+            foreach ($tracked as $item) {
+                // Solved, or settled by the owner: nothing left to do, so no dot.
+                if (!is_array($item) || in_array($item['status'] ?? '', array('solved', 'settled'), true)) continue;
+                $description = trim((string)($item['description'] ?? ''));
+                if ($description === '') continue;
+                $key = (string)($item['key'] ?? '');
+                $category = explode(':', $key, 2)[0];
+                if ($category !== '') $trackedCategories[$category] = true;
+                // Red is kept for the single Needs intervention dot below.
+                addUnitIssue($issues, 'yellow', 'Operations issue', $description);
+                if (++$shown >= 12) break;
+            }
+        }
+        $intervention = $intervention ?? unitInterventionReasons($status);
+        if ($intervention) {
+            addUnitIssue($issues, 'red', 'Needs intervention', implode(' | ', $intervention));
+            $issues[count($issues) - 1]['reasons'] = $intervention;
+        }
+    }
+
+    // Reported by crontasks.pl from ssh_controls_status.py. Non-demo units keep
+    // this on their own Gatekeeper; only demo units send it to DB servers.
+    $sshMissing = $status['sshCtl']['missing'] ?? null;
+    if (is_array($sshMissing)) {
+        $sshMissing = array_values(array_filter(array_map(fn($item) => substr((string)$item, 0, 80), array_slice($sshMissing, 0, 8)), 'strlen'));
+        if ($sshMissing) addUnitIssue($issues, 'yellow', 'SSH security', 'Not yet in place: '.implode(', ', $sshMissing).'.');
     }
 
     if ($secondsSince > 200)
@@ -81,13 +164,48 @@ function collectUnitIssues($status, $secondsSince)
     if (!empty($status["bootReq"]))
         addUnitIssue($issues, "red", "Reboot required", "The system requires a reboot after upgrading.");
 
-    if (isset($status["updates"])) {
+    $trackedIssues = is_array($status['operationsAgent']['issues'] ?? null);
+    if (isset($status["updates"]) && !($trackedIssues && isset($trackedCategories['package_update']))) {
         $u = explode(";", $status["updates"]);
         $total = intval($u[0] ?? 0); $security = intval($u[1] ?? 0);
-        if ($security >= 1) addUnitIssue($issues, "red", "Security updates", $security." security update(s) are waiting.");
-        elseif ($total >= 30) addUnitIssue($issues, "red", "Updates", $total." updates are waiting.");
-        elseif ($total > 15) addUnitIssue($issues, "yellow", "Updates", $total." updates are waiting.");
+        if ($security >= 1) addUnitIssue($issues, "yellow", "Security updates", $security." security update(s) are available; review the pending package changes.");
+        if ($total > 15) addUnitIssue($issues, "yellow", "Updates", $total." updates are available; review the pending package changes.");
     }
+    if (!empty($status['rsyslog']) && ($status['role'] ?? '') !== 'global_db'
+        && !($trackedIssues && isset($trackedCategories['firewall_logging']))) {
+        $log = $forwarding = $destination = '';
+        foreach (explode(',', (string)$status['rsyslog']) as $part) {
+            $pair = explode(':', $part, 2);
+            if (count($pair) === 2) {
+                if ($pair[0] === 'log') $log = $pair[1];
+                elseif ($pair[0] === 'rsyslog') $forwarding = $pair[1];
+                elseif ($pair[0] === 'setup') $destination = $pair[1];
+            }
+        }
+        $logOk = $log === 'n/a' || $log === '1';
+        if ($forwarding !== 'active' || $destination === '' || !$logOk)
+            addUnitIssue($issues, 'yellow', 'Firewall logging', 'Firewall logging or rsyslog forwarding is not set up; review the logging configuration.');
+        elseif (!str_contains($destination, '100.68.126.0'))
+            addUnitIssue($issues, 'yellow', 'Firewall logging', 'Rsyslog forwarding is configured, but not to the primary DB server (100.68.126.0).');
+    }
+    $missing = [];
+    // A field the server marks as not applicable (na) was removed above: it is not missing.
+    foreach (array('updates', 'lstUp', 'ld', 'df', 'mem', 'srvcNtOk') as $field)
+        if (!array_key_exists($field, $status) && !isset($na[$field])) $missing[] = $field;
+    // The units list also shows a dot when one of these is not reported.
+    foreach (array('knl', 'lnk', 'cron', 'sshListen', 'dmesgOk', 'trfcOk', 'sqlThrds', 'cpu', 'cpuWait', 'dbScan') as $field)
+        if (!array_key_exists($field, $status) && !isset($na[$field])
+            && !($field === 'dmesgOk' && ($status['role'] ?? '') === 'global_db')) $missing[] = $field;
+    if (($status['role'] ?? '') !== 'global_db' && !array_key_exists('rsyslog', $status) && !isset($na['rsyslog']))
+        $missing[] = 'rsyslog';
+    // Gateway maintenance uses authenticated hotspot accounting instead of the
+    // generic routed-flow counter. That counter can be unavailable while its
+    // conntrack baseline is forming, so do not report it as a missing gateway
+    // status field.
+    if (($status['role'] ?? '') !== 'gateway' && !isset($status['unitActivity']['clients']) && !isset($na['usr']))
+        $missing[] = 'unitActivity.clients';
+    if ($missing)
+        addUnitIssue($issues, 'yellow', 'Status reporting', 'Status reporter is missing or has unavailable data for: '.implode(', ', $missing).'.');
     if (isset($status["lstUp"])) {
         $v = $status["lstUp"] + 0;
         if ($v >= 60*60*24*30) addUnitIssue($issues, "red", "System update", "Last update was ".round($v/86400)." days ago.");
@@ -95,9 +213,13 @@ function collectUnitIssues($status, $secondsSince)
     }
     if (isset($status["ld"])) {
         $loads = array_map("floatval", explode(" ", trim($status["ld"])));
-        $v = max(array_slice($loads, 0, 2));
-        if ($v >= 2) addUnitIssue($issues, "red", "Server load", "Load is ".$v.".");
-        elseif ($v > .7) addUnitIssue($issues, "yellow", "Server load", "Load is ".$v.".");
+        $systemLoad = max(array_slice($loads, 0, 2));
+        $cpuCount = isset($status["cpuCount"]) && is_numeric($status["cpuCount"])
+            ? max(1, (int)$status["cpuCount"]) : 1;
+        $v = $systemLoad / $cpuCount;
+        $loadMessage = "Load is ".round($v, 2)." per CPU (".$systemLoad." across ".$cpuCount." CPUs).";
+        if ($v >= 2) addUnitIssue($issues, "red", "Server load", $loadMessage);
+        elseif ($v > .7) addUnitIssue($issues, "yellow", "Server load", $loadMessage);
     }
     foreach (array("cpu" => array(70,90,"CPU usage","%"), "cpuWait" => array(10,25,"CPU I/O wait","%"), "dbScan" => array(100,1000,"DB scan rate"," rows/second")) as $field => $cfg) {
         if (!isset($status[$field])) continue;
@@ -114,14 +236,57 @@ function collectUnitIssues($status, $secondsSince)
         if ($v >= 3) addUnitIssue($issues, "red", "Active users", $v." users are active.");
         elseif ($v > 1) addUnitIssue($issues, "yellow", "Active users", $v." users are active.");
     }
+    foreach (managedServerChecks($status) as $check)
+        if ($check['color'] !== 'green') addUnitIssue($issues, $check['color'], $check['label'], $check['message']);
 
     usort($issues, function($a,$b) { return ($a["severity"] === $b["severity"]) ? 0 : ($a["severity"] === "red" ? -1 : 1); });
     return $issues;
 }
 
-function printUnitIssues($status, $secondsSince)
+/** Dot colour for an issue row. Green rows are information (for example a ready
+ *  test unit waiting for the others), so they get no warning colour. */
+/** The Gatekeeper base URL of another machine shown on this page, or null for this machine. */
+function unitRemoteGatekeeper($row)
 {
-    $issues = collectUnitIssues($status, $secondsSince);
+    if (empty($row['routerId'])) return null;
+    $ip = (string)($row['ip'] ?? '');
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false || $ip === '0.0.0.0') return null;
+    return 'http://'.$ip.'/gatekeeper/index.php';
+}
+
+/** Link to the full (or open-only) issue list: on the machine itself when it is another one. */
+function unitIssueListUrl(?string $remote, array $localParams, bool $wantAll)
+{
+    $which = ['issues' => $wantAll ? 'all' : 'open'];
+    if ($remote !== null) return $remote.'?'.http_build_query(['f'=>'unitsMore', 'view'=>'all'] + $which);
+    return 'index.php?'.http_build_query($localParams + $which);
+}
+
+function unitIssueColor($severity)
+{
+    return $severity === "red" ? "red" : ($severity === "green" ? "green" : "#9a6b00");
+}
+
+// The operations agent's findings name firewall and SSH weaknesses. Admins see
+// them; others get one row saying how many there are.
+function unitIssuesForViewer(array $issues, bool $isAdmin): array
+{
+    if ($isAdmin) return $issues;
+    $shown = array();
+    $at = null;
+    $findings = array();
+    foreach ($issues as $issue) {
+        if ($issue['label'] !== 'Operations agent') { $shown[] = $issue; continue; }
+        if ($at === null) { $at = count($shown); $shown[] = $issue; }
+        $findings[] = $issue['message'];
+    }
+    if ($at !== null) $shown[$at]['message'] = unitInterventionForViewer($findings, false)[0];
+    return $shown;
+}
+
+function printUnitIssues($status, $secondsSince, $unitIp = null, ?array $intervention = null, bool $isAdmin = true)
+{
+    $issues = unitIssuesForViewer(collectUnitIssues($status, $secondsSince, $unitIp, $intervention), $isAdmin);
     print '<h2>Issues</h2>';
     if (!count($issues)) {
         print '<p><b><font color="green">No issues detected.</font></b></p>';
@@ -129,7 +294,15 @@ function printUnitIssues($status, $secondsSince)
     }
     print '<table>';
     foreach ($issues as $issue) {
-        $color = $issue["severity"] === "red" ? "red" : "#9a6b00";
+        $color = unitIssueColor($issue["severity"]);
+        if (isset($issue['reasons'])) {
+            $reasons = $issue['reasons'];
+            $label = unitInterventionLabel(count($reasons));
+            print '<tr><td><span style="color:'.$color.'">&#9679;</span> '.$label.':</td><td>';
+            print implode('<br>', array_map(fn($reason) => htmlspecialchars($reason, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'), $reasons));
+            print '</td></tr>';
+            continue;
+        }
         print '<tr><td><span style="color:'.$color.'">&#9679;</span> '.htmlspecialchars($issue["label"]).'</td><td>'.($issue['label'] === 'Operations agent' ? operationsIssueHtml($issue['message'], $status['operationsAgent'] ?? null) : htmlspecialchars($issue['message'])).'</td></tr>';
     }
     print '</table>';
@@ -174,6 +347,9 @@ function unitsMore()
 		//$status = '{"ld":"0.00 0.00 0.00","knl":"1","df":"19G 9.8G 8.6G","updates":"3;0","boot":1000000,"cron":1,"mem":"552Mi/1.9Gi","sqlThrds":"3","nett":0,"dmesg":1,"msg":null,"lnk":1,"usr":0,"rsyslog":"log:1,byte:360,log:10,burst:20,prefix:TARASEC_tomato,rsyslog:active,setup:@100.68.181.35","trfc":58,"bootReq":0,"ip":0,"lstUp":885}';
 
 		$status = json_decode($status, true);
+        // Read before the issue list is replaced (admin) or hidden (others) below:
+        // whatever the red dot in the units list says must also be shown here.
+        $intervention = unitInterventionForViewer(unitInterventionReasons($status), (bool)isAdmin());
         $showAllIssues = isAdmin() && (($_GET['issues'] ?? '') === 'all');
         $issuePage = max(0, min(1000000, (int)($_GET['issuePage'] ?? 0)));
         $hasMoreIssues = false;
@@ -205,12 +381,15 @@ function unitsMore()
         if (isAdmin() && isset($status['operationsAgent'])) {
             $issueParams = ['f'=>'unitsMore', 'view'=>($_GET['view'] ?? 'all')];
             if (!empty($row['routerId'])) $issueParams['id'] = (int)$row['routerId'];
-            $otherParams = $issueParams + ['issues'=>$showAllIssues ? 'open' : 'all'];
             print '<h2>'.($showAllIssues ? 'All maintenance issues' : 'Open maintenance issues').'</h2>';
-            print '<p><a href="index.php?'.htmlspecialchars(http_build_query($otherParams), ENT_QUOTES, 'UTF-8').'">'.($showAllIssues ? 'Show open issues only' : 'Full list of issues, including solved').'</a></p>';
+            // Another machine's issues link to that machine's own Gatekeeper, where they are settled.
+            $remote = unitRemoteGatekeeper($row);
+            $listUrl = unitIssueListUrl($remote, $issueParams, !$showAllIssues);
+            print '<p><a href="'.htmlspecialchars($listUrl, ENT_QUOTES, 'UTF-8').'">'.($showAllIssues ? 'Show open issues only' : 'Full list of issues, including solved').'</a>'
+                .($remote !== null ? ' (on '.htmlspecialchars($serverName, ENT_QUOTES, 'UTF-8').')' : '').'</p>';
             $issueAgent = $status['operationsAgent'];
             if (!$showAllIssues) $issueAgent['issues'] = array_values(array_filter($issueAgent['issues'] ?? [], fn($item)=>($item['status'] ?? '') !== 'solved'));
-            print operationsMaintenanceDetails($issueAgent);
+            print operationsMaintenanceDetails($issueAgent, false, $remote, $remote !== null ? $serverName : null);
             $issueParams['issues'] = $showAllIssues ? 'all' : 'open';
             if ($issuePage > 0) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage-1]),ENT_QUOTES,'UTF-8').'">Previous issues</a></p>';
             if ($hasMoreIssues) print '<p><a href="index.php?'.htmlspecialchars(http_build_query($issueParams + ['issuePage'=>$issuePage+1]),ENT_QUOTES,'UTF-8').'">Next issues</a></p>';
@@ -218,9 +397,10 @@ function unitsMore()
 
 		// Show the issue summary only when there is something to act on.
 		// Healthy units open directly to the complete status list.
-		$issues = collectUnitIssues($status, $row["seconds_since"]+0);
+		$unitIp = !empty($row['routerId']) ? ($row['ip'] ?? null) : 'local';
+		$issues = collectUnitIssues($status, $row["seconds_since"]+0, $unitIp, $intervention);
 		if (count($issues))
-			printUnitIssues($status, $row["seconds_since"]+0);
+			printUnitIssues($status, $row["seconds_since"]+0, $unitIp, $intervention, (bool)isAdmin());
 		$routerId = isset($row["routerId"]) ? (int)$row["routerId"] : 0;
 		$allStatusUrl = "index.php?f=unitsMore".($routerId > 0 ? "&id=".$routerId : "")."&view=all";
 		if (count($issues) && (!isset($_GET["view"]) || $_GET["view"] !== "all"))
@@ -242,7 +422,7 @@ function unitsMore()
 		}
 
 		if (array_key_exists('operationsAgent', $status)) {
-			print '<tr><td>Operations agent</td><td>'.operationsStatusDetails($status['operationsAgent'], false).'</td></tr>';
+			print '<tr><td>Operations agent</td><td>'.(isAdmin() ? operationsStatusDetails($status['operationsAgent'], false) : adminLoginLink('Log in as admin').' to see the full info.').'</td></tr>';
 			unset($status['operationsAgent']);
 		}
 
@@ -356,7 +536,10 @@ function unitsMore()
 		print '<td><a href="index.php?f=unitsMore&id='.$row["routerId"].'">[More info]</a></td></tr>'; 
 	*/
 
-		if (isset($_GET["json"]))
+		// The raw report holds everything hidden above, so it is for admins only.
+		if (!isAdmin())
+			print '<tr><td colspan="2">'.adminLoginLink('Log in as admin').' to see the full JSON.</td></tr>';
+		elseif (isset($_GET["json"]))
 			print '<tr><td colspan="2"><pre style="white-space:pre-wrap;word-break:break-word">'.htmlspecialchars(json_encode(json_decode($row["status"], true), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), ENT_QUOTES, "UTF-8").'</pre></td></tr>';
 		else {
 			$jsonUrl = "index.php?f=unitsMore".($routerId > 0 ? "&id=".$routerId : "")."&view=all&json=1";

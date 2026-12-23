@@ -26,6 +26,7 @@ class UpgradeTests(unittest.TestCase):
         self.quiet = Mock(return_value=True)
         self.saved, self.audit = Mock(), Mock()
         self.patches = [patch.object(upgrade, 'NOTICE', self.notice), patch.object(upgrade, 'SOFTWARE', self.software), patch.object(upgrade, 'MODE', self.mode),
+                        patch.object(upgrade, 'MANAGED', self.root / 'no-managed-upgrade.json'),
                         patch.object(upgrade, 'session_activity', return_value={'blockers':[]})]
         for p in self.patches: p.start()
 
@@ -89,6 +90,14 @@ class UpgradeTests(unittest.TestCase):
         state = {'roles':['node'],'features':{'runtime':{'installed_version':3},'taralink':{'installed_version':2}}}
         self.assertEqual(deployment_status(state, release)['version'], 2)
         state['features']['taralink']['installed_version'] = 0
+        self.assertEqual(deployment_status(state, release)['version'], 0)
+
+    def test_declined_component_does_not_lower_the_release(self):
+        release = {'version':9,'components':{'gateway':['runtime','taralink','google']}}
+        state = {'roles':['gateway'],'features':{'runtime':{'installed_version':9},'taralink':{'installed_version':9},
+                                                 'google':{'status':'declined'}}}
+        self.assertEqual(deployment_status(state, release)['version'], 9)
+        state['features']['google'] = {}  # missing, not declined: still release 0
         self.assertEqual(deployment_status(state, release)['version'], 0)
 
     def test_demo_includes_new_bounded_features_but_honors_never(self):

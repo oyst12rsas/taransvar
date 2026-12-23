@@ -25,6 +25,14 @@ class ObserverTest(unittest.TestCase):
         demo['reason']='PRIVATE MESSAGE'
         self.assertEqual(combine({},demo,traffic,1000,'boot')['blockers'],['demo_activity_unavailable'])
 
+    def test_demo_sources_pass_through_only_known_names(self):
+        demo,traffic=self.inputs(1000)
+        demo=dict(demo,active_demo=True,active_demo_sources=['demoInfection','PRIVATE ROW TEXT','demoAssistanceSession'])
+        sample=combine({},demo,traffic,1000,'boot')
+        self.assertEqual(sample['active_demo_sources'],['demoAssistanceSession','demoInfection'])
+        demo.pop('active_demo_sources')
+        self.assertNotIn('active_demo_sources',combine({},demo,traffic,1000,'boot'))
+
     def test_continuous_quiet(self):
         previous = {}
         for now in range(1000, 1310, 10):

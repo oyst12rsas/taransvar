@@ -1,9 +1,13 @@
 # Automatic tarakernel rebuilds for Ubuntu kernel updates
 
 DKMS compiles tarakernel for newly installed kernels using their matching
-headers. Install it separately on each node **before rebooting into a new
-kernel**. It builds and registers the module without starting taralink or
-running `compile.pl`; it also runs reviewed local database migrations. Ubuntu recommends
+headers. Fresh Ubuntu installations install DKMS and generic headers and
+register the current source automatically. Existing nodes can prepare a pending
+kernel with the owner-requested `sudo tarasec upgrade`; the managed adapter
+builds/verifies the current and newest installed kernels without loading the new
+module or rebooting. The task remains held from nightly fleet upgrades pending
+local testing. The installer does not start taralink or run `compile.pl`; it
+also runs reviewed local database migrations. Ubuntu recommends
 DKMS for modules maintained outside the kernel tree.
 
 On each Ubuntu machine with a generic kernel:
@@ -33,8 +37,11 @@ not stop the separately managed `taralink.service`. No fields or tables are
 deleted by these reviewed migrations. Future migrations must be reviewed and
 added to the allowed range before they run automatically.
 
-A machine that already installed DKMS before this migration feature can
-enable the database updater separately:
+Machines on the standard upgrade (`sudo tarasec upgrade`) get their migrations
+from the upgrade itself; there the installer below does nothing, and upgrade
+retires an older `tarasec-db-migrate.timer`, which ran a fixed checkout and failed
+once that checkout was behind the database. Other machines that installed DKMS
+before this migration feature can enable the database updater separately:
 
 ```bash
 clear
@@ -49,10 +56,15 @@ starts. Run `sudo perl misc/check_db_version.pl` manually to inspect a
 mismatch. Inspect migration failures with
 `journalctl -u tarasec-db-migrate.service -b`.
 
-The installer registers source version 1.0 once. If it finds an existing
-`/usr/src/tarakernel-1.0`, it stops instead of silently replacing registered
-source. A future TaraSec module source update needs a deliberate DKMS version
-bump and installation of that version. Building a module for a new kernel does
+The installer reuses `/usr/src/tarakernel-1.0` when it matches the release's
+source; build output left in that directory (`.o`, `.ko`, `.cmd`,
+`Module.symvers` and similar) is ignored. When the registered source differs
+(an older checkout registered the same version), it keeps a copy under
+`/var/lib/tarasec/upgrade/backups/dkms-source-<time>/`, re-registers the release
+source and builds it. If that build or install fails, the previous source is
+restored and reinstalled for the running kernel. The loaded module is never
+replaced before a reboot. A future TaraSec module source update should still
+bump the DKMS version. Building a module for a new kernel does
 not fix a kernel bug in the module or a module-signing requirement such as
 Secure Boot. After reboot, check `systemctl status taralink`,
 `lsmod | grep tarakernel`, and `journalctl -u taralink -b`.

@@ -9,11 +9,8 @@ function h($s){return htmlspecialchars((string)$s,ENT_QUOTES|ENT_SUBSTITUTE,'UTF
 
 $db = new CDb();
 $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
-$setup = $db->fetch('select inet_ntoa(internalIP) as internalIP from setup limit 1', array());
-$gatewayIp = ($setup && !empty($setup['internalIP'])) ? (string)$setup['internalIP'] : '192.168.50.1';
-$gp = explode('.', $gatewayIp);
-$cp = explode('.', $ip);
-if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false || count($gp) !== 4 || count($cp) !== 4 || array_slice($gp,0,3) !== array_slice($cp,0,3)) {
+require_once __DIR__ . '/portal_network.php';
+if (!taraPortalClient(taraPortalGateway($db), $ip)) {
     http_response_code(403);
     exit('Hotspot clients only');
 }

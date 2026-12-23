@@ -3,6 +3,8 @@ import sys
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parents[1] / 'misc'))
 import importlib.util
 import io
+import subprocess
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -37,6 +39,31 @@ class UpgradeTests(unittest.TestCase):
         self.installed.stop()
         self.uid.stop(); self.mode.stop(); self.state.stop(); self.tmp.cleanup()
 
+
+    def test_configure_ssh_auth_applies_only_ssh_auth_even_on_managed_unit(self):
+        # Managed units withhold ssh-auth and refuse --interactive; this is the owner's way in.
+        calls = []
+        def apply(name, directory, **kw):
+            calls.append(name); return {'changed': True}
+        with patch.object(u, 'apply_feature', side_effect=apply), patch('sys.stdin.isatty', return_value=True), \
+                patch('sys.stdout', new=io.StringIO()) as out:
+            self.assertEqual(u.main(['upgrade', '--configure-ssh-auth']), 0)
+        self.assertEqual(calls, ['ssh-auth'])
+        self.assertIn('requires both key and account password', out.getvalue())
+
+    def test_configure_ssh_auth_postponed_returns_nonzero(self):
+        with patch.object(u, 'apply_feature', side_effect=u.FeaturePostponed('postponed')), \
+                patch('sys.stdin.isatty', return_value=True), patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.main(['upgrade', '--configure-ssh-auth']), 1)
+
+    def test_configure_ssh_auth_needs_a_terminal_and_stands_alone(self):
+        for argv, tty in ((['upgrade', '--configure-ssh-auth'], False),
+                          (['upgrade', '--configure-ssh-auth', '--mode', 'demo'], True),
+                          (['upgrade', '--configure-ssh-auth', '--standalone'], True)):
+            with patch.object(u, 'apply_feature') as apply, patch('sys.stdin.isatty', return_value=tty), \
+                    patch('sys.stderr', new=io.StringIO()), self.assertRaises(SystemExit):
+                u.main(argv)
+            apply.assert_not_called()
 
     def test_automatic_role_detection_uses_installed_db_and_explicit_gateway_flag(self):
         config=self.root/'etc/tarasecfw.conf';config.parent.mkdir(parents=True)
@@ -143,6 +170,40 @@ class UpgradeTests(unittest.TestCase):
             else:
                 reload=next(i for i,c in enumerate(commands) if c[:2]==['systemctl','reload'])
                 self.assertLess(arm,reload)
+
+    def test_ssh_auth_confirmed_login_is_kept_when_transient_service_is_gone(self):
+        # On gouda, stopping the rollback timer unloaded its never-started service; the
+        # following "systemctl stop <service>" failed, and the error ran the rollback.
+        target=self.root/'ssh'/'kept.conf'; target.parent.mkdir(exist_ok=True); target.write_text('# previous\n')
+        before={'authenticationmethods':'any'}
+        after={'authenticationmethods':'publickey,password','pubkeyauthentication':'yes','passwordauthentication':'yes'}
+        commands=[]
+        def runner(argv, **kwargs):
+            argv=[str(x) for x in argv]; commands.append(argv)
+            if argv[:2]==['systemctl','stop'] and argv[2].endswith('.service') and kwargs.get('check',True):
+                raise subprocess.CalledProcessError(5, argv)
+            if argv[:2]==['systemctl','show'] and argv[2].endswith('.timer'):
+                return Mock(stdout='inactive\n', returncode=0)
+            return Mock(stdout='ubuntu P today 0 99999 7 -1' if argv[0]=='passwd' else 'loaded\n', returncode=0)
+        with patch.object(u,'SSH_AUTH_TARGET',target), patch.object(u,'run',side_effect=runner), \
+                patch.object(u,'ssh_auth_policy',side_effect=[before, after, after]), patch.object(u.pwd,'getpwnam'), \
+                patch('builtins.input',return_value='ubuntu'), patch.object(u,'confirm_verified'), patch('sys.stdout',new=io.StringIO()):
+            result=u.require_ssh_key_password(self.root/'backup-kept')
+        self.assertTrue(result['new_login_confirmed'])
+        self.assertFalse(any(c[0]=='/bin/sh' for c in commands), 'confirmed policy must not be rolled back')
+
+    def test_ssh_auth_refuses_to_confirm_while_rollback_still_armed(self):
+        target=self.root/'ssh'/'armed.conf'; target.parent.mkdir(exist_ok=True); target.write_text('# previous\n')
+        before={'authenticationmethods':'any'}
+        after={'authenticationmethods':'publickey,password','pubkeyauthentication':'yes','passwordauthentication':'yes'}
+        def runner(argv, **kwargs):
+            argv=[str(x) for x in argv]
+            if argv[:2]==['systemctl','show'] and argv[2].endswith('.timer'): return Mock(stdout='active\n', returncode=0)
+            return Mock(stdout='ubuntu P today 0 99999 7 -1' if argv[0]=='passwd' else 'loaded\n', returncode=0)
+        with patch.object(u,'SSH_AUTH_TARGET',target), patch.object(u,'run',side_effect=runner), \
+                patch.object(u,'ssh_auth_policy',side_effect=[before, after, after]), patch.object(u.pwd,'getpwnam'), \
+                patch('builtins.input',return_value='ubuntu'), patch.object(u,'confirm_verified'), patch('sys.stdout',new=io.StringIO()):
+            with self.assertRaises(ValueError): u.require_ssh_key_password(self.root/'backup-armed')
 
     def test_ssh_auth_custom_policy_and_locked_password_never_mutate(self):
         for status, methods in [('ubuntu L today', 'any'), ('ubuntu P today', 'publickey')]:
@@ -296,16 +357,30 @@ class UpgradeTests(unittest.TestCase):
         installed=self.root/'usr/local/lib/tarasec';installed.mkdir(parents=True)
         for name in ('ssh_google_window.py','local_manager_policy.py','agent_approval_worker.py','ssh_approval_poll.py'):
             (installed/name).write_bytes((u.REPO/'misc'/name).read_bytes())
-        with patch.object(u,'run') as run:
+        with patch.object(u,'approval_scheduling_active',return_value=True), patch.object(u,'run') as run:
             self.assertTrue(u.ssh_window_current(self.root))
-        self.assertEqual(run.call_count,4)
-        self.assertTrue(all('-C' in c.args[0] or 'is-active' in c.args[0] for c in run.call_args_list))
-        with patch.object(u,'run',side_effect=u.subprocess.CalledProcessError(1,['iptables'])):
+        self.assertEqual(run.call_count,2)
+        self.assertTrue(all('-C' in c.args[0] for c in run.call_args_list))
+        with patch.object(u,'approval_scheduling_active',return_value=False), patch.object(u,'run') as run:
+            self.assertFalse(u.ssh_window_current(self.root))
+        with patch.object(u,'approval_scheduling_active',return_value=True), patch.object(u,'run',side_effect=u.subprocess.CalledProcessError(1,['iptables'])):
             self.assertFalse(u.ssh_window_current(self.root))
         (installed/'ssh_google_window.py').write_text('outdated')
         with patch.object(u,'run') as run:
             self.assertFalse(u.ssh_window_current(self.root))
         run.assert_not_called()
+
+    def test_coordinator_schedules_approvals_without_their_timers(self):
+        # The node coordinator disables the standalone approval timers and runs the jobs itself.
+        states={'tarasec-node-coordinator.service':True}
+        with patch.object(u,'unit_active',side_effect=lambda unit: states.get(unit,False)):
+            self.assertTrue(u.approval_scheduling_active())
+            states.clear()
+            self.assertFalse(u.approval_scheduling_active())
+            states.update({'tarasec-agent-approvals.timer':True,'tarasec-ssh-approval-poll.timer':True})
+            self.assertTrue(u.approval_scheduling_active())
+            states['tarasec-ssh-approval-poll.timer']=False
+            self.assertFalse(u.approval_scheduling_active())
 
     def test_current_ssh_window_skips_prompt_in_both_modes(self):
         for mode in ('demo','production'):
@@ -342,14 +417,38 @@ class UpgradeTests(unittest.TestCase):
             run.assert_any_call(['systemctl','enable','--now','tarasec-operations-agent.timer'])
 
     def test_failed_model_probe_shows_only_allowlisted_diagnostics(self):
-        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
+        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect","model_url":"https://user:password-secret@flowise.example:8443/chatflow-secret?token=query-secret#fragment-secret"}')
         u.MODE.write_text('demo\n')
         report={'code':'authentication_failed','stage':'model_request','http_status':401,'message':'private-secret'}
         with patch.object(u,'configure_operations_model',return_value=True),patch.object(u,'ensure_operations_activity',return_value='active'),patch.object(u.subprocess,'run',return_value=Mock(returncode=1,stdout=u.json.dumps(report))) as probe,patch.object(u,'run') as run,patch('sys.stdout',new=io.StringIO()) as output:
             result=u.activate_operations(self.root/'backup',root=self.root)
+        self.assertIn('Model check destination: https://flowise.example:8443\n', output.getvalue())
+        for private in ('user:', 'password-secret', 'chatflow-secret', 'query-secret', 'fragment-secret'):
+            self.assertNotIn(private, output.getvalue())
         self.assertIn('authentication_failed',output.getvalue());self.assertIn('401',output.getvalue())
         self.assertNotIn('private-secret',output.getvalue());self.assertEqual(result['connection_check'],'authentication_failed')
         self.assertIn('--deployed-runtime',probe.call_args.args[0]);run.assert_not_called()
+
+    def test_temporary_model_failure_is_retried_before_activation_is_left_pending(self):
+        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
+        u.MODE.write_text('demo\n')
+        bad=Mock(returncode=1,stdout=u.json.dumps({'code':'model_http_error','stage':'model_request','http_status':502}))
+        with patch.object(u,'configure_operations_model',return_value=True),patch.object(u,'ensure_operations_activity',return_value='active'),\
+                patch.object(u.subprocess,'run',side_effect=[bad,Mock(returncode=0,stdout='{}')]) as probe,patch.object(u.time,'sleep') as sleep,\
+                patch.object(u,'run'),patch('sys.stdout',new=io.StringIO()) as output:
+            result=u.activate_operations(self.root/'backup',root=self.root)
+        self.assertEqual(result['activation'],'active');self.assertEqual(probe.call_count,2)
+        sleep.assert_called_once_with(10);self.assertIn('retrying',output.getvalue())
+
+    def test_lasting_or_permanent_model_failures_are_not_retried_forever(self):
+        path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
+        u.MODE.write_text('demo\n')
+        for report,calls in (({'code':'model_http_error','http_status':503},3),({'code':'authentication_failed','http_status':401},1),({'code':'model_http_error','http_status':404},1)):
+            with self.subTest(report),patch.object(u,'configure_operations_model',return_value=True),patch.object(u,'ensure_operations_activity',return_value='active'),\
+                    patch.object(u.subprocess,'run',return_value=Mock(returncode=1,stdout=u.json.dumps(report))) as probe,patch.object(u.time,'sleep'),\
+                    patch.object(u,'run'),patch('sys.stdout',new=io.StringIO()):
+                self.assertTrue(u.activate_operations(self.root/'backup',root=self.root)['pending_configuration'])
+            self.assertEqual(probe.call_count,calls)
 
     def test_quota_diagnostic_reaches_cli_and_partial_receipt_without_schema_speculation(self):
         path=self.root/'etc/tarasec/operations-agent.json';path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect","model_connection":"local-flowise"}')
@@ -384,7 +483,7 @@ class UpgradeTests(unittest.TestCase):
         path.parent.mkdir(parents=True);path.write_text('{"mode":"inspect"}')
         policy={'mode':'inspect'}
         with patch.object(u.sys.stdin,'isatty',return_value=True),patch('builtins.input',side_effect=['flowise','invalid','https://example.test/prediction/agent']),patch.object(u.getpass,'getpass',return_value='private-test-key'),patch('sys.stdout',new=io.StringIO()) as output:
-            self.assertTrue(u.configure_operations_model(policy,path,self.root/'backup',root=self.root))
+            self.assertTrue(u.configure_operations_model(policy,path,self.root/'backup',root=self.root,choose_provider=True))
         self.assertNotIn('private-test-key',output.getvalue())
         key=Path(policy['model_key_file'])
         self.assertEqual(key.stat().st_mode & 0o777,0o600)
@@ -498,11 +597,19 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(u.json.loads(path.read_text())['mode'],'inspect')
         self.assertTrue(all(call.args[0][0]=='php' for call in run.call_args_list),'No timer enabled before the response protocol passes')
 
+    def test_unconfigured_interactive_setup_defaults_to_taraSec_without_prompt(self):
+        path = self.root / 'policy.json'
+        with patch.object(u.sys.stdin, 'isatty', return_value=True), \
+                patch('builtins.input', side_effect=AssertionError('No provider prompt')), \
+                patch.object(u, 'enroll_operations_model', return_value=False) as enroll:
+            self.assertFalse(u.configure_operations_model({}, path, self.root / 'backup', self.root))
+        enroll.assert_called_once_with({}, path, self.root / 'backup', self.root)
+
     def test_blank_selects_central_system_and_none_postpones(self):
         path=self.root/'policy.json'
         for answers,called in [([''],True),(['flowise',''],True),(['none'],False),(['flowise','none'],False)]:
             with patch.object(u.sys.stdin,'isatty',return_value=True),patch('builtins.input',side_effect=answers),patch.object(u,'enroll_operations_model',return_value=False) as enroll,patch.object(u.getpass,'getpass') as secret:
-                self.assertFalse(u.configure_operations_model({},path,self.root/'backup',root=self.root))
+                self.assertFalse(u.configure_operations_model({},path,self.root/'backup',root=self.root,choose_provider=True))
             self.assertEqual(enroll.called,called)
             secret.assert_not_called()
 
@@ -555,6 +662,23 @@ class UpgradeTests(unittest.TestCase):
         with patch('builtins.input', return_value='never'):
             self.assertEqual(u.choice('Apply'), 'never')
 
+    def test_database_migration_offers_no_never(self):
+        with patch('builtins.input', side_effect=['never', 'no']) as asked, patch('sys.stdout', new=io.StringIO()) as out:
+            self.assertEqual(u.choice('Apply database', allow_never=False), 'no')
+        self.assertEqual(asked.call_count, 2)
+        self.assertIn('[yes/no]', asked.call_args.args[0])
+        self.assertNotIn('never', out.getvalue().split('This step is required')[0])
+
+    def test_an_old_never_on_the_database_is_offered_again(self):
+        # Recorded before migrations became required (Audi, 2026-12-08).
+        u.MODE.write_text('production\n')
+        u.save({'features': {'database': {'choice': 'never', 'status': 'declined'}}, 'history': []})
+        with patch.object(u, 'FEATURES', (('database', 'Database', {'node'}),)), patch.object(u, 'COMMAND', self.root / 'tarasec'), patch.object(u.sys.stdin, 'isatty', return_value=True), patch('builtins.input', side_effect=['yes']) as asked, patch.object(u, 'apply_feature') as apply, patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.main(['upgrade', '--roles', 'node']), 0)
+        apply.assert_called_once()
+        self.assertIn('[yes/no]', asked.call_args.args[0])
+        self.assertEqual(u.load_state()['features']['database']['status'], 'completed')
+
     def test_backups_retain_original_and_credentials(self):
         source = self.root / 'configuration'
         source.write_text('original')
@@ -602,15 +726,18 @@ class UpgradeTests(unittest.TestCase):
                 raise error
             return Mock(stdout='99' if 'taransvar' in argv else '1024')
         with patch.object(u.shutil, 'which', side_effect=lambda name:name), patch.object(u.shutil,'disk_usage',return_value=Mock(free=1024**3)), patch.object(u, 'run', side_effect=execute) as run:
-            with self.assertRaises(u.subprocess.CalledProcessError):
+            with self.assertRaises(u.DatabaseStepError) as caught:
                 u.apply_feature('database', self.root / 'backup')
+        self.assertEqual(caught.exception.safe_reason, 'Database backup failed (exit 1)')
         self.assertEqual(run.call_count, 3)
         self.assertEqual(run.call_args.args[0][0], 'mariadb-dump')
         self.assertFalse((self.root/'backup/taransvar.sql.partial').exists())
         self.assertFalse((self.root/'backup/taransvar.sql').exists())
 
     def test_current_schema_needs_no_dump_or_space(self):
-        with patch.object(u.shutil,'which',side_effect=lambda name:name),patch.object(u,'run',return_value=Mock(stdout='100')) as run,patch.object(u.shutil,'disk_usage') as disk:
+        # Use the checkout's latest migration so a new schema version cannot stale this test.
+        latest=max(map(int,re.findall(r'^#version\s+(\d+)\b',(u.REPO/'misc/install.sql').read_text(),re.M)))
+        with patch.object(u.shutil,'which',side_effect=lambda name:name),patch.object(u,'run',return_value=Mock(stdout=str(latest))) as run,patch.object(u.shutil,'disk_usage') as disk:
             result=u.apply_feature('database',self.root/'backup')
         self.assertEqual(result['migration'],'not_needed')
         self.assertEqual(run.call_count,1)
@@ -622,6 +749,48 @@ class UpgradeTests(unittest.TestCase):
                 u.apply_feature('database',self.root/'backup')
         self.assertEqual(run.call_count,2)
         self.assertFalse((self.root/'backup/taransvar.sql.partial').exists())
+
+    def _dump_with_row_skipping(self, supported):
+        calls = []
+        def execute(argv, **kwargs):
+            calls.append(list(map(str, argv)))
+            if 'stdout' in kwargs:
+                kwargs['stdout'].write(b'-- Dump completed\n'); return Mock()
+            if 'SELECT dbVersion FROM setup' in argv: return Mock(stdout='1')
+            if any('information_schema' in str(a) for a in argv): return Mock(stdout='1024')
+            return Mock(stdout='')
+        output = io.StringIO()
+        with patch.object(u.shutil, 'which', side_effect=lambda name: name), \
+             patch.object(u, 'dump_can_skip_table_data', return_value=supported), \
+             patch.object(u.shutil, 'disk_usage', return_value=Mock(free=1024**3)), \
+             patch.object(u, 'run', side_effect=execute), patch('sys.stdout', new=output):
+            u.apply_feature('database', self.root / 'backup')
+        size_query = next(a for c in calls for a in c if 'information_schema' in a)
+        dump_argv = next(c for c in calls if c[0] == 'mariadb-dump')
+        return size_query, dump_argv, output.getvalue()
+
+    def test_premigration_dump_skips_bulk_telemetry_rows_when_supported(self):
+        size_query, dump_argv, text = self._dump_with_row_skipping(True)
+        for table in u.BULK_TELEMETRY_TABLES:
+            self.assertIn(f"table_name<>'{table}'", size_query)
+            self.assertIn(f'--ignore-table-data=taransvar.{table}', dump_argv)
+        self.assertEqual(dump_argv[-1], 'taransvar')
+        self.assertIn('keeps the table definitions but not the rows', text)
+        self.assertTrue((self.root / 'backup/taransvar.sql').exists())
+
+    def test_premigration_dump_stays_full_without_row_skipping_support(self):
+        size_query, dump_argv, text = self._dump_with_row_skipping(False)
+        self.assertNotIn('table_name<>', size_query)
+        self.assertFalse(any(a.startswith('--ignore-table-data') for a in dump_argv))
+        self.assertNotIn('not the rows', text)
+
+    def test_dump_row_skipping_probe_fails_closed(self):
+        with patch.object(u.subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertFalse(u.dump_can_skip_table_data('mysqldump'))
+        with patch.object(u.subprocess, 'run', return_value=Mock(returncode=0, stdout='--ignore-table=name')):
+            self.assertFalse(u.dump_can_skip_table_data('mysqldump'))
+        with patch.object(u.subprocess, 'run', return_value=Mock(returncode=0, stdout='--ignore-table-data=name')):
+            self.assertTrue(u.dump_can_skip_table_data('mariadb-dump'))
 
     def test_production_refuses_active_services(self):
         with patch.object(u, 'settings', return_value={}), patch.object(u.subprocess, 'run', return_value=Mock(returncode=0)):
@@ -768,6 +937,36 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(token.read_text(),'existing identity')
         self.assertEqual((token.parent/'access.conf').read_text(),'existing manager policy')
 
+    def gatekeeper_node(self, managers=True):
+        tarasec=self.root/'etc/tarasec';tarasec.mkdir(parents=True,exist_ok=True)
+        (tarasec/'agent-enrollment.json').write_text('{}')
+        web=self.root/'var/www/html/gatekeeper';web.mkdir(parents=True,exist_ok=True)
+        (web/'index.php').write_text('<?php')
+        return patch('local_manager_policy.manager_hashes',return_value={'h'} if managers else set())
+
+    def test_gatekeeper_google_reuses_ssh_managers_without_asking(self):
+        import enroll_gatekeeper_google
+        with self.gatekeeper_node(),patch.object(u,'run'),patch.object(u.shutil,'which',return_value='/usr/bin/setfacl'),\
+                patch.object(enroll_gatekeeper_google,'enable',return_value='http://100.64.0.9/gatekeeper/index.php?f=login') as enable,\
+                patch('builtins.input',side_effect=AssertionError('No email prompt')),patch('sys.stdout',new=io.StringIO()):
+            self.assertEqual(u.enroll_gatekeeper_from_ssh_managers(self.root/'backup',self.root),'enrolled')
+        enable.assert_called_once_with(web_root=self.root/'var/www/html',root=self.root)
+        self.assertTrue((self.root/'var/www/html/gatekeeper/google_callback.php').exists())
+
+    def test_gatekeeper_google_skipped_or_pending_without_breaking_upgrade(self):
+        import enroll_gatekeeper_google
+        with self.gatekeeper_node(managers=False),patch.object(enroll_gatekeeper_google,'enable') as enable:
+            self.assertIsNone(u.enroll_gatekeeper_from_ssh_managers(self.root/'backup',self.root))
+            enable.assert_not_called()
+        (self.root/'etc/tarasec/gatekeeper-google.php').write_text('existing')
+        with self.gatekeeper_node(),patch.object(enroll_gatekeeper_google,'enable') as enable:
+            self.assertIsNone(u.enroll_gatekeeper_from_ssh_managers(self.root/'backup',self.root))
+            enable.assert_not_called()
+        (self.root/'etc/tarasec/gatekeeper-google.php').unlink()
+        with self.gatekeeper_node(),patch.object(u,'run'),patch.object(u.shutil,'which',return_value='/usr/bin/setfacl'),\
+                patch.object(enroll_gatekeeper_google,'enable',side_effect=ValueError('central old')),patch('sys.stdout',new=io.StringIO()):
+            self.assertEqual(u.enroll_gatekeeper_from_ssh_managers(self.root/'backup',self.root),'pending')
+
     def test_existing_node_identity_refresh_uses_update_only(self):
         token = self.root / 'etc/tarasec/agent-node.token'
         token.parent.mkdir(parents=True); token.write_text('existing private identity')
@@ -878,6 +1077,84 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(u.MODE.read_text(), 'demo\n')
         self.assertIn('--interactive --mode production', output.getvalue())
 
+    def test_standalone_upgrades_core_without_enrolling_or_contacting_rollout(self):
+        import managed_upgrade
+        features = (('runtime', 'Runtime', {'node'}), ('operations', 'Operations', {'node'}))
+        policy = self.root/'managed-upgrade.json'
+        for enrolled, agent in ((False, False), (True, False), (True, True)):
+            with self.subTest(enrolled=enrolled, agent=agent):
+                if enrolled:
+                    policy.touch()
+                with patch.object(managed_upgrade, 'POLICY', policy), \
+                     patch.object(u, 'operations_installed', return_value=agent), \
+                     patch.object(u, 'refresh_managed_controller') as refresh, \
+                     patch.object(managed_upgrade, 'enroll') as enroll, \
+                     patch.object(u, 'FEATURES', features), \
+                     patch.object(u, 'COMMAND', self.root/'tarasec'), \
+                     patch.object(u.sys.stdin, 'isatty', return_value=False), \
+                     patch('builtins.input', side_effect=AssertionError('Unexpected upgrade prompt')), \
+                     patch.object(u, 'source_revision', return_value='a'*40), patch.object(u, 'apply_feature', return_value=None) as apply, \
+                     patch.object(u.subprocess, 'run') as run, \
+                     patch('sys.stdout', new=io.StringIO()):
+                    self.assertEqual(u.main(['upgrade', '--standalone', '--automatic', '--roles', 'node']), 0)
+                enroll.assert_not_called()
+                run.assert_not_called()
+                # An installed operations agent is refreshed too; it is never installed fresh.
+                self.assertEqual([c.args[0] for c in apply.call_args_list],
+                                 ['runtime', 'operations'] if agent else ['runtime'])
+                refresh.assert_called_once()
+
+    def test_standalone_refreshes_only_an_existing_upgrade_controller(self):
+        source = self.root/'src'; source.mkdir()
+        (source/'managed_upgrade.py').write_text('new controller\n')
+        (source/'operations_gateway_wifi.py').write_text('new gateway check\n')
+        controller = self.root/'controller'
+        with patch('sys.stdout', new=io.StringIO()):
+            self.assertFalse(u.refresh_managed_controller(controller, source))    # not enrolled: nothing created
+            self.assertFalse(controller.exists())
+            controller.mkdir(); (controller/'managed_upgrade.py').write_text('old\n')
+            (controller/'operations_gateway_wifi.py').write_text('old\n')
+            self.assertTrue(u.refresh_managed_controller(controller, source))
+        self.assertEqual((controller/'operations_gateway_wifi.py').read_text(), 'new gateway check\n')
+        self.assertEqual((controller/'managed_upgrade.py').stat().st_mode & 0o777, 0o644)
+        self.assertEqual(sorted(p.name for p in controller.iterdir()), ['managed_upgrade.py', 'operations_gateway_wifi.py'])
+
+    def test_failed_standalone_does_not_refresh_the_controller(self):
+        import managed_upgrade
+        features = (('runtime', 'Runtime', {'node'}),)
+        with patch.object(managed_upgrade, 'POLICY', self.root/'none.json'), \
+             patch.object(u, 'FEATURES', features), patch.object(u, 'COMMAND', self.root/'tarasec'), \
+             patch.object(u, 'operations_installed', return_value=False), \
+             patch.object(u, 'refresh_managed_controller') as refresh, \
+             patch.object(u.sys.stdin, 'isatty', return_value=False), \
+             patch.object(u, 'source_revision', return_value='a'*40), \
+             patch.object(u, 'apply_feature', side_effect=ValueError('broken')), \
+             patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.main(['upgrade', '--standalone', '--automatic', '--roles', 'node']), 1)
+        refresh.assert_not_called()
+
+    def test_runtime_refreshes_installed_manager_ssh_worker_only_when_present(self):
+        worker=Path('/usr/local/share/tarasec/manager-ssh/misc/manager_ssh_worker.php')
+        for present in (True, False):
+            real_exists=Path.exists
+            with patch.object(u,'backup'),patch.object(u,'copy_tree'),patch.object(u,'atomic'),patch.object(u,'run') as run,\
+                 patch('install_operations_reporter_bridge.patched_source',return_value=''),patch.object(Path,'read_text',return_value=''),\
+                 patch.object(Path,'exists',lambda p: present if p==worker else real_exists(p)):
+                u.apply_feature('runtime',self.root/'backup')
+            refresh=['bash',u.REPO/'misc/setup_manager_ssh.sh','--refresh-only']
+            self.assertEqual(refresh in [c.args[0] for c in run.call_args_list], present)
+
+    def test_runtime_repoints_launcher_only_from_a_git_checkout(self):
+        # Managed upgrades run from a temporary release export without .git.
+        for checkout in (True, False):
+            repo = self.root / ('checkout' if checkout else 'export'); (repo / 'misc').mkdir(parents=True)
+            if checkout: (repo / '.git').mkdir()
+            with patch.object(u,'REPO',repo),patch.object(u,'backup'),patch.object(u,'copy_tree'),patch.object(u,'atomic'),patch.object(u,'run') as run,\
+                 patch('install_operations_reporter_bridge.patched_source',return_value=''),patch.object(Path,'read_text',return_value=''):
+                u.apply_feature('runtime',self.root/'backup')
+            launcher=['bash',repo/'misc/setup_upgrade_source.sh',repo]
+            self.assertEqual(launcher in [c.args[0] for c in run.call_args_list], checkout)
+
     def test_existing_honeypot_uses_refresh_only_without_confirmation_or_policy_write(self):
         with patch.object(u,'settings',return_value={'SSH_PORT':'5822'}),patch.object(u,'existing_honeypot_setup',return_value=True),patch('builtins.input',side_effect=AssertionError('Refresh must not prompt for migration')),patch.object(u,'run') as run,patch.object(u,'set_setting') as write,patch('sys.stdout',new=io.StringIO()):
             result=u.apply_feature('honeypot',self.root/'backup')
@@ -925,7 +1202,7 @@ class OperationsRecoveryTests(unittest.TestCase):
         self.assertEqual(after['features']['operations']['installed_revision'],'a'*40)
         self.assertEqual(after['roles'],before['roles'])
         self.assertEqual(after['features']['operations']['status'],'completed')
-        self.assertEqual(activate.call_args.kwargs,{'interactive':True})
+        self.assertEqual(activate.call_args.kwargs,{'interactive':True,'choose_provider':False})
         self.assertEqual(run.call_args.args[0][-1],'a'*40+':release.json')
         install.assert_not_called()
 
@@ -950,6 +1227,21 @@ class OperationsRecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'finish the staged installation'):
                 u.resume_operations(u.load_state())
         activate.assert_not_called()
+
+    def test_unrecorded_local_install_can_start_inspection_without_a_release_receipt(self):
+        before = self.prepare_recovery()
+        del before['features']['operations']
+        u.save(before)
+        with patch.object(u, 'OPERATIONS_LOCK', self.root/'worker.lock'), \
+             patch.object(u, 'activate_operations', return_value={'activation':'active', 'mode':'inspect'}) as activate, \
+             patch('sys.stdout', new=io.StringIO()):
+            self.assertEqual(u.resume_operations(u.load_state()), 0)
+            self.assertEqual(u.resume_operations(u.load_state()), 0)
+        self.assertEqual(activate.call_count, 2)
+        self.assertEqual(activate.call_args.kwargs, {'interactive':True, 'inspection_only':True,'choose_provider':False})
+        record = u.load_state()['features']['operations']
+        self.assertEqual(record['installed_version'], 0)
+        self.assertFalse(record.get('installed_revision'))
 
     def test_running_worker_blocks_configuration(self):
         self.prepare_recovery()

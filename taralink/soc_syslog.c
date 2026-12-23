@@ -238,6 +238,21 @@ static void copy_trunc(char *dst, size_t dst_sz, const char *src)
 
 // ************* DECODE KNOWN MESSAGE FORMATS ***************
 
+// A threat endpoint must be a parsed IPv4 address. The source may be neither
+// 0.0.0.0 nor 255.255.255.255; a broadcast destination is a real observation.
+static int threatEndpointOk(const char *ip, int isSource)
+{
+    struct in_addr addr;
+
+    if (!ip || !*ip || inet_pton(AF_INET, ip, &addr) != 1)
+        return 0;
+    if (addr.s_addr == htonl(INADDR_ANY))
+        return 0;
+    if (isSource && addr.s_addr == htonl(INADDR_NONE))
+        return 0;
+    return 1;
+}
+
 // ************** iptables *****************
 int parse_iptables(const char *msg, struct _AttackEvent *pEv)
 {
@@ -597,8 +612,15 @@ void handle_soc_syslogmsg(int soc_fd)
             else
                 if (parse_cowrie_JSON(szBuf, &ev))
     				lpIdentifiedAs = "cowrie";
-                else
-    				lpIdentifiedAs = "other";
+
+    // Unrecognised lines (status reports, service chatter) stay in syslog
+    // only. A threat row needs a parsed source address: an empty one became
+    // inet_addr("") = 255.255.255.255 and flooded syslogThreat.
+    if (lpIdentifiedAs && (!threatEndpointOk(ev.src_ip, 1) || !threatEndpointOk(ev.dst_ip, 0)))
+    {
+        printf("[SOC SYSLOG] %s message without usable addresses; not a threat record\n", lpIdentifiedAs);
+        lpIdentifiedAs = NULL;
+    }
 
 //select syslogThreatId, L.syslogId, L.created, owner_id, unit_id, inet_ntoa(src_ip) as source, inet_ntoa(dst_ip) as dest, protocol, service, description, CAST(handled AS UNSIGNED) as handled, dst_ip, rawmessage from syslogThreat T join syslog L on L.syslogId = T.syslogId where rawmessage like '%cowrie%' order by syslogThreatId desc limit 3;
 //select syslogId, rawmessage from syslog order by syslogId desc limit 20;

@@ -22,6 +22,11 @@ $rules="-P INPUT DROP\n-A INPUT -s 203.0.113.5 -j DROP\n-A INPUT -s 10.100.0.2 -
 sshExpect(managerSshRulePosition($rules,5822)===3,'Keep global and source-specific owner drops before temporary rule');
 sshExpect(managerSshRulePosition("-A INPUT -s 100.68.10.7/32 -p tcp -m tcp --dport 5822 -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 5822 -j REJECT --reject-with tcp-reset",5822)===1,'Place gate before source-specific SSH accepts after a firewall rebuild');
 sshExpect(managerSshRulePosition("-A INPUT -s 203.0.113.5 -j DROP\n-A INPUT -i lo -j ACCEPT\n-A INPUT -i wt0 -j ACCEPT\n-A INPUT -p tcp --dport 5822 -j ACCEPT",5822)===2,'Place gate before blanket loopback and VPN accepts while retaining earlier drops');
+// Ubuntu 24.04 ssh.socket: after a boot only systemd holds the port until the first connection starts sshd.
+sshExpect(sshSocketActivated(4563,'active',"0.0.0.0:4563 (Stream)\n[::]:4563 (Stream)\n"),'Socket-activated sshd on the configured port counts as listening');
+sshExpect(!sshSocketActivated(4563,'inactive',"0.0.0.0:4563 (Stream)\n"),'Inactive ssh.socket does not count');
+sshExpect(!sshSocketActivated(4563,'active',"0.0.0.0:45630 (Stream)\n0.0.0.0:22 (Stream)\n"),'ssh.socket on another port does not count');
+sshExpect(sshSocketActivated(22,'active',"22 (Stream)\n"),'Bare port form');
 try { managerSshRulePosition($rules,22); throw new RuntimeException('Unrecognised port accepted'); } catch (RuntimeException $e) { sshExpect($e->getMessage()==='Configured SSH firewall policy not found','Reject unrecognised firewall'); }
 sshExpect(managerSshRemaining("add tarasec_app_ssh 5822 timeout 297\nadd tarasec_app_ssh 22 timeout 900",5822)===297,'Report configured port timeout');
 $tmp=tempnam(sys_get_temp_dir(),'ssh-state');
@@ -33,6 +38,12 @@ try {
     sshExpect(sshConfig($tmp)===5822,'Read root configuration');
     file_put_contents($tmp,"SSH_PORT=22\nSSH_HONEYPOT=on\nSSH_HONEYPOT_PORT=22\n");
     try { sshConfig($tmp); throw new RuntimeException('Honeypot port accepted'); } catch (RuntimeException $e) { sshExpect(str_contains($e->getMessage(),'overlaps'),'Reject honeypot collision'); }
+    file_put_contents($tmp,"SSH_PORT=4563\nSSH_HONEYPOT=on\nSSH_HONEYPOT_PORT=22\nSSH_HONEYPOT_PORTS=22,1000-5000\n");
+    try { sshConfig($tmp); throw new RuntimeException('Open decoy overlap accepted'); } catch (RuntimeException $e) { sshExpect(str_contains($e->getMessage(),'overlaps'),'Reject decoy range covering SSH without closed honeypot'); }
+    file_put_contents($tmp,"SSH_PORT=4563\nSSH_HONEYPOT=on\nSSH_HONEYPOT_PORT=22\nSSH_HONEYPOT_PORTS=22,1000-5000\nSSH_CLOSED_HONEYPOT=\"yes\"\n");
+    sshExpect(sshConfig($tmp)===4563,'Closed honeypot decoy range may cover the real SSH port');
+    file_put_contents($tmp,"SSH_PORT=22\nSSH_HONEYPOT=on\nSSH_HONEYPOT_PORT=22\nSSH_CLOSED_HONEYPOT=yes\n");
+    try { sshConfig($tmp); throw new RuntimeException('Honeypot listener accepted'); } catch (RuntimeException $e) { sshExpect(str_contains($e->getMessage(),'overlaps'),'Closed honeypot still rejects sharing the honeypot listener'); }
 } finally { unlink($tmp); }
 echo "SSH authorization, bounded duration, request validation, stale-state, firewall order and honeypot isolation passed\n";
 if (in_array('--database',$argv,true)) {

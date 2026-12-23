@@ -31,10 +31,11 @@ class GateTest(unittest.TestCase):
         self.assertIn('contradicts',feedback)
     def test_genuine_unknown_quiet_prerequisite_is_accepted(self):
         self.assertIsNone(progress_feedback(self.decision,self.policy,self.results,{}))
-    def test_gate_and_correction_follow_reference_manual(self):
+    def test_gate_follows_evidence_and_no_manual_is_sent(self):
         with patch('operations_prompt.time.time',return_value=1001):
-            text=build_prompt('REFERENCE_MARKER',self.policy,self.snapshot,self.results,{},{},{})
-        self.assertGreater(text.index('Current worker gate assessment'),text.index('REFERENCE_MARKER'))
+            text=build_prompt(self.policy,self.snapshot,self.results,{},{},{})
+        self.assertGreater(text.index('Current worker gate assessment'),text.index('Observed evidence'))
+        self.assertNotIn('Reference manual',text)
         self.assertIn('"quiet_time_satisfied": true',text)
 
 if __name__=='__main__':unittest.main()

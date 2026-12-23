@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from pathlib import Path
 import stat
 import sys
@@ -62,7 +63,7 @@ class SessionFallbackTest(unittest.TestCase):
         with patch.object(Path, 'stat', metadata):
             sample = session_activity(self.runner, {}, self.root)
         self.assertIn('interactive_session_activity_unverified', sample['blockers'])
-        self.assertEqual(sample['sessions'][0]['reason'], 'Controlling terminal unresolved')
+        self.assertEqual(sample['sessions'][0]['reason'], 'No verified session terminal')
 
     def test_wrong_scope_and_changed_membership_fail_closed(self):
         with self.assertRaises(ValueError):
@@ -78,6 +79,53 @@ class SessionFallbackTest(unittest.TestCase):
         (self.root / 'proc/123/stat').unlink()
         with self.assertRaises(ValueError):
             session_terminals(self.runner, '42', {'Scope': 'session-42.scope'}, self.root)
+
+    def tunnel(self):
+        self.props += '\nName=tarasec-tunnel\nUser=999\nService=sshd'
+        shutil.rmtree(self.root / 'proc/123')
+        (self.root / 'etc').mkdir()
+        (self.root / 'etc/passwd').write_text('tarasec-tunnel:x:999:988::/var/lib/t:/usr/sbin/nologin\n')
+        (self.root / ('sys/fs/cgroup' + self.group) / 'cgroup.procs').write_text('11\n12\n')
+        for pid, title in (('11', 'sshd: tarasec-tunnel [priv]'), ('12', 'sshd: tarasec-tunnel')):
+            d = self.root / 'proc' / pid
+            d.mkdir()
+            (d / 'cgroup').write_text('0::' + self.group)
+            (d / 'stat').write_text(pid + ' (sshd) S 1 11 11 0 -1')
+            (d / 'cmdline').write_bytes(title.encode() + b'\0')
+            (d / 'exe').symlink_to('/usr/sbin/sshd')
+
+    def test_port_forwarding_tunnel_does_not_block(self):
+        self.tunnel()
+        sample = session_activity(self.runner, {}, self.root)
+        self.assertEqual(sample['blockers'], [])
+        self.assertEqual(sample['sessions'][0]['status'], 'forwarding_only')
+
+    def test_anything_beyond_a_plain_tunnel_still_blocks(self):
+        proc = lambda pid, name: self.root / 'proc' / pid / name
+        def other_exe():
+            proc('12', 'exe').unlink()
+            proc('12', 'exe').symlink_to('/tmp/sshd')
+        def props(old, new): self.props = self.props.replace(old, new)
+        cases = {
+            'login shell': lambda: (self.root / 'etc/passwd').write_text('tarasec-tunnel:x:999:988::/h:/bin/bash\n'),
+            'other uid': lambda: props('User=999', 'User=1000'),
+            'no account': lambda: (self.root / 'etc/passwd').write_text(''),
+            'file transfer': lambda: proc('12', 'cmdline').write_bytes(b'sshd: tarasec-tunnel@internal-sftp\0'),
+            'command': lambda: proc('12', 'cmdline').write_bytes(b'sshd: tarasec-tunnel@notty\0'),
+            'other program': other_exe,
+            'terminal': lambda: proc('12', 'stat').write_text('12 (sshd) S 1 11 11 34816 0'),
+            'moved process': lambda: proc('12', 'cgroup').write_text('0::/other.scope'),
+            'vanished process': lambda: shutil.rmtree(self.root / 'proc/12'),
+            'not ssh': lambda: props('Service=sshd', 'Service=login'),
+            'other scope': lambda: props('session-42.scope', 'session-99.scope'),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                self.tunnel()
+                change()
+                self.assertIn('interactive_session_activity_unverified',
+                              session_activity(self.runner, {}, self.root)['blockers'])
 
     def test_serial_console_and_new_login(self):
         tty = self.root / 'dev/ttyS0'

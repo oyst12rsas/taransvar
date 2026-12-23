@@ -71,11 +71,18 @@ function unitLocalPeer(): string {
     return $peer; // Never trust a caller-supplied forwarded/client IP.
 }
 
-function unitAtLocalPeer(mysqli $db,string $peer): array {
-    $setup=$db->query('SELECT adminIP,nettmask FROM setup LIMIT 1')->fetch_assoc();
+function unitGatewayLanPeer(string $peer, array $setup): bool {
+    if (!filter_var($peer,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)) return false;
+    $mask=(int)($setup['nettmask'] ?? 0);
+    if ($mask===0) return false;
     $peerLong=unpack('N',inet_pton($peer))[1];
-    $mask=(int)($setup['nettmask'] ?? 0); $admin=(int)($setup['adminIP'] ?? 0);
-    if ($mask===0 || (($peerLong & $mask)!==($admin & $mask))) throw new UnitLinkException('Open this page from the unit on its own gateway LAN.');
+    $gateway=(int)($setup['internalIP'] ?? 0);
+    return $gateway>0 && (($peerLong & $mask)===($gateway & $mask));
+}
+
+function unitAtLocalPeer(mysqli $db,string $peer): array {
+    $setup=$db->query('SELECT publicIP,internalIP,nettmask FROM setup LIMIT 1')->fetch_assoc();
+    if (!is_array($setup) || !unitGatewayLanPeer($peer,$setup)) throw new UnitLinkException('Open this page from the unit on its own gateway LAN.');
     // Require current canonical attribution. Do not claim an old DHCP lease.
     $stmt=$db->prepare("SELECT unitId,ownerId,COALESCE(hostname,'') hostname FROM unit WHERE ipAddress=INET_ATON(?) AND lastSeen>NOW()-INTERVAL 15 MINUTE ORDER BY lastSeen DESC LIMIT 2");
     $stmt->bind_param('s',$peer); $stmt->execute(); $rows=$stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();

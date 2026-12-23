@@ -1,12 +1,13 @@
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1] / 'misc'))
-from operations_reboot import inspect, maintain, permission, functional_receipt
+from operations_reboot import inspect, maintain, permission, functional_receipt, boot_evidence
 from operations_agent import quiet
 
 
@@ -42,8 +43,12 @@ class RebootTests(unittest.TestCase):
         if argv[0] == 'dkms': output = 'tarakernel/1.0, ' + self.kernel + ', x86_64: installed'
         if argv[0] == 'modinfo': output = self.kernel + ' SMP'
         if argv[0] == 'lsmod': output = 'tarakernel 100 0'
+        if argv[0] == 'dpkg':
+            key = lambda v: [int(x) for x in re.findall(r'[0-9]+', v)]
+            return dict(exit_code=0 if key(argv[2]) > key(argv[4]) else 1, output='')
         if argv[0] == '/quiet': output = json.dumps(dict(checked_at=1000, complete=True,
-            active_demo=self.active, meaningful_traffic=False, quiet_for_seconds=400))
+            active_demo=self.active, meaningful_traffic=False, quiet_for_seconds=400,
+            **({'active_demo_sources': ['demoAssistanceSession']} if self.active else {})))
         return dict(exit_code=0, output=output)
 
     def tick(self, boot='old'):
@@ -157,6 +162,7 @@ class RebootTests(unittest.TestCase):
         self.active = True
         self.assertFalse(self.tick())
         self.assertEqual(self.state['reboot']['status'], 'waiting_for_quiet')
+        self.assertEqual(self.state['reboot']['active_demo_sources'], ['demoAssistanceSession'])
         (self.root / 'probe').chmod(0o600)
         self.active = False
         self.assertFalse(self.tick())
@@ -302,6 +308,37 @@ class RebootTests(unittest.TestCase):
         self.assertNotIn('reboot_checkpoint', self.state)
         self.assertEqual(self.calls.count(['systemctl', 'reboot']), 1)
 
+    def booted_on(self, kernel):
+        with patch('os.uname', return_value=os.uname_result(('Linux', 'n', kernel, '#1', 'x86_64'))):
+            self.tick('new')
+
+    def test_newer_kernel_installed_after_request_supersedes_stale_target(self):
+        # Audi: reboot requested for one kernel, a later apt upgrade installed a newer one
+        # and removed the target, and GRUB_DEFAULT=0 correctly booted the newest.
+        self.tick()
+        target = self.state['reboot_checkpoint']['target_kernel']
+        (self.root / 'var/run/reboot-required').unlink()
+        (self.root / 'boot' / ('vmlinuz-' + target)).unlink()
+        (self.root / 'boot/vmlinuz-99.0.0-155-generic').write_text('')
+        self.booted_on('99.0.0-155-generic')
+        self.assertEqual(self.state['status'], 'reboot_verified')
+        self.assertEqual(self.state['last_verified_reboot']['target_superseded_by'], '99.0.0-155-generic')
+
+    def test_booting_an_older_kernel_than_target_still_blocks(self):
+        self.tick()
+        (self.root / 'var/run/reboot-required').unlink()
+        (self.root / 'boot/vmlinuz-0.0.1-1-generic').write_text('')
+        self.booted_on('0.0.1-1-generic')
+        self.assertIn('booted_kernel_differs_from_target', self.state['reboot']['blockers'])
+
+    def test_booting_a_newer_kernel_that_is_not_the_newest_still_blocks(self):
+        self.tick()
+        (self.root / 'var/run/reboot-required').unlink()
+        for kernel in ('99.0.0-151-generic', '99.0.0-155-generic'):
+            (self.root / 'boot' / ('vmlinuz-' + kernel)).write_text('')
+        self.booted_on('99.0.0-151-generic')
+        self.assertIn('booted_kernel_differs_from_target', self.state['reboot']['blockers'])
+
     def test_boot_entry_and_secure_boot_fail_closed(self):
         (self.root / 'boot/grub/grub.cfg').write_text(' linux /boot/vmlinuz-other')
         (self.root / 'sys/firmware/efi').mkdir(parents=True)
@@ -325,3 +362,35 @@ class ReceiptTest(unittest.TestCase):
                         dict(kernel_running=False), dict(link_running=False), dict(central_received_at=True)):
             self.assertFalse(functional_receipt(dict(sample, **changes), 'new', 900, 1000))
 
+
+class BootEvidenceTest(unittest.TestCase):
+    """A reboot that lands on another kernel must say why, from evidence on the node."""
+    def evidence(self, cmdline, grub_default='0', grub_first='6.8.0-155-generic', env='', efi=False, installed=True):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path, text in (('proc/cmdline', cmdline), ('etc/default/grub', 'GRUB_DEFAULT=' + grub_default + '\n'),
+                               ('boot/grub/grub.cfg', "menuentry 'Ubuntu' {\n\tlinux /boot/vmlinuz-" + grub_first + ' root=UUID=x ro\n}\n')):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            if efi:
+                (root / 'sys/firmware/efi').mkdir(parents=True)
+            if installed:
+                (root / 'boot/vmlinuz-6.8.0-155-generic').write_text('')
+            def run(argv, timeout):
+                return {'exit_code': 0, 'output': env if argv[0] == 'grub-editenv' else 'kvm\n'}
+            with patch('os.uname', return_value=os.uname_result(('Linux', 'n', '6.8.0-151-generic', '#1', 'x86_64'))):
+                return boot_evidence('6.8.0-155-generic', run, root)
+
+    def test_cause_for_each_boot_path(self):
+        direct = self.evidence('console=ttyS0 root=/dev/vda1 secret=no')
+        self.assertIn('direct kernel boot', direct['cause'])
+        self.assertNotIn('secret', json.dumps(direct))
+        self.assertIn('update-grub', self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic ro', grub_first='6.8.0-151-generic')['cause'])
+        self.assertIn('GRUB_DEFAULT=1>2', self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic', grub_default='"1>2"')['cause'])
+        self.assertIn('saved GRUB entry', self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic', env='saved_entry=gnulinux-6.8.0-151\n')['cause'])
+        efi = self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic', efi=True)
+        self.assertIn('EFI boot loader', efi['cause'])
+        self.assertEqual((efi['booted_kernel'], efi['target_kernel'], efi['virtualization']), ('6.8.0-151-generic', '6.8.0-155-generic', 'kvm'))
+        removed = self.evidence('BOOT_IMAGE=/vmlinuz-6.8.0-151-generic', grub_first='6.8.0-151-generic', installed=False)
+        self.assertIn('no longer installed', removed['cause'])
+        self.assertNotIn('update-grub', removed['cause'])

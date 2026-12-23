@@ -29,6 +29,20 @@ def _gateway_tools(policy, results, snapshot):
         recovery_plan='Preserve recovery console and current firewall configuration; inspect journal if startup fails.')}
 
 
+def normalize_tool_reference(decision, catalog):
+    """Treat {"action": "command", "tool": <offered name>} without argv as action=tool.
+
+    Local models often name the right offered tool but label it a command. The
+    tool still resolves to its fixed, policy-gated argv through resolve_tool, so
+    this grants no authority beyond what action=tool already allows.
+    """
+    if (isinstance(decision, dict) and decision.get('action') == 'command' and 'argv' not in decision
+            and decision.get('command') is None and isinstance(decision.get('tool'), str)
+            and decision['tool'] in catalog):
+        return dict(decision, action='tool')
+    return decision
+
+
 def resolve_tool(decision, catalog):
     name=decision.get('tool')
     if name not in catalog:

@@ -22,6 +22,7 @@ our @EXPORT = qw( getActiveLink setCronLibDbh runningAsCron runningBootCheck sav
 use autodie;
 use DBI;
 use func;
+use lib_pending_delivery qw(delivery_expired delivery_host host_blocked note_result);
 
 my $dbh = 0;
 
@@ -208,13 +209,12 @@ sub logDmesg {
 	#system($szCmd);
 	#print "Script started: $szCmd\n";
 
-	#Delete old messages. 
-	#$stmt = $dbh->prepare("delete from dmesg where dmesgId < ?");
-	my $stmt = $dbh->prepare("delete from dmesg where dmesgId < (select max(dmesgId) from dmesg) - 1000");
-	#my $nDelete = $nMaxId - 1000;
-	#$stmt->execute($nDelete) or die "execution failed: $dbh->errstr()";	
-	$stmt->execute() or die "execution failed: $dbh->errstr()";	
-	print "Deleted all except last 1000 records from dmesg\n";
+	# MySQL rejects a DELETE that reads its target in a subquery.
+	my ($latest_id) = $dbh->selectrow_array('SELECT MAX(dmesgId) FROM dmesg');
+	return unless defined $latest_id && $latest_id > 1000;
+	my $deleted = $dbh->do('DELETE FROM dmesg WHERE dmesgId < ?', undef, $latest_id - 1000);
+	die "dmesg cleanup failed: " . $dbh->errstr() unless defined $deleted;
+	printf "Removed %d old dmesg rows\n", $deleted;
 
 #	#************ Capture tarakernel records from dmesg and store in setup->dmesg field
 #	print "\n\n******************** Updating setup->dmesg **********************\n\n";
@@ -394,14 +394,14 @@ sub checkWhoIs {
 
 sub getNewUnknownUnitId {
 	my ($dbh, $szInternalIp) = @_;
-	my $sthSetup = $dbh->prepare("select adminIP, nettmask from setup") or die "prepare statement failed: $dbh->errstr()";
+	my $sthSetup = $dbh->prepare("select internalIP, nettmask from setup") or die "prepare statement failed: $dbh->errstr()";
 	$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
 	#my $bNicsUpdated = 0; #No need to update network devices (and IP address) for all demo records because all records are being updated first time.. (no "where demoId = n in where clause)
 	my $cSetup = $sthSetup->fetchrow_hashref();
 	my $nNettmask = $cSetup->{"nettmask"};
 	my $uintNewIp = unpack("L", inet_aton($szInternalIp));
 	my $description = "";
-	if (($uintNewIp & $nNettmask) == ($cSetup->{"adminIP"} & $nNettmask)) {
+	if (($uintNewIp & $nNettmask) == (($cSetup->{"internalIP"} // 0) & $nNettmask)) {
 		$description = "WG client?";
 	} else {
 		$description = 'Unknown not via DHCP?';
@@ -430,7 +430,7 @@ sub is_valid_ipv4 {
 
 sub sendPendingWgets {
 	my $dbh = getConnection();
-	my $szSQL = "select wgetId, url, category, regardingId from pendingWget where handled is null";
+	my $szSQL = "select wgetId, url, category, regardingId, TIMESTAMPDIFF(SECOND, created, NOW()) as ageSeconds from pendingWget where handled is null and (category is null or category <> 'AssistanceRequest' or created > NOW() - INTERVAL 8 DAY) order by wgetId";
     my $sth = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
 	$sth->execute() or die "execution failed: $sth->errstr()";
 	my $dbhUpdate = 0;
@@ -456,12 +456,19 @@ my $http = HTTP::Tiny->new(
     timeout => 20,
 );
 
+my %hostState;
 while (my $row = $sth->fetchrow_hashref()) {
 
     my $url    = $row->{url};
     my $wgetId = $row->{wgetId};
 
+    # Old requests stay stored as undelivered, but are no longer sent.
+    next if delivery_expired($url, $row->{category}, $row->{ageSeconds});
+    my $host = delivery_host($url);
+    next if host_blocked(\%hostState, $host);
+
     my $response = $http->get($url);
+    note_result(\%hostState, $host, $response->{success}, $response->{status});
 
     my $reply;
 
@@ -638,7 +645,7 @@ sub fixDevicesOldWay {
 	if ($cSetup) #Defined in func.pm - Note: Only fetched selected fields
 	{
 		my $bChanged = 0;
-		my $szCurrentExternal = $cSetup->{'adminIP'};
+		my $szCurrentExternal = $cSetup->{'publicIP'};
 		my $szCurrentInternal = $cSetup->{'internalIP'};
 		my $szCurrentExternalNic = $cSetup->{'externalNic'};
 		my $szCurrentInternalNic = $cSetup->{'internalNic'};
@@ -648,8 +655,8 @@ sub fixDevicesOldWay {
 
 		if (0 == 1) { #$szExternalIP ne "" && $szCurrentExternal ne $szExternalIP) {
 			#9d2c59 - ******* Don't change the network setup this way... May ruin correct setup if there's multiple NICs
-			print "****************** About to change adminIP: $szCurrentExternal -> $setExtern\n";  
-			my $szSQL = "update setup set adminIP = $setExtern, internalIP = $setIntern, handled = b'0'";
+			print "****************** About to change publicIP: $szCurrentExternal -> $setExtern\n";
+			my $szSQL = "update setup set publicIP = $setExtern, internalIP = $setIntern, handled = b'0'";
 			my $sth = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
 			$sth->execute() or die "execution failed: $dbh->errstr()";
 			my $szMsg = "";
@@ -660,7 +667,7 @@ sub fixDevicesOldWay {
 				}
 			}
 			if ($szExternalIP ne "") {
-				if (checkChangeSomething($dbh, "IP", "adminIP", $szCurrentExternal, $szExternalIP)) {
+				if (checkChangeSomething($dbh, "IP", "publicIP", $szCurrentExternal, $szExternalIP)) {
 		                	$szMsg = "External IP addresses changed from $szCurrentExternal to $szExternalIP";
 				}
 			}
@@ -900,11 +907,18 @@ sub updateGlobalDemo {
 	my $nNewest = -1;
 	#if ($szIam && ($szIam eq "targetHost" || $szIam eq "botHost")) 
 
-	my $szDmesgLog = getLogRoot()."dmesg.txt"; 
-	system("sudo dmesg | grep -v \"^[[:space:]]*\$\" > $szDmesgLog");
-	open my $handle, '<', $szDmesgLog;
-	chomp(my @lines = <$handle>);
-	close $handle;
+	# Read the current kernel buffer directly for the demo status scan.
+	my @lines;
+	{
+		no autodie qw(close);
+		open my $handle, '-|', 'sudo', 'dmesg';
+		@lines = grep /\S/, <$handle>;
+		if (!close $handle) {
+			warn "Could not read dmesg for demo status\n";
+			return;
+		}
+	}
+	chomp @lines;
 	my $bSuspiciousPartnerTrafficFound = 0;
 	my $nFirstTime = 0;
 	my $nLastTime = 0;

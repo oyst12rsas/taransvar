@@ -18,6 +18,21 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual((root / 'var/lib/tarasec-retention/rsyslog.before-size-limit').read_text(), source)
             self.assertEqual(install_defaults(root), [])
 
+    def test_remote_receiver_archive_is_rotated_once_and_owner_file_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertNotIn('remote_log', install_defaults(root, 'SystemMaxUse=1G'))
+            receiver = root / 'etc/rsyslog.d/30-tarasec-db-receiver.conf'
+            receiver.parent.mkdir(parents=True)
+            receiver.write_text('omfile /var/log/tarasec/remote.log\n')
+            self.assertEqual(install_defaults(root, 'SystemMaxUse=1G'), ['remote_log'])
+            rotation = root / 'etc/logrotate.d/tarasec-remote-log'
+            self.assertIn('/var/log/tarasec/remote.log {', rotation.read_text())
+            self.assertIn('maxsize 100M', rotation.read_text())
+            rotation.write_text('/var/log/tarasec/remote.log { rotate 30 }\n')
+            self.assertEqual(install_defaults(root, 'SystemMaxUse=1G'), [])
+            self.assertIn('rotate 30', rotation.read_text())
+
     def test_preserves_explicit_limits_per_block(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
