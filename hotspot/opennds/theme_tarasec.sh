@@ -43,12 +43,14 @@ hotspot_web_base() {
 }
 
 authenticated_status_page() {
+    # Shown while openNDS has yet to let the device through, so leaving too soon
+    # leads straight back here. Wait, and stay once the guest uses the page.
     local loginbase
     loginbase="$(hotspot_web_base)"
     echo "<div class=\"ok\">Internet access active</div>
 <p class=\"lead\">This device is already authorized on this TaraSec hotspot.</p>
-<div class=\"note\">No additional confirmation is required. TaraSec will now leave the captive portal.</div>
-<script>setTimeout(function(){window.location.replace('http://neverssl.com/');},500);</script>
+<div class=\"note\">Connecting this device. This can take a few seconds, and no confirmation is needed.</div>
+<script>(function(){var t=setTimeout(function(){window.location.replace('http://neverssl.com/');},6000);function stay(){clearTimeout(t);}['touchstart','mousedown','keydown','wheel'].forEach(function(e){window.addEventListener(e,stay);});})();</script>
 <a class=\"btn\" href=\"http://neverssl.com/\">Open Internet</a>
 <a class=\"btn btnlogout\" href=\"$loginbase/portal_status.php\">Log out</a>
 <a class=\"btn btn2\" href=\"$loginbase/portal_status.php\">My access / account information</a>
@@ -72,6 +74,14 @@ denied_page() {
     if [ "$test_setup" = "1" ]; then
         echo "<div class=\"note\"><b>Hotspot test setup</b><br>This hotspot is currently configured with a local test account. Its username and password are intentionally not displayed on the captive portal.<br><br><b>Hotspot operator:</b> use the enrolled Google manager account and its authenticator to sign in to the administration system. No local hotspot administrator is created automatically.</div>
 <a class=\"btn btn2\" href=\"$loginbase/index.php?f=main_login\">Hotspot administration</a>"
+    fi
+
+    # Only gateways enrolled for Google login have this file.
+    if [ -s /etc/tarasec/gatekeeper-google.php ]; then
+        echo "<h2 style=\"margin-top:24px\">Log in with Google</h2>
+<p>Use the Google account whose email is registered with the hotspot operator.</p>
+<form action=\"$loginbase/portal_google.php\" method=\"get\"><input type=\"hidden\" name=\"fas\" value=\"$fas\"><input class=\"btn\" type=\"submit\" value=\"Continue with Google\"></form>
+<p class=\"small\">If Google does not open here, open <code>$loginbase/portal_google.php</code> in your normal browser.</p>"
     fi
 
     echo "<h2 style=\"margin-top:24px\">Local hotspot account</h2>

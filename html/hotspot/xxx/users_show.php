@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../google_usage.php';
 
 function users_show()
 {
@@ -12,14 +13,18 @@ function users_show()
 	$szUserEsc = htmlspecialchars($szUser, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
 	print "Usage information for $szUserEsc";
-	for ($n=0;$n<10;$n++)
-		print "&nbsp;";
-	print '<a href="index.php?f=users_chpw&nm='.rawurlencode($szUser).'">Change password</a><br><br>';
-
 	$pDb = new CDb;
+	$cGoogle = googleUsage($pDb, $szUser);
+	$szChangePw = '<a href="index.php?f=users_chpw&nm='.rawurlencode($szUser).'">Change password</a>';
+	$cUser = $pDb->fetch("select password='' as googleOnly from hotspotSubscriber where username=:name limit 1", array(":name" => $szUser));
+	$bGoogleOnly = $cUser && (int)$cUser["googleOnly"] === 1;
+	if (!$cGoogle && !$bGoogleOnly)
+		print str_repeat("&nbsp;", 10).$szChangePw;
+	print "<br><br>";
+
 	$cFlds = array(":name" => $szUser);
 	$cFetched = $pDb->fetch(
-		"select username, confirmedTime, subscriptionType, expiryTime, quotaMB, round(coalesce(usageMB,0),1) as usageMB, round(coalesce(quotaMB,0)-coalesce(usageMB,0),1) as quotaLeft, cast(enabled as unsigned) as enabled from hotspotSubscriber where username=:name limit 1",
+		"select username, email, lastLogin, confirmedTime, subscriptionType, expiryTime, quotaMB, round(coalesce(usageMB,0),1) as usageMB, round(coalesce(quotaMB,0)-coalesce(usageMB,0),1) as quotaLeft, cast(enabled as unsigned) as enabled from hotspotSubscriber where username=:name limit 1",
 		$cFlds
 	);
 	if (!$cFetched)
@@ -31,8 +36,13 @@ function users_show()
 	$bQuotaLeft = ((float)$cFetched["quotaLeft"] > 0);
 	$szMbLeft = ($bQuotaLeft?"":'<font color="red">').htmlspecialchars((string)$cFetched["quotaLeft"]).($bQuotaLeft?"":'</font>');
 
+	$szEmail = trim((string)$cFetched["email"]);
 	$szRows = tr(td("Enabled:").td(((int)$cFetched["enabled"] === 1)?"Yes":red("No"))) .
 		tr(td("Confirmed:").td(!empty($cFetched["confirmedTime"])?htmlspecialchars((string)$cFetched["confirmedTime"]):red("No"))) .
+		tr(td("Email:").td($szEmail === ""?"Not registered (needed for Google login)":htmlspecialchars($szEmail, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'))) .
+		tr(td("Last login:").td(empty($cFetched["lastLogin"])?"Never":htmlspecialchars((string)$cFetched["lastLogin"]))) .
+		tr(td("Google login:").td($cGoogle?"Last used ".htmlspecialchars((string)$cGoogle["lastLogin"])." (".(int)$cGoogle["logins"]." in total)":"No use recorded")) .
+		($bGoogleOnly?tr(td("Password login:").td("No, Google only")):($cGoogle?tr(td("Password login:").td("Also possible. ".$szChangePw)):"")) .
 		tr(td("Total quota (MB):").td(htmlspecialchars((string)$cFetched["quotaMB"]),1,'align="right"')) .
 		tr(td("Total used (MB):").td(htmlspecialchars((string)$cFetched["usageMB"]),1,'align="right"')) .
 		tr(td("Quota left (MB):").td($szMbLeft,1,'align="right"').td("&nbsp;"));
