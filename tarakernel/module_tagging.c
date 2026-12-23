@@ -531,7 +531,7 @@ struct _Remote_infection *findRemoteInfectionInfoReceived(__be32 sIp, __be16 sPo
             if (pInfection->saddr == sIp && (pInfection->sport == 0 || pInfection->sport == sPort))
             {
                 pInfection->timestamp = ktime_get_real_seconds();
-                pr_info("tarakernel: Infection found. Info: %s\n", pInfection->lpInfo);
+                tk_debug_ratelimited(2, "Infection found. Info: %s\n", pInfection->lpInfo);
 			    return pInfection;
             }
             //else

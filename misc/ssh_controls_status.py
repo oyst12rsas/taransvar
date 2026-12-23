@@ -9,7 +9,8 @@ Controls:
   moved_port     administrative sshd listens on SSH_PORT, which is not 22
   honeypot       the SSH honeypot service is active
   key_login      sshd accepts public keys and an administrator key is installed
-  no_password_only  a password alone cannot log in
+  key_and_password  every SSH login needs both a public key and a password
+                    (AuthenticationMethods publickey,password); a key alone is not enough
   google_window  new SSH connections need a Google/MFA-approved timed window
   manager_ssh    the manager SSH worker is healthy (only checked when installed)
 """
@@ -27,7 +28,7 @@ LABELS = {
     'moved_port': 'administrative SSH moved off port 22',
     'honeypot': 'SSH honeypot running',
     'key_login': 'administrator SSH key login',
-    'no_password_only': 'password alone cannot log in',
+    'key_and_password': 'SSH login requires both a key and a password',
     'google_window': 'Google/MFA timed SSH window',
     'manager_ssh': 'manager SSH worker healthy',
 }
@@ -91,9 +92,12 @@ def collect(root=Path('/')):
     controls['honeypot'] = on(fw.get('SSH_HONEYPOT')) and unit_state('tarasec-ssh-honeypot.service').get('ActiveState') == 'active'
     controls['key_login'] = sshd.get('pubkeyauthentication') == 'yes' and authorized_keys(root)
     methods = sshd.get('authenticationmethods', 'any')
-    controls['no_password_only'] = code == 0 and (
-        (sshd.get('passwordauthentication') == 'no' and sshd.get('kbdinteractiveauthentication') == 'no')
-        or (methods != 'any' and all('publickey' in chain for chain in methods.split())))
+    # Policy (ssh-auth upgrade step): AuthenticationMethods publickey,password.
+    # Every allowed chain must need a key and a password; key-only or password-only fails.
+    def key_and_password(chain):
+        steps = chain.split(',')
+        return 'publickey' in steps and ('password' in steps or any(s.startswith('keyboard-interactive') for s in steps))
+    controls['key_and_password'] = code == 0 and methods != 'any' and all(key_and_password(c) for c in methods.split())
     window = on(manager.get('SSH_GOOGLE_REOPEN_ENABLED')) and (root / 'etc/tarasec/agent-enrollment.json').is_file()
     if window and port.isdigit():
         for tool in ('iptables', 'ip6tables'):

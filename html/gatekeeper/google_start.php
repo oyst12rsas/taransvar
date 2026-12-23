@@ -15,6 +15,8 @@ if (($cfg['agent_api'] ?? '') !== $provider['agent_api']) { http_response_code(5
 $_SESSION['google_admin_service'] = $provider;
 $_SESSION['google_admin_state'] = bin2hex(random_bytes(24));
 $_SESSION['google_admin_until'] = time() + 300;
+// Fixed choice of destination, never a caller-supplied URL.
+$_SESSION['google_admin_return'] = ($_GET['return'] ?? '') === 'hotspot' ? 'hotspot' : 'gatekeeper';
 header('Location: '.$provider['sign_in_url'].'?'.http_build_query([
     'id'=>$cfg['client_id'], 'state'=>$_SESSION['google_admin_state']
 ]), true, 303);

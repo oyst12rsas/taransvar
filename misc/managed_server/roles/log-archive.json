@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "log-archive",
+  "title": "Log archive",
+  "description": "receives and keeps logs from the other servers",
+  "settings": {
+    "log_unit": {"help": "systemd service that receives logs", "default": "rsyslog.service"},
+    "log_port": {"help": "local TCP port that receives logs", "default": "5514"},
+    "log_file": {"help": "file that received logs are written to", "default": "/var/log/tarasec/remote.log"},
+    "archive_path": {"help": "directory or mount that holds the archive", "default": "/var/log"}
+  },
+  "checks": [
+    {"id": "receiver", "title": "Log receiver", "kind": "unit", "unit": "{log_unit}"},
+    {"id": "port", "title": "Receiving port", "kind": "tcp", "port": "{log_port}"},
+    {"id": "arriving", "title": "Logs arriving", "kind": "file_age", "path": "{log_file}", "warn": 15, "fail": 60},
+    {"id": "archive_disk", "title": "Archive disk", "kind": "disk", "path": "{archive_path}", "warn": 80, "fail": 92}
+  ]
+}

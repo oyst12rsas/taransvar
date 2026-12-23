@@ -23,9 +23,25 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(choose_trigger({}, {}, self.evidence(), ['taralink.service'], 10000), 'new_service_failure')
         self.assertIsNone(choose_trigger({'last_model_attempt_at': 9999}, {}, self.evidence(), ['taralink.service'], 10000))
     def test_disk_growth_trigger_and_short_sample_ignored(self):
-        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 1000})
-        self.assertEqual(choose_trigger(state, {}, self.evidence(used=10000000), [], 1060), 'rapid_disk_growth')
-        self.assertIsNone(choose_trigger(state, {}, self.evidence(used=20000000), [], 1061))
+        gib = 1 << 30
+        def disk(used, free=None):
+            return dict(self.evidence(used=used), disk_available_bytes=free, disk_threshold_percent=85.0)
+        # One minute of writes is not growth.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 10 * gib})
+        self.assertIsNone(choose_trigger(state, {}, disk(10 * gib + 50_000_000, 90 * gib), [], 1060))
+        self.assertEqual(state['resource_sample']['at'], 1000, 'the baseline is kept for the longer window')
+        # 1 GiB in 30 minutes with 75 GiB of room left: two days to the threshold, no call.
+        self.assertIsNone(choose_trigger(dict(state), {}, disk(11 * gib, 89 * gib), [], 2800))
+        # 1 GiB in 30 minutes with 20 GiB of room left: under a day, call.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 63 * gib})
+        self.assertEqual(choose_trigger(state, {}, disk(64 * gib, 36 * gib), [], 2800), 'rapid_disk_growth')
+        # Older evidence without the free space still triggers on the rate alone.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 0})
+        self.assertEqual(choose_trigger(state, {}, self.evidence(used=gib), [], 2800), 'rapid_disk_growth')
+        # The baseline moves on after an hour.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 0})
+        choose_trigger(state, {}, self.evidence(used=5), [], 4700)
+        self.assertEqual(state['resource_sample'], {'at': 4700, 'disk_used_bytes': 5})
     def test_every_call_counts_including_retries(self):
         state = {}
         policy = {'model_provider': 'openai', 'model_schedule': {'max_calls_per_hour': 2}}
@@ -112,7 +128,7 @@ class FairIssueQueueTests(unittest.TestCase):
         activate_issue(state,choose_issue(state,100))
         self.assertEqual(state['active_issue_key'],'reboot:required')
         mark_issue_assessed(state,100)
-        state.update(status='reported',last_model_attempt_at=100)
+        state.update(status='model_stalled',last_model_attempt_at=100)
         progress(state,100)
         ssh=state['issues']['manual:ssh']
         self.assertEqual(ssh['status'],'open')

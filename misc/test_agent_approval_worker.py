@@ -24,6 +24,69 @@ def evidence(gateway=False):
     }
 
 
+def unit_evidence(is_gateway="0", status="203", enabled="enabled", executable=False, persistent=True):
+    return {
+        "tarasecfw_selected_fields": {"IS_GATEWAY": is_gateway},
+        "services": {
+            "tarasec-gateway.service": {
+                "stdout": "ActiveState=failed\nResult=exit-code\nExecMainStatus=" + status + "\n",
+                "enabled": {"stdout": enabled + "\n"}, "executable": {"executable": executable}},
+            "netfilter-persistent.service": {
+                "stdout": "ActiveState=" + ("active" if persistent else "inactive") + "\n",
+                "enabled": {"stdout": ("enabled" if persistent else "disabled") + "\n"}},
+        },
+    }
+
+
+class ObsoleteGatewayUnitTests(unittest.TestCase):
+    def test_failed_unit_on_non_gateway_is_obsolete_whatever_the_exit_status(self):
+        # gouda: not a gateway, unit enabled and failed with status 1 since boot.
+        self.assertTrue(worker.obsolete_unit_candidate(unit_evidence(status="203")))
+        self.assertTrue(worker.obsolete_unit_candidate(unit_evidence(status="1", executable=True)))
+
+    def test_gateway_disabled_unit_or_missing_persistent_rules_are_not_candidates(self):
+        self.assertFalse(worker.obsolete_unit_candidate(unit_evidence(is_gateway="1", status="1")))
+        self.assertFalse(worker.obsolete_unit_candidate(unit_evidence(status="1", enabled="disabled")))
+        self.assertFalse(worker.obsolete_unit_candidate(unit_evidence(status="1", persistent=False)))
+        running = unit_evidence(status="0")
+        running["services"]["tarasec-gateway.service"]["stdout"] = "ActiveState=active\n"
+        self.assertFalse(worker.obsolete_unit_candidate(running))
+
+
+class SocketActivatedSshTests(unittest.TestCase):
+    """Ubuntu's ssh.socket: systemd owns the port and /run/sshd appears only once sshd starts."""
+    def concerns(self, listener_owner, syntax):
+        item = evidence()
+        item.update({
+            "sshd_effective_selected_fields": {"stdout": "authenticationmethods publickey,password\n"},
+            "ssh_listeners": {"stdout": 'LISTEN 0 4096 0.0.0.0:48222 0.0.0.0:* users:((' + listener_owner + '))\n'},
+            "sshd_syntax": syntax, "filter_rules": {"stdout": ""},
+        })
+        return worker.health(item)
+
+    def test_fresh_boot_with_socket_activation_is_healthy(self):
+        found = self.concerns('"systemd",pid=1,fd=246', {"exit_code": 255, "stderr": "Missing privilege separation directory: /run/sshd\n"})
+        self.assertNotIn("SSH configuration invalid", found)
+        self.assertNotIn("SSH listener missing", found)
+
+    def test_real_problems_are_still_reported(self):
+        found = self.concerns('"python3",pid=812,fd=3', {"exit_code": 255, "stderr": "/etc/ssh/sshd_config line 9: Bad configuration option: Prot\n"})
+        self.assertIn("SSH configuration invalid", found)
+        self.assertIn("SSH listener missing", found)
+        self.assertIn("SSH listener missing", self.concerns('"systemd",pid=4021,fd=3', {"exit_code": 0}))
+
+
+    def test_ipv6_firewall_is_checked_while_systemd_holds_the_port(self):
+        item = evidence()
+        item.update({
+            "sshd_effective_selected_fields": {"stdout": "authenticationmethods publickey,password\n"},
+            "ssh_listeners": {"stdout": 'LISTEN 0 4096 [::]:48222 [::]:* users:(("systemd",pid=1,fd=247))\n'},
+            "sshd_syntax": {"exit_code": 0}, "filter_rules": {"exit_code": 0, "stdout": "-P INPUT DROP\n"},
+            "ipv6_filter_rules": {"exit_code": 0, "stdout": "-P INPUT ACCEPT\n"},
+        })
+        self.assertIn("IPv6 INPUT policy accepts traffic by default", worker.health(item))
+
+
 class ServerManagerTests(unittest.TestCase):
     def test_minute_status_is_bounded_and_keeps_pending_approval(self):
         item = evidence()

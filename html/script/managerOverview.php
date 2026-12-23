@@ -80,6 +80,11 @@ try {
     // null means the issue list could not be computed, never "no issues".
     $local['issues'] = $local['status'] ? managerOverviewIssues($local['status'], $local['secondsSince']) : null;
 
+    // Only an AI server (flowise) has this snapshot; other nodes get no `ai` key.
+    require_once __DIR__.'/managerAiServerStatus.php';
+    $ai = managerAiServerStatus();
+    if ($ai !== null) $local['ai'] = $ai;
+
     $sites = [];
     // This is the selected installation's pane, not a partner-server directory.
 

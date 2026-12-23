@@ -9,7 +9,9 @@ function managerOverviewIssues(array $status, ?int $secondsSince): ?array
 {
     try {
         $issues = array();
-        foreach (collectUnitIssues($status, $secondsSince ?? 0) as $issue) {
+        foreach (collectUnitIssues($status, $secondsSince ?? 0, 'local') as $issue) {
+            // Information rows (green) are not issues: the app shows only red and yellow.
+            if (($issue['severity'] ?? '') === 'green') continue;
             $severity = ($issue['severity'] ?? '') === 'red' ? 'red' : 'yellow';
             $issues[] = array('severity' => $severity,
                 'label' => substr(strip_tags((string)($issue['label'] ?? '')), 0, 80),

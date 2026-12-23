@@ -13,6 +13,11 @@
 #define UDP_MSG_PREFIX                  "UDP_JSON"                      //No longer in use?
 #define THREAT_INFO_SEPARATE_MSG        "THREAT_INFO_SEPARATE_MSG"
 #define INFECTION_CHANGED_PREFIX        "INFECTION_CHANGED"
+/* Optional unit tag at the end of the threat info text (" unit=<unitId>"),
+ * added by the sender's taralink and read by the receiving taralink. The info
+ * field allows at most THREAT_INFO_TEXT_MAX characters on the receiver. */
+#define THREAT_INFO_UNIT_TAG            " unit="
+#define THREAT_INFO_TEXT_MAX            254
 #define UDP_THREAT_INFO_REQUEST_PREFIX  "THREAT_INFO_REQUEST"
 #define C_TRAFFIC_REPORT_PREFIX "TRAFFIC|"
 

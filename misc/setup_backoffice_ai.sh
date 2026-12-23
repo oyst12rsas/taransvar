@@ -19,7 +19,10 @@ install_rsyslog_conf() {
     local dst="$2"
     install -m 0644 "$src" "$dst"
     rsyslogd -N1
+    systemctl enable rsyslog
     systemctl restart rsyslog
+    systemctl is-active --quiet rsyslog
+    systemctl is-enabled --quiet rsyslog
 }
 
 install_unit() {

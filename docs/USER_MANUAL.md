@@ -58,7 +58,7 @@ Edit `/etc/tarasec-retention.conf`. The change applies at the next run.
 
 ```ini
 TRAFFIC_DAYS=1
-STATUS_LOG_DAYS=7
+STATUS_LOG_DAYS=3
 TELEMETRY_DAYS=30
 THREAT_DAYS=90
 ```

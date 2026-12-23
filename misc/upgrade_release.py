@@ -45,7 +45,10 @@ def deployment_status(state, release):
     for role in state.get('roles', []):
         required.update(release['components'][role])
     features = state.get('features', {})
-    versions = [features.get(name, {}).get('installed_version', 0) for name in required]
+    # A component the owner declined is not part of this installation; counting it
+    # as version 0 made the whole unit report release 0 ("install upgrade coordination").
+    versions = [features.get(name, {}).get('installed_version', 0) for name in required
+                if features.get(name, {}).get('status') != 'declined']
     if any(type(v) is not int or v < 0 for v in versions):
         raise ValueError('Invalid installed component version')
     managed = state.get('managed_policy', {}).get('enabled') is True
