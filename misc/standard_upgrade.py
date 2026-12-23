@@ -1359,6 +1359,8 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         backup(target, directory)
         copy_tree(REPO / 'html', target, ('dbfunc.php',))
         run(['php', '-l', target / 'deploymentMode.php'])
+        # The captive portal's page and access lists live outside the web tree.
+        run(['python3', REPO / 'misc/refresh_hotspot_portal.py'])
         run(['bash', REPO / 'misc/install_pentest_config.sh'])
         import grp
         rollout = Path('/var/lib/tarasec-rollout')
