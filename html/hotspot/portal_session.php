@@ -1,5 +1,6 @@
 <?php
 // Shared by the password and Google logins of the captive portal.
+require_once __DIR__ . '/google_usage.php';
 
 function portalReply($title, $message, $success = false, $fas = '')
 {
@@ -18,7 +19,7 @@ function portalReply($title, $message, $success = false, $fas = '')
 }
 
 // Call only after the subscriber has been authenticated.
-function portalStartSession($db, $clientIp, $username, $remember, $fas)
+function portalStartSession($db, $clientIp, $username, $remember, $fas, $google = false)
 {
     // Authentication ends here. Access policy is owned by tarasec-access-refresh,
     // the same producer used by tarasec-access.service. The portal creates the
@@ -76,5 +77,6 @@ function portalStartSession($db, $clientIp, $username, $remember, $fas)
     }
 
     $db->execute('update hotspotSubscriber set lastLogin=NOW() where username=:name',array(':name'=>$username));
+    if ($google) googleUsageRecord($db, $username);
     portalReply('Access confirmed','Your account is valid. Continue to authorize Internet access.',true,$fas);
 }

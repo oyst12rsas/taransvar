@@ -70,4 +70,4 @@ $rows = $db->fetchAll("select username from hotspotSubscriber where lower(email)
 if (!$rows) portalReply('No account found', 'No active account on this hotspot is registered with ' . $identity['email'] . '. Please contact the hotspot operator.');
 if (count($rows) > 1) portalReply('Login failed', 'More than one account uses this email. Log in with your username and password, or contact the hotspot operator.');
 
-portalStartSession($db, $clientIp, (string)$rows[0]['username'], true, $started['fas']);
+portalStartSession($db, $clientIp, (string)$rows[0]['username'], true, $started['fas'], true);
