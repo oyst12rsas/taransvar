@@ -18,7 +18,9 @@ class ReportingTests(unittest.TestCase):
         report = local_report(state, 2)
         self.assertEqual(report['assessment_checked_at'], 1)
         self.assertIn('not installed', report['deployment_summary'][0])
-        self.assertNotIn('SECRET', json.dumps(report))
+        # Since #605 the report carries the AI's bounded report text for Gatekeeper;
+        # an error's own text (below) still never leaves the node.
+        self.assertEqual(report['summary'], 'SECRET MODEL TEXT')
         self.assertIn('flowise', stage_error(TimeoutError('SECRET'), 'model_request', 'flowise'))
         self.assertNotIn('SECRET', stage_error(TimeoutError('SECRET'), 'model_request', 'flowise'))
 

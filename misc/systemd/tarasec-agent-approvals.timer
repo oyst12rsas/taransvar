@@ -2,8 +2,9 @@
 Description=Check TaraSec agent approvals
 
 [Timer]
-OnBootSec=2min
-OnUnitActiveSec=1min
+# Each minute is an independent retry, even if the first activation was missed.
+OnCalendar=minutely
+AccuracySec=1s
 RandomizedDelaySec=5s
 Persistent=true
 

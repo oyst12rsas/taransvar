@@ -116,6 +116,22 @@ while (1) {
         eval { handle_line($line); 1 } or warn "remote syslog normalize failed: $@\n";
         next;
     }
+    # logrotate moved the archive away (rsyslog then writes a new file), or
+    # truncated it. The old file has been read to its end: continue in the
+    # new one from its start, so no record after the rotation is lost.
+    my @open = stat($fh);
+    my @path = stat($logFile);
+    if (@path && @open && ($path[1] != $open[1] || $path[0] != $open[0])) {
+        if (open(my $next, '<', $logFile)) {
+            close($fh);
+            $fh = $next;
+            print "Following rotated $logFile\n";
+            next;
+        }
+    } elsif (@open && $open[7] < tell($fh)) {
+        seek($fh, 0, 0) or die "Cannot rewind truncated $logFile: $!\n";
+        next;
+    }
     # A successful seek clears Perl's EOF state so newly appended records can
     # be read without closing and reopening the archive.
     seek($fh, 0, 1) or die "Cannot clear EOF state for $logFile: $!\n";

@@ -26,6 +26,8 @@ jobs:
           php -l html/script/managerActiveUnits.php
           php -n misc/test_manager_active_units.php
           php misc/test_manager_active_units.php --database
+          php -l html/script/managerAiServerStatus.php
+          php -n misc/test_manager_ai_server_status.php
           php -l html/script/managerSsh.php
           php -l misc/manager_ssh_worker.php
           php -n misc/test_manager_ssh.php

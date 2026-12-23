@@ -59,3 +59,13 @@ Missing processes, ambiguous scope, inaccessible devices and sessions with no
 verified terminal or idle timestamps remain unknown and block reboot. Per-session
 reason and terminal fields make unresolved checks visible. Checks repeat before
 dispatch; a successful inspection is not proof a reboot has occurred.
+
+## SSH tunnels
+
+A standing SSH tunnel (port forwarding only) has no terminal and is not a person
+at work, so it does not block. It is reported as `forwarding_only`. All of these
+must hold: the account has no login shell, every process in the session is sshd,
+none has a terminal, and sshd reports no open shell, command or file transfer.
+If any check fails or cannot be read, the session blocks as before. Traffic
+through the tunnel is covered by the separate traffic checks. A reboot
+disconnects the tunnel, so its other end must reconnect by itself.

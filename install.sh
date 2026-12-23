@@ -10,6 +10,7 @@ fi
 mkdir -p /root/setup/log
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+INSTALL_HOTSPOT=0
 bash "$SCRIPT_DIR/misc/install_deployment_mode.sh" /etc/tarasec-deployment-mode "$@" || exit 1
 echo $SCRIPT_DIR
 cd $SCRIPT_DIR
@@ -30,6 +31,12 @@ apt-get install -y apache2 perl libdbd-mysql-perl libmariadb-dev libmnl-dev
 apt-get install -y php libapache2-mod-php php-mysql php-curl php-mbstring
 apt-get install -y gcc make dkms linux-headers-generic "linux-headers-$(uname -r)" pkg-config curl libcurl4-openssl-dev libcjson-dev dhcpdump net-tools conntrack
 apt-get install -y libdbi-perl libdbd-mysql-perl libjson-perl conntrack dhcpdump isc-dhcp-server
+# Ubuntu enables the DHCP server on install; without a hotspot it has no subnet and fails
+# at every boot. Only a gateway uses it: the hotspot setup enables it when it configures it.
+if ! grep -Eq '^[[:space:]]*IS_GATEWAY[[:space:]]*=[[:space:]]*["'"'"']?1' /etc/tarasecfw.conf 2>/dev/null; then
+    systemctl disable --now isc-dhcp-server.service isc-dhcp-server6.service 2>/dev/null || true
+    systemctl reset-failed isc-dhcp-server.service isc-dhcp-server6.service 2>/dev/null || true
+fi
 apt-get install -y whois iptables ipset python3 logrotate
 python3 "$SCRIPT_DIR/misc/configure_log_retention.py"
 
@@ -128,11 +135,7 @@ read -p "Do you want this computer to provide TaraSec Wi-Fi/hotspot access? [y/N
 
 case "$answer" in
     [yY][eE][sS]|[yY])
-        echo "Installing TaraSec hotspot..."
-        # This is an explicit owner opt-in from the general installer. The
-        # hotspot-specific installer therefore goes straight to hotspot setup
-        # and only asks about an optional test subscriber/quota.
-        TARASEC_HOTSPOT_REQUESTED=1 bash "$SCRIPT_DIR/hotspot/distro/install.sh" || exit 1
+        INSTALL_HOTSPOT=1
         ;;
     *)
         echo "Skipping hotspot installation."
@@ -157,11 +160,45 @@ bash "$SCRIPT_DIR/misc/install_tarakernel_dkms.sh" || exit 1
 # them only after the local database and TaraSec runtime are ready so the helper
 # can verify the central-server role before starting either service.
 python3 "$SCRIPT_DIR/misc/install_telemetry_workers.py" || exit 1
+bash "$SCRIPT_DIR/misc/install_pentest_config.sh" || exit 1
 
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" --sync || exit 1
+elif [[ "$INSTALL_HOTSPOT" == "1" ]]; then
+    # The first Google manager must be enrolled before the hotspot packages,
+    # captive portal or Wi-Fi access point are installed.
+    bash "$SCRIPT_DIR/misc/install_agent_approvals.sh" || exit 1
 else
     echo 'To enable Google-controlled management later, run sudo bash misc/install_agent_approvals.sh --install-secret from the repository checkout.'
+fi
+
+if [[ "$INSTALL_HOTSPOT" == "1" ]]; then
+    if [[ ! -s /etc/tarasec/agent-enrollment.json || ! -s /etc/tarasec/gatekeeper-google.php ]]; then
+        echo "ERROR: Google manager enrollment is incomplete; hotspot installation stopped." >&2
+        exit 1
+    fi
+    if [[ ! -s /etc/tarasec/hotspot-manager-auth-ready ]]; then
+        echo
+        echo "Complete Google sign-in and authenticator setup for this manager at the approval site before installing the hotspot."
+        echo "The enrollment output above shows the sign-in address."
+        read -r -p "Have you completed authenticator setup for the enrolled Google account? [y/N]: " AUTHENTICATOR_READY
+        case "$AUTHENTICATOR_READY" in
+            [yY]|[yY][eE][sS])
+                printf 'Confirmed by installer operator at %s\n' "$(date -u +%FT%TZ)" > /etc/tarasec/hotspot-manager-auth-ready
+                chmod 0600 /etc/tarasec/hotspot-manager-auth-ready
+                ;;
+            *) echo "Hotspot installation paused. Re-run install.sh after completing Google and authenticator setup."; exit 1 ;;
+        esac
+    fi
+    echo "Installing TaraSec hotspot..."
+    TARASEC_HOTSPOT_REQUESTED=1 bash "$SCRIPT_DIR/hotspot/distro/install.sh" || exit 1
+fi
+
+# Gateways need a current ruleset saved for netfilter-persistent to restore at
+# boot. The hotspot installer has already applied it; this is a no-op when the
+# saved rules match the configured firewall.
+if [[ -r /etc/tarasecfw.conf ]] && grep -Eq '^[[:space:]]*IS_GATEWAY[[:space:]]*=[[:space:]]*[" ]?1[" ]?([[:space:]]|$)' /etc/tarasecfw.conf; then
+    bash "$SCRIPT_DIR/misc/install_gateway_firewall.sh" || exit 1
 fi
 
 # Keep the database small. See docs/USER_MANUAL.md.

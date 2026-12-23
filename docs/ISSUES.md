@@ -11,6 +11,21 @@ what happens to it:
 | `ignore` | Shown, but not worked on. Needs a reason. |
 | `handle_locally` | A named local handler fixes it without AI; after repeated failures it goes to the AI. |
 | `send_inhouse_ai` | Sent to the AI this unit is configured to use. |
+| `send_to_owner` | Nothing on the unit may fix it: goes straight to the owner with the fix below, without asking the AI. |
+
+An entry can also name a fix already on its way: `handled_by: nightly_upgrade` or
+`fixed_in_release: N`. On a unit with managed upgrades the issue then waits for it,
+asking nobody, and is checked again afterwards. Still there: it goes on as usual
+(and never waits for the same thing twice). A case already with the owner closes
+itself when complete fresh checks find it clear for an hour, whether an update or
+another repair fixed it;
+if it comes back within 7 days it goes straight back to the owner. A new exact
+catalog entry that adds reviewed evidence or a repair path gives an existing owner
+case one fresh automatic assessment.
+
+Entries may set `severity` to `critical`, `warning` or `info` (default `critical`).
+A warning handed to the owner stays yellow; only critical owner handoffs create
+the immediate-intervention indicator.
 
 Keys not listed here get `send_inhouse_ai`. An entry `category:*`
 covers every key in that category without an entry of its own.
@@ -83,6 +98,16 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.
 - Solved when: systemctl reports the unit as no longer failed.
 
+### `service:tarasec-gateway-app.service`
+
+**Hosted gateway app poller failed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_agent.py: failed systemd units
+- Evidence collected first: `gateway_app_service` (escalates after 3 assessments without progress)
+- How to fix: Inspect the service and timer evidence first. Identify whether the failure is a missing executable/configuration, local database or schema prerequisite, or account-service connectivity problem. Repair only the confirmed cause, then run the poller once and verify its timer succeeds. If a prerequisite or provider-side failure needs an administrator, hand it over with the evidence and the exact proposed repair; do not report a blind restart as a fix.
+- Solved when: A fresh service check no longer reports tarasec-gateway-app.service as failed.
+
 ### `resource:pressure`
 
 **Disk or memory over the configured threshold**
@@ -114,7 +139,8 @@ an operator with the evidence and the remaining blocker.
 
 **The daily upgrade withheld a task**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Severity: `info`
 - Raised by: operations_upgrade.py: managed upgrade state (withheld_tasks)
 - How to fix: The release marks this task as not automatic (see release.json managed_tasks and docs/STANDARD_UPGRADE.md). Install or test it by hand as that document describes for the task, or wait for a release that makes it ready.
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -141,7 +167,8 @@ an operator with the evidence and the remaining blocker.
 
 **Administrator SSH key needs manual installation**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-key
 - How to fix: Install the administrator's public key by hand as docs/SSH_DEVICE_ENROLLMENT.md describes. The upgrade never installs keys itself.
 - Solved when: The next daily upgrade run no longer withholds the task.
@@ -150,19 +177,65 @@ an operator with the evidence and the remaining blocker.
 
 **SSH login controls need local testing**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-auth
-- How to fix: Apply the SSH authentication change by hand with a second session open, check that key login works before passwords are turned off, and keep a recovery path (docs/SSH_OPERATOR_CONTROLS.md).
+- How to fix: Require both the administrator key and the account password: install the key first, then run `sudo tarasec upgrade --configure-ssh-auth` with a second session open, and confirm a new login that asks for both (docs/STANDARD_UPGRADE.md, docs/SSH_OPERATOR_CONTROLS.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
 
 ### `upgrade_task:ssh-window`
 
 **Timed SSH window needs local testing**
 
-- Action: `send_inhouse_ai`
+- Action: `ignore` (Optional: the timed Google SSH window is only turned on by the owner from the console (docs/google-ssh.md). Without it, SSH stays as configured.)
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.ssh-window
 - How to fix: Set up the timed SSH window by hand and check that the authorized reopening flow works before SSH is closed (docs/SSH_PORT_MIGRATION.md, docs/manager-ssh.md).
 - Solved when: The next daily upgrade run no longer withholds the task.
+
+### `ssh_policy:closed_honeypot`
+
+**Optional honeypot for closed Google SSH windows**
+
+- Action: `send_to_owner`
+- Severity: `warning`
+- Raised by: operations_issues.py: local SSH and honeypot policy
+- How to fix: Choose Yes for guided setup, No to keep the current behaviour, or use the manual AI prompt in local Gatekeeper Issues. A reply never changes firewall rules. See docs/SSH_PORT_MIGRATION.md.
+- Solved when: A local decision to decline is remembered. An explicit SSH_CLOSED_HONEYPOT setting resolves the question. Test routing separately.
+
+### `firmware:*`
+
+**Firmware updates are available**
+
+- Action: `send_to_owner`
+- Severity: `warning`
+- Raised by: operations_issues.py: fwupdmgr get-upgrades --json (not on virtual machines: their firmware is the host's)
+- Evidence collected first: `firmware_updates` (escalates after 3 assessments without progress)
+- How to fix: Confirm which devices and release notes are affected with fwupdmgr get-upgrades. Firmware availability is an inventory finding, not authorization to flash firmware. Present the proposed update, power/reboot requirements, and recovery considerations for the owner or the local maintenance policy to decide.
+- Solved when: Run fwupdmgr get-upgrades again and confirm the available update is no longer listed after an authorized update.
+
+### `package_update:*`
+
+**Operating system package updates are available**
+
+- Action: `send_to_owner`
+- Severity: `warning`
+- Fixed by: the managed nightly upgrade (waits for it first)
+- Raised by: misc/crontasks.pl: apt-check minute-report handoff
+- Evidence collected first: `package_updates` (escalates after 3 assessments without progress)
+- How to fix: Managed units install OS updates at the start of the nightly upgrade (03:00 Europe/Oslo), before the TaraSec release, so this first waits for that run. If updates remain afterwards: sudo tarasec upgrade installs them at once; held-back packages need apt-get install of the named packages; phased updates arrive by themselves within days. Check /var/lib/tarasec/upgrade/state.json (os_packages) for the nightly result.
+- Solved when: A fresh package check reports no pending updates, or the remaining updates and the policy blocker are recorded for the administrator.
+
+### `firewall_logging:*`
+
+**Firewall or rsyslog logging needs attention**
+
+- Action: `send_inhouse_ai`
+- Severity: `warning`
+- Raised by: misc/crontasks.pl: firewall LOG and rsyslog forwarding status
+- Evidence collected first: `firewall_logging` (escalates after 2 assessments without progress)
+- How to fix: Inspect the current firewall LOG rule, rsyslog service, configured destinations, and node role. Missing log forwarding is a warning unless accompanied by evidence of an active attack or broken firewall policy. Correct only the logging configuration while preserving traffic rules; if safe repair cannot be verified, escalate with evidence and the exact proposed change.
+- Solved when: A fresh status report confirms required firewall logging and forwarding to the configured central DB server.
 
 ### `deployment:*`
 
@@ -200,6 +273,96 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Enroll the node with the security/approval service so /etc/tarasec/agent-node.token exists (docs/OPERATIONS_ACTIVITY_DEPLOYMENT.md).
 - Solved when: The next deployment inventory finds a non-empty token file.
 
+### `deployment:firewall_ssh_guard_conflicts_with_config`
+
+**Hand-written SSH guard stops the firewall from starting**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: The hand-written /usr/local/sbin/tarasec-ssh-source-guard.sh checks old SSH_PORT or SSH_ALLOWED_SOURCES values, so the firewall start fails. /etc/tarasecfw.conf holds the owner's current settings and is correct. firewall_config shows each asserted value next to the config value, the files that call the guard, and the firewall service journal. Steps: copy the guard to a dated .bak file (/usr/bin/cp -p); change each stale asserted value to the config value with /usr/bin/sed -i using a | delimiter and the exact old and new text; check the guard with /usr/bin/bash -n; restart the failed firewall service from firewall_config.units and check that it is active. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding and the firewall service is active.
+
+### `deployment:firewall_ssh_rule_ignores_allowed_sources`
+
+**Firewall accepts administrator SSH from any source**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config`, `firewall_input` (escalates after 2 assessments without progress)
+- How to fix: SSH_ALLOWED_SOURCES is set, but the live INPUT chain has '-A INPUT -p tcp -m tcp --dport <SSH_PORT> -j ACCEPT', which lets anyone reach SSH. firewall_config gives SSH_PORT and SSH_ALLOWED_SOURCES; firewall_input gives the numbered rules. Steps: insert an ACCEPT rule for each allowed source above the broad rule (/usr/sbin/iptables -I INPUT <line> -p tcp -s <source> --dport <port> -j ACCEPT); then delete the exact broad rule (/usr/sbin/iptables -D INPUT -p tcp -m tcp --dport <port> -j ACCEPT; recovery re-inserts it at the same line); then /usr/sbin/netfilter-persistent save. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_ipv6_input_policy_accept`
+
+**IPv6 INPUT policy is ACCEPT on a gateway**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
+- How to fix: Every IPv6 packet not matched by a rule is accepted. firewall_input shows the IPv6 rules and the listeners. Steps: copy /etc/iptables/rules.v6 to a dated .bak file (/usr/bin/cp -p); add explicit IPv6 ACCEPT rules for the listeners that must stay reachable (established/related, loopback, ICMPv6, the services in use); then /usr/sbin/ip6tables -P INPUT DROP (recovery: /usr/sbin/ip6tables -P INPUT ACCEPT); then /usr/sbin/netfilter-persistent save. docs/GATEWAY_IPV6_INPUT.md describes the rules firewall_ipv6.sh would create. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_saved_rules_older_than_config`
+
+**Saved firewall rules are older than the firewall settings**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config`, `firewall_input` (escalates after 2 assessments without progress)
+- How to fix: Boot restores /etc/iptables/rules.v4, which was saved before /etc/tarasecfw.conf last changed. Fix any other open firewall_* finding first, or the old drift is saved. Then check with firewall_input and firewall_config that the live rules match the settings (SSH port, allowed sources, IPv6 policy) and copy the saved files to dated .bak files. Then run /usr/sbin/netfilter-persistent save; recovery copies the .bak files back. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_saved_rules_missing`
+
+**No saved firewall rules**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config`, `firewall_input` (escalates after 2 assessments without progress)
+- How to fix: /etc/iptables/rules.v4 is missing, so a reboot starts without the TaraSec firewall. Check with firewall_input that the live rules are the TaraSec firewall (SSH gate chains present, INPUT not wide open) and fix other firewall_* findings first. Then run /usr/sbin/netfilter-persistent save. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory finds saved rules.
+
+### `deployment:firewall_service_failed`
+
+**The firewall restore service failed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: netfilter-persistent failed, so saved rules may not be restored after a reboot. firewall_config has the unit state and its last journal lines. Fix the cause the journal shows (often the hand-written SSH guard, which has its own finding, or a rule file that does not load), then /usr/bin/systemctl restart netfilter-persistent.service and check it is active. Do not restart again without a fix in between. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_service_not_enabled`
+
+**The firewall restore service is not enabled**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: netfilter-persistent is installed but not enabled, so a reboot starts without saved rules. Make sure the saved rules are current (see the saved-rules findings), then /usr/bin/systemctl enable netfilter-persistent.service (recovery: systemctl disable). Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_service_not_installed`
+
+**The firewall restore service is not installed**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: netfilter-persistent is not installed, so firewall rules are lost at reboot. Install it with /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y iptables-persistent, then check with firewall_input that the live rules are still the TaraSec firewall and run /usr/sbin/netfilter-persistent save. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- Solved when: The next deployment inventory no longer reports the finding.
+
+### `deployment:firewall_service_state_unknown`
+
+**The firewall restore service state could not be read**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_deployment.py: firewall_findings (gateways)
+- Evidence collected first: `firewall_config` (escalates after 2 assessments without progress)
+- How to fix: systemctl show failed for netfilter-persistent.service. firewall_config repeats the read and shows the journal. If systemd itself does not answer, escalate with what firewall_config returned.
+- Solved when: The next deployment inventory reads the service state.
+
 ### `security:command-tamper`
 
 **Command approval records were changed outside the approval path**
@@ -235,6 +398,15 @@ an operator with the evidence and the remaining blocker.
 - Raised by: agent_approval_worker.py: health()
 - How to fix: Read the finding in Gatekeeper (Server manager) and the evidence in /var/lib/tarasec/agent-status.json.
 - Solved when: The next server manager assessment no longer reports the finding.
+
+### `loopback_address:*`
+
+**An address on lo hides another host**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_issues.py: shadowed_loopback_findings
+- How to fix: An address on the loopback interface lies inside a network this node is attached to, usually a VPN peer's address left behind by a network test that ran outside a disposable namespace. That host can no longer connect to this node (SSH included). Check that no listener is bound to the address (ss -tulnp), then remove it with ip addr del <address>/<prefix> dev lo. If it comes back, find what adds it (systemd units and scripts that run ip addr add ... dev lo) and fix that routine in the repository.
+- Solved when: The next agent run finds no lo address inside an attached network.
 
 ### `security_check:ssh_configuration_invalid`
 
@@ -274,17 +446,17 @@ an operator with the evidence and the remaining blocker.
 
 ### `security_check:broad_vpn_input_acceptance`
 
-**All IPv4 traffic from the VPN interface is accepted**
+**All IPv4 traffic from the control interface is accepted**
 
 - Action: `send_inhouse_ai`
 - Raised by: agent_approval_worker.py: health()
 - Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
-- How to fix: The rule -A INPUT -i <WAN_INTERFACE> -j ACCEPT lets every VPN peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.
+- How to fix: The rule -A INPUT -i <CONTROL_INTERFACE> -j ACCEPT lets every control-network peer reach every local port. Do not delete it outright: unit reporting and other traffic may depend on it. List what uses it (iptables -L INPUT -v -n, ss -lntup), add explicit ACCEPT rules for those ports first, then delete the broad rule and persist with netfilter-persistent save. Schedule a rollback before each change.
 - Solved when: The next server manager assessment no longer reports the finding.
 
 ### `security_check:broad_vpn_ipv6_input_acceptance`
 
-**All IPv6 traffic from the VPN interface is accepted**
+**All IPv6 traffic from the control interface is accepted**
 
 - Action: `send_inhouse_ai`
 - Raised by: agent_approval_worker.py: health()
@@ -327,4 +499,81 @@ an operator with the evidence and the remaining blocker.
 - Raised by: agent_approval_worker.py: health()
 - How to fix: Read journalctl -u tarasec-gateway.service. On a unit that is not a gateway the unit may be obsolete; the server manager can propose disabling it.
 - Solved when: The next server manager assessment no longer reports the finding.
+
+### `status:*`
+
+**Problem in the unit's status report**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: The per-minute status report found this problem; the message has the measured value. Find the cause with read-only checks, fix it within the unit's policy, or escalate with what you found and what is needed.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:sql_connections`
+
+**Many SQL connections are open**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `sql_connections` (escalates after 2 assessments without progress)
+- How to fix: MariaDB refuses new connections at max_connections (151 by default). The diagnostic groups connections by user, database and state. Many Sleep connections with long idle times mean a program opens connections and does not close them: find that program (by its database user) and restart it, or lower wait_timeout so idle connections close sooner. Do not raise max_connections to hide a leak.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:sql_threads`
+
+**Many SQL threads are running at once**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `sql_connections` (escalates after 2 assessments without progress)
+- How to fix: Many queries run at the same time. The diagnostic shows which user and command they belong to; a long-running group usually means a slow query or a stuck worker. Restart the stuck worker; report slow queries with the table involved.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:system_update`
+
+**The system has not been updated for a long time**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: Check why updates stopped (apt-get update errors, a held package, a disabled timer) and fix that, then install the updates under the owner's policy.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:server_load`
+
+**Server load is high**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `top_processes` (escalates after 3 assessments without progress)
+- How to fix: top_processes lists the processes behind the load. Restart a runaway TaraSec worker; report anything else with the program and its user. Disk and log checks do not explain load.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:cpu_usage`
+
+**CPU usage is high**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `top_processes` (escalates after 3 assessments without progress)
+- How to fix: top_processes lists what uses the CPU. Restart a runaway TaraSec worker; report anything else with the program and its user. Disk and log checks do not explain CPU use.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:cpu_io_wait`
+
+**The CPU waits for the disk**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- Evidence collected first: `top_processes` (escalates after 3 assessments without progress)
+- How to fix: High I/O wait means processes wait for the disk. top_processes shows which programs are busy (state D is waiting for I/O). Report the program and its user; a full disk is a separate issue.
+- Solved when: The next per-minute status report no longer lists the problem.
+
+### `status:active_users`
+
+**Several users are active**
+
+- Action: `send_inhouse_ai`
+- Raised by: status_issues.pm: per-minute status report (crontasks.pl)
+- How to fix: Check who is logged in or active and whether that is expected for this unit. Escalate to the owner if any session is unknown; never end sessions yourself.
+- Solved when: The next per-minute status report no longer lists the problem.
 

@@ -1,0 +1,12 @@
+[Unit]
+Description=TaraSec server operations: cases and approved repairs
+After=network-online.target tarasec-server-collect.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Approved repairs run from here, so the usual file system protection cannot be used.
+ExecStart=/usr/bin/python3 -I /usr/local/lib/tarasec-server/server_operations.py
+TimeoutStartSec=15min
+UMask=0077
+PrivateTmp=yes

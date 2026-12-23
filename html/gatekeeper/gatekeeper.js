@@ -54,16 +54,6 @@ function xmlHandled(xmlDoc)
 }
 
 
-function partnerscan()
-{
-    var cRes = document.getElementById("scanresult"); 
-    cRes.innerHTML = "Scanning network... Please wait";
-
-    request('partnerscan','');
-    //alert("Parterscan will be performed");
-}
-
-
 //var szUpdateRoutine = "processName"; - Set this locally to initialize the process - then catch the processName in ajax.php
 
 function myUpdaterFunction() {

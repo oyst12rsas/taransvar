@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "name": "mail-server",
+  "title": "Mail server",
+  "description": "sends mail for TaraSec, such as manager verification",
+  "settings": {
+    "mail_unit": {"help": "systemd service of the mail server", "default": "postfix.service"},
+    "smtp_port": {"help": "local SMTP port", "default": "25"},
+    "relay_unit": {"help": "systemd service of the TaraSec mail relay", "detect_unit": "tarasec-mail.service"},
+    "relay_url": {"help": "health address of the TaraSec mail relay, for example http://10.0.0.5:8088/health.php"}
+  },
+  "checks": [
+    {"id": "mail_service", "title": "Mail service", "kind": "unit", "unit": "{mail_unit}"},
+    {"id": "smtp", "title": "SMTP", "kind": "tcp", "port": "{smtp_port}"},
+    {"id": "queue", "title": "Mail queue", "kind": "mail_queue", "warn": 20, "fail": 200, "warn_hours": 2, "fail_hours": 24},
+    {"id": "relay", "title": "TaraSec mail relay", "kind": "unit", "unit": "{relay_unit}"},
+    {"id": "relay_answers", "title": "Mail relay answers", "kind": "http", "url": "{relay_url}"}
+  ]
+}
