@@ -376,9 +376,9 @@ function getServerStatus($seconds_since, $status, $nId)
 
 	//Maintenance issues that need someone to step in
 	if (isset($json["operationsAgent"]["issues"])) {
-		$intervention = unitInterventionForViewer(unitInterventionReasons($json), unitActivityIsAdmin());
-		$szServerStatus .= getTitledDot(count($intervention) == 0, "No maintenance issue needs intervention",
-			htmlspecialchars("Needs intervention: ".implode(' | ', $intervention), ENT_QUOTES, 'UTF-8'));
+		$tooltip = unitInterventionTooltip($json, unitActivityIsAdmin());
+		$szServerStatus .= getTitledDot($tooltip === '', "No maintenance issue needs intervention",
+			htmlspecialchars($tooltip, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
 	}
 
 	// Gateway maintenance uses authenticated hotspot accounting; the generic
