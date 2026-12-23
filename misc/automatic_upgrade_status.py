@@ -33,12 +33,34 @@ def collect(root=Path('/'), probe=None, now=None):
             result['last_run_age_seconds'] = max(0, int(time.monotonic() - ended))
     except (ValueError, TypeError):
         pass
+    if 'last_run_age_seconds' not in result:
+        # systemd forgets the service exit time on reboot. The persistent
+        # timer's stamp file keeps the last trigger, so a run before the
+        # reboot still counts instead of reporting "no completed run".
+        try:
+            triggered = (root/'var/lib/systemd/timers'/('stamp-'+timer)).stat().st_mtime
+            if 0 < triggered <= now + 60:
+                result['last_run_age_seconds'] = max(0, int(now - triggered))
+        except OSError:
+            pass
     try:
         state = json.loads((root/'var/lib/tarasec/upgrade/state.json').read_text())
         managed = state.get('managed_upgrade', {})
         scheduler = managed.get('scheduler', {})
         result['scheduler_status'] = scheduler.get('status', 'unknown')
         result['last_check_at'] = scheduler.get('checked_at')
+        # A later verified upgrade (a manual run, for example) supersedes an
+        # earlier failed or blocked nightly run: that failure is no longer current.
+        verified = managed.get('verified_at') if managed.get('status') == 'verified' else None
+        if isinstance(verified, (int, float)) and not isinstance(verified, bool) and verified <= now + 60:
+            age = result.get('last_run_age_seconds')
+            service_ended = now - age if isinstance(age, int) else None
+            if result['service_result'] not in ('', 'success', 'unknown') and (service_ended is None or verified >= service_ended):
+                result.update(service_result='success', superseded_at=int(verified))
+                if result['service_active'] == 'failed': result['service_active'] = 'inactive'
+            checked = scheduler.get('checked_at')
+            if result['scheduler_status'] == 'blocked' and (not isinstance(checked, (int, float)) or verified >= checked):
+                result.update(scheduler_status='superseded', superseded_at=int(verified))
     except (OSError, ValueError, AttributeError):
         result['scheduler_status'] = 'unknown'
     return result

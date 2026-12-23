@@ -4,6 +4,7 @@ error_reporting(E_ALL);
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
 include '../dbfunc.php';
+require_once __DIR__.'/unitLinkCommon.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -41,7 +42,7 @@ try {
     // This endpoint is deliberately local-only. It proves "I am currently this
     // LAN unit" from the connection observed by the gateway; it is not a remote
     // bearer-token API and does not grant manager authority.
-    $result = $conn->query('SELECT adminIP,nettmask,COALESCE(nickname,\'TaraSec gateway\') nickname FROM setup LIMIT 1');
+    $result = $conn->query('SELECT internalIP,nettmask,COALESCE(nickname,\'TaraSec gateway\') nickname FROM setup LIMIT 1');
     $setup = $result ? $result->fetch_assoc() : null;
     if ($result) $result->free();
     if (!$setup) {
@@ -50,9 +51,7 @@ try {
     }
 
     $peerLong = ipv4Long($peer);
-    $admin = (int)($setup['adminIP'] ?? 0);
-    $mask = (int)($setup['nettmask'] ?? 0);
-    if ($peerLong === null || $mask === 0 || (($peerLong & $mask) !== ($admin & $mask))) {
+    if ($peerLong === null || !unitGatewayLanPeer($peer,$setup)) {
         $conn->close();
         unitReply(403, ['ok'=>false,'error'=>'local_network_required']);
     }

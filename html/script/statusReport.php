@@ -51,17 +51,58 @@ try {
     // Status is a control-plane message. Only known routers may create/update status.
     // Fetch the current JSON as well so small subsystem reports can be merged without
     // replacing the normal full gateway status sent by crontasks.pl.
-    $stmt = $conn->prepare('SELECT status FROM partnerRouter WHERE ip = INET_ATON(?) LIMIT 1 FOR UPDATE');
-    $stmt->bind_param('s', $sender);
-    $stmt->execute();
-    $routerRow = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    $routerRow = null;
+    if ((string)($_SERVER['SERVER_PORT'] ?? '') !== '8091') {
+        $stmt = $conn->prepare('SELECT status FROM partnerRouter WHERE ip = INET_ATON(?) LIMIT 1 FOR UPDATE');
+        $stmt->bind_param('s', $sender);
+        $stmt->execute();
+        $routerRow = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
 
-    if (!$routerRow) {
+        if (!$routerRow) {
+            $conn->rollback();
+            http_response_code(403);
+            exit('unregistered router');
+        }
+    } else {
         $conn->rollback();
-        http_response_code(403);
-        echo 'unregistered router';
-        return;
+        if (!str_starts_with($sender, '100.68.')) {
+            http_response_code(403);
+            exit('unregistered router');
+        }
+
+        require_once __DIR__.'/hotspotRegistrationIdentity.php';
+        try {
+            $peerIp = hotspotRegistrationIdentity();
+        } catch (RuntimeException $error) {
+            http_response_code($error->getCode());
+            exit($error->getMessage());
+        }
+
+        $conn->begin_transaction();
+        // Hotspots tag traffic, so their heartbeat belongs in partnerRouter like
+        // any other router (Gatekeeper units and tagging read it). A hotspot that
+        // self-registered before partner records were created at registration
+        // gets its "Auto registered" partner and administrative row here.
+        $stmt = $conn->prepare('SELECT 1 FROM hotspotRegistration WHERE overlayIp=INET_ATON(?) FOR UPDATE');
+        $stmt->bind_param('s', $peerIp);
+        $stmt->execute();
+        $selfRegistered = (bool)$stmt->get_result()->fetch_row();
+        $stmt->close();
+        if ($selfRegistered) {
+            hotspotEnsurePartnerRouter($conn, $peerIp);
+        }
+
+        $stmt = $conn->prepare('SELECT status FROM partnerRouter WHERE ip = INET_ATON(?) LIMIT 1 FOR UPDATE');
+        $stmt->bind_param('s', $peerIp);
+        $stmt->execute();
+        $routerRow = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!$routerRow) {
+            $conn->rollback();
+            http_response_code(403);
+            exit('unregistered hotspot');
+        }
     }
 
     $issueAck = storeOperationsIssues($conn, $sender, $incoming['operationsAgent'] ?? null);
@@ -88,6 +129,7 @@ try {
     }
 
     // Receiver computes the notice; a unit cannot submit its own upgrade clearance.
+    unset($incoming['upgradeNotice']);
     $incoming['upgradeNotice'] = taraSecUpgradeAssessment($incoming);
     $status = json_encode($incoming, JSON_UNESCAPED_SLASHES);
     if ($status === false) {
@@ -132,7 +174,9 @@ try {
 
     $conn->commit();
     if ($issueAck) header('X-Tarasec-Issue-Ack: '.json_encode($issueAck));
-    header('X-Tarasec-Upgrade: '.base64_encode(json_encode($incoming['upgradeNotice'], JSON_UNESCAPED_SLASHES)));
+    if (isset($incoming['upgradeNotice'])) {
+        header('X-Tarasec-Upgrade: '.base64_encode(json_encode($incoming['upgradeNotice'], JSON_UNESCAPED_SLASHES)));
+    }
     header('Content-Type: text/plain; charset=utf-8');
     echo 'ok';
 

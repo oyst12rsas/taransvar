@@ -3,16 +3,24 @@ use lib ('/root/taransvar/perl');
 
 use strict;
 use warnings;
+use bytes ();
 use autodie;
 use DBI;
 use func;
 use LWP::UserAgent;
 use JSON;
 use Time::HiRes qw(time);
+use request_trace qw(new_request_trace);
 
 my $nDaysChecked       = 30;
 my $nMinimumIpsVisited = 5;
 my $nMaxRowsPerSection = 500;
+my $nMaxTimedGroups    = 150;
+# Room kept for the evidence rules and output contract appended after the data.
+my $nTailReserveBytes  = 4096;
+# Unparsed syslog lines were stored with an empty source, which inet_aton turns
+# into 255.255.255.255 (or 0.0.0.0). They carry no evidence.
+my $szRealSource       = 'src_ip not in (0,4294967295)';
 
 sub read_tarasec_config {
     my %cfg;
@@ -33,25 +41,60 @@ sub read_tarasec_config {
 }
 
 my $aiCfg = read_tarasec_config();
-our $szAiUrl = $aiCfg->{TARASEC_FLOWISE_URL} // $aiCfg->{FLOWISE_URL} // '';
-our $szAiKey = $aiCfg->{TARASEC_FLOWISE_API_KEY} // $aiCfg->{FLOWISE_API_KEY} // '';
-die "TARASEC_FLOWISE_URL is not configured in /etc/tarasec.conf\n" unless length $szAiUrl;
-die "TARASEC_FLOWISE_API_KEY is not configured in /etc/tarasec.conf\n" unless length $szAiKey;
+# The whole question must fit the model's context window; Flowise rejects a
+# larger one only after it has spent minutes on it.
+my $nPromptMaxBytes = $aiCfg->{TARASEC_AI_PROMPT_MAX_BYTES} // 24000;
+$nPromptMaxBytes = 24000 unless $nPromptMaxBytes =~ /^\d+$/ && $nPromptMaxBytes >= 8000;
+# The global assessment can use its own endpoint (e.g. a dispatcher lane with a
+# larger context and its own token). TARASEC_FLOWISE_* stays shared with the
+# operations agent and gateway assessment, so it is only the fallback here.
+our $szAiUrl = $aiCfg->{TARASEC_GLOBAL_AI_URL} || $aiCfg->{TARASEC_FLOWISE_URL} // $aiCfg->{FLOWISE_URL} // '';
+our $szAiKey = length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '')
+    ? ($aiCfg->{TARASEC_GLOBAL_AI_TOKEN} // '')
+    : ($aiCfg->{TARASEC_FLOWISE_API_KEY} // $aiCfg->{FLOWISE_API_KEY} // '');
+die "TARASEC_GLOBAL_AI_URL or TARASEC_FLOWISE_URL must be configured in /etc/tarasec.conf\n" unless length $szAiUrl;
+die((length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '') ? 'TARASEC_GLOBAL_AI_TOKEN' : 'TARASEC_FLOWISE_API_KEY')
+    ." is not configured in /etc/tarasec.conf\n") unless length $szAiKey;
+# A dispatcher lane may queue a request for ~20 s before 15-40 s of generation.
+my $nAiTimeout = ($aiCfg->{TARASEC_GLOBAL_AI_TIMEOUT} // '') =~ /^\d+$/ ? $aiCfg->{TARASEC_GLOBAL_AI_TIMEOUT} : 120;
+# The dispatcher lane uses the server AI's private certificate, the same one the
+# node's /reports channel trusts, not a public CA. Verification stays on.
+my $szAiCaFile = '';
+if (length($aiCfg->{TARASEC_GLOBAL_AI_URL} // '')) {
+    $szAiCaFile = $aiCfg->{TARASEC_GLOBAL_AI_CA_FILE} // '';
+    $szAiCaFile = '/etc/tarasec/server-ai-reports.crt' if !length($szAiCaFile) && -f '/etc/tarasec/server-ai-reports.crt';
+    die "TARASEC_GLOBAL_AI_CA_FILE $szAiCaFile is not readable\n" if length($szAiCaFile) && !-r $szAiCaFile;
+}
 
 sub sendRequest {
     my ($logs) = @_;
-    my $json = encode_json({ question => $logs });
+    my $trace = new_request_trace();
+    my $request_id = $trace->{request_id};
+    my $source_ip = $trace->{source_ip} || 'unknown';
+    warn "Flowise request starting request_id=$request_id source_ip=$source_ip\n";
+    my $json = encode_json({
+        question => $logs,
+        request_id => $request_id,
+        source_ip => $source_ip,
+        chatId => $request_id,
+    });
     open(my $out, '>', '/tmp/flowise-request.json');
     print $out $json;
     close($out);
-    my $ua = LWP::UserAgent->new(timeout => 60, agent => 'TaraSec-AI/1.3');
+    my $ua = LWP::UserAgent->new(timeout => $nAiTimeout, agent => 'TaraSec-AI/1.3',
+        (length $szAiCaFile ? (ssl_opts => {SSL_ca_file => $szAiCaFile, verify_hostname => 1}) : ()));
     my $response = $ua->post(
         $szAiUrl,
         'Content-Type' => 'application/json',
         'Authorization' => "Bearer $szAiKey",
+        'X-Request-ID' => $request_id,
         Content => $json
     );
-    die "Flowise request failed: ".$response->status_line."\n" unless $response->is_success;
+    die "Flowise request $request_id from $source_ip failed: ".$response->status_line."\n"
+        unless $response->is_success;
+    my $reply = eval { decode_json($response->decoded_content) };
+    warn "Flowise request completed request_id=$request_id source_ip=$source_ip".
+        (ref($reply) eq 'HASH' && $reply->{chatMessageId} ? " chat_message_id=$reply->{chatMessageId}" : '')."\n";
     return $response;
 }
 
@@ -64,12 +107,21 @@ sub csv_value {
 }
 
 sub append_rows {
-    my ($logs_ref, $sth, @columns) = @_;
-    my $rows = 0;
+    my ($logs_ref, $sth, $sectionBytes, @columns) = @_;
+    my $sectionEnd = defined $sectionBytes ? bytes::length($$logs_ref) + $sectionBytes : undef;
+    my ($rows, $omitted) = (0, 0);
     while (my $row = $sth->fetchrow_hashref()) {
-        $$logs_ref .= join(',', map { csv_value($row->{$_}) } @columns)."\n";
+        my $line = join(',', map { csv_value($row->{$_}) } @columns)."\n";
+        my $end = bytes::length($$logs_ref) + bytes::length($line);
+        if ($end + $nTailReserveBytes > $nPromptMaxBytes ||
+            (defined $sectionEnd && $end > $sectionEnd)) {
+            $omitted++;
+            next;
+        }
+        $$logs_ref .= $line;
         last if ++$rows >= $nMaxRowsPerSection;
     }
+    $$logs_ref .= "($omitted more rows omitted: prompt size limit)\n" if $omitted;
     return $rows;
 }
 
@@ -87,11 +139,11 @@ sub decodeAiResponse {
 }
 
 sub add_query_section {
-    my ($dbh, $logs_ref, $title, $header, $sql, $bind, @cols) = @_;
+    my ($dbh, $logs_ref, $sectionBytes, $title, $header, $sql, $bind, @cols) = @_;
     my $sth = $dbh->prepare($sql) or die "prepare $title failed: ".$dbh->errstr."\n";
     $sth->execute(@$bind) or die "$title failed: ".$sth->errstr."\n";
     $$logs_ref .= "\nRECORDS: $title\n$header\n";
-    append_rows($logs_ref, $sth, @cols);
+    append_rows($logs_ref, $sth, $sectionBytes, @cols);
     $sth->finish();
 }
 
@@ -117,56 +169,62 @@ sub requestAssessment {
         "4. Prefer shared unusual endpoints, ports/services, timing, recurrence, independent owners/reports and stable identities.\n".
         "5. State uncertainty and plausible benign explanations.\n";
 
-    add_query_section($dbh, \$logs, 'stable unit behavior summary',
-        'owner_id,unit_id,observed_source_ips,distinct_targets,distinct_target_ports,distinct_protocols,distinct_services,threat_records,occurrences,max_severity,first_seen,last_seen',
-        "select owner_id,coalesce(confirmed_unit_id,unit_id) effective_unit_id,count(distinct src_ip) observed_source_ips,count(distinct dst_ip) distinct_targets,count(distinct dst_port) distinct_target_ports,count(distinct protocol) distinct_protocols,count(distinct service) distinct_services,count(*) threat_records,sum(`count`) occurrences,max(coalesce(severity,0)) max_severity,min(created) first_seen,max(coalesce(lastSeen,created)) last_seen from syslogThreat where unix_timestamp(coalesce(lastSeen,created)) > unix_timestamp(now())-? and owner_id is not null and coalesce(confirmed_unit_id,unit_id) is not null group by owner_id,coalesce(confirmed_unit_id,unit_id) order by occurrences desc limit $nMaxRowsPerSection",
-        [$cutoff], qw(owner_id effective_unit_id observed_source_ips distinct_targets distinct_target_ports distinct_protocols distinct_services threat_records occurrences max_severity first_seen last_seen));
-
-    add_query_section($dbh, \$logs, 'stable unit destination fingerprints',
-        'owner_id,unit_id,dst_ip,dst_port,protocol,service,occurrences,max_severity,first_seen,last_seen',
-        "select owner_id,coalesce(confirmed_unit_id,unit_id) effective_unit_id,inet_ntoa(dst_ip) dst_ip,dst_port,coalesce(protocol,'') protocol,coalesce(service,'') service,sum(`count`) occurrences,max(coalesce(severity,0)) max_severity,min(created) first_seen,max(coalesce(lastSeen,created)) last_seen from syslogThreat where unix_timestamp(coalesce(lastSeen,created)) > unix_timestamp(now())-? and owner_id is not null and coalesce(confirmed_unit_id,unit_id) is not null group by owner_id,coalesce(confirmed_unit_id,unit_id),dst_ip,dst_port,protocol,service order by occurrences desc limit $nMaxRowsPerSection",
-        [$cutoff], qw(owner_id effective_unit_id dst_ip dst_port protocol service occurrences max_severity first_seen last_seen));
-
-    add_query_section($dbh, \$logs, 'registered TaraSec/network node behavior',
-        'node_ip,distinct_targets,distinct_target_ports,distinct_protocols,distinct_services,threat_records,occurrences,max_severity,first_seen,last_seen',
-        "select inet_ntoa(st.src_ip) node_ip,count(distinct st.dst_ip) distinct_targets,count(distinct st.dst_port) distinct_target_ports,count(distinct st.protocol) distinct_protocols,count(distinct st.service) distinct_services,count(*) threat_records,sum(st.`count`) occurrences,max(coalesce(st.severity,0)) max_severity,min(st.created) first_seen,max(coalesce(st.lastSeen,st.created)) last_seen from syslogThreat st join partnerRouter pr on pr.ip=st.src_ip where unix_timestamp(coalesce(st.lastSeen,st.created)) > unix_timestamp(now())-? and (st.owner_id is null or coalesce(st.confirmed_unit_id,st.unit_id) is null) group by st.src_ip order by occurrences desc limit $nMaxRowsPerSection",
-        [$cutoff], qw(node_ip distinct_targets distinct_target_ports distinct_protocols distinct_services threat_records occurrences max_severity first_seen last_seen));
-
-    add_query_section($dbh, \$logs, 'destinations independently contacted by multiple known units',
-        'dst_ip,dst_port,protocol,service,distinct_units,distinct_owners,occurrences,max_severity,unit_keys,first_seen,last_seen',
-        "select inet_ntoa(dst_ip) dst_ip,dst_port,coalesce(protocol,'') protocol,coalesce(service,'') service,count(distinct concat(owner_id,':',coalesce(confirmed_unit_id,unit_id))) distinct_units,count(distinct owner_id) distinct_owners,sum(`count`) occurrences,max(coalesce(severity,0)) max_severity,group_concat(distinct concat(owner_id,':',coalesce(confirmed_unit_id,unit_id)) order by owner_id separator '|') unit_keys,min(created) first_seen,max(coalesce(lastSeen,created)) last_seen from syslogThreat where unix_timestamp(coalesce(lastSeen,created)) > unix_timestamp(now())-? and owner_id is not null and coalesce(confirmed_unit_id,unit_id) is not null group by dst_ip,dst_port,protocol,service having count(distinct concat(owner_id,':',coalesce(confirmed_unit_id,unit_id)))>=2 order by distinct_owners desc,distinct_units desc,occurrences desc limit $nMaxRowsPerSection",
-        [$cutoff], qw(dst_ip dst_port protocol service distinct_units distinct_owners occurrences max_severity unit_keys first_seen last_seen));
-
-    add_query_section($dbh, \$logs, 'owner-confirmed exact-unit hack report corroboration',
-        'owner_id,unit_id,reports,reporting_networks,distinct_source_ports,max_severity,categories,first_seen,last_seen',
-        "select ipOwnerId owner_id,remoteUnitId unit_id,sum(coalesce(`count`,1)) reports,count(distinct partnerIp) reporting_networks,count(distinct port) distinct_source_ports,max(coalesce(severity,0)) max_severity,coalesce(hrCategory,'other') categories,min(created) first_seen,max(coalesce(lastSeen,created)) last_seen from hackReport where unix_timestamp(coalesce(lastSeen,created)) > unix_timestamp(now())-? and ownerConfirmedTime is not null and ipOwnerId is not null and remoteUnitId is not null group by ipOwnerId,remoteUnitId,coalesce(hrCategory,'other') order by reporting_networks desc,reports desc limit $nMaxRowsPerSection",
-        [$cutoff], qw(owner_id unit_id reports reporting_networks distinct_source_ports max_severity categories first_seen last_seen));
-
-    add_query_section($dbh, \$logs, 'unknown IP-only observations (lower-confidence identity evidence)',
-        'source_ip,distinct_targets,threat_records,occurrences,max_severity',
-        "select inet_ntoa(st.src_ip) source_ip,count(distinct st.dst_ip) distinct_targets,count(*) threat_records,sum(st.`count`) occurrences,max(coalesce(st.severity,0)) max_severity from syslogThreat st left join partnerRouter pr on pr.ip=st.src_ip where unix_timestamp(coalesce(st.lastSeen,st.created)) > unix_timestamp(now())-? and (st.owner_id is null or coalesce(st.confirmed_unit_id,st.unit_id) is null) and pr.ip is null group by st.src_ip having count(distinct st.dst_ip)>=? order by distinct_targets desc limit $nMaxRowsPerSection",
-        [$cutoff,$nMinimumIpsVisited], qw(source_ip distinct_targets threat_records occurrences max_severity));
-
-    add_query_section($dbh, \$logs, 'timed observations for demo correlation (bounded sample)',
-        'event_id,owner_id,unit_id,source_ip,dst_ip,dst_port,first_seen,last_seen,occurrences,demo_session_id',
-        "SELECT syslogThreatId event_id,owner_id,COALESCE(confirmed_unit_id,unit_id) unit_id,INET_NTOA(src_ip) source_ip,INET_NTOA(dst_ip) dst_ip,dst_port,created first_seen,COALESCE(lastSeen,created) last_seen,`count` occurrences,demoSshSessionId demo_session_id FROM syslogThreat WHERE unix_timestamp(COALESCE(lastSeen,created))>unix_timestamp(now())-? ORDER BY COALESCE(lastSeen,created) DESC LIMIT $nMaxRowsPerSection",
-        [$cutoff], qw(event_id owner_id unit_id source_ip dst_ip dst_port first_seen last_seen occurrences demo_session_id));
+    # Give each demo section its own share before general evidence can fill the prompt.
+    # Unused space remains available to the general sections.
+    my $dataBytes = $nPromptMaxBytes - $nTailReserveBytes - bytes::length($logs);
+    my $sessionBytes = int($dataBytes / 8);
+    my $timedBytes = int($dataBytes / 4);
 
     # Completed sessions still explain observations inside their original window.
     my $demoTables = $dbh->selectall_arrayref("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('demoSshSession','demoSshSetup','demoSshNodeB')");
     if (@$demoTables == 3) {
-        add_query_section($dbh, \$logs, 'registered SSH demo sessions (correlation context, not blanket exemptions)',
+        add_query_section($dbh, \$logs, $sessionBytes, 'registered SSH demo sessions (correlation context, not blanket exemptions)',
             'session_id,source_ip,unit_id,state,created,expires,completed,node_a,node_a_port,node_b,node_b_port,node_a_evidence_id,node_b_evidence_id',
             "SELECT s.demoSshSessionId session_id,INET_NTOA(s.sourceIp) source_ip,s.unitId unit_id,s.state,s.created,s.expires,s.completed,INET_NTOA(d.nodeAIp) node_a,d.nodeAPort node_a_port,INET_NTOA(n.ip) node_b,n.port node_b_port,s.nodeAEvidenceId node_a_evidence_id,s.nodeBEvidenceId node_b_evidence_id FROM demoSshSession s JOIN demoSshSetup d ON d.demoSshSetupId=s.demoSshSetupId JOIN demoSshNodeB n ON n.demoSshNodeBId=s.demoSshNodeBId WHERE s.expires>=NOW()-INTERVAL 30 DAY ORDER BY s.created DESC LIMIT $nMaxRowsPerSection",
             [], qw(session_id source_ip unit_id state created expires completed node_a node_a_port node_b node_b_port node_a_evidence_id node_b_evidence_id));
     }
     my $demo5Tables = $dbh->selectall_arrayref("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='demo5Session'");
     if (@$demo5Tables) {
-        add_query_section($dbh, \$logs, 'registered Demo 5 sessions (network context, not unit identity)',
+        add_query_section($dbh, \$logs, $sessionBytes, 'registered Demo 5 sessions (network context, not unit identity)',
             'session_id,source_ip,receiver_ip,receiver_port,state,created,expires',
             "SELECT sessionId session_id,INET_NTOA(sourceIp) source_ip,INET_NTOA(receiverIp) receiver_ip,receiverPort receiver_port,state,created,expiresAt expires FROM demo5Session WHERE expiresAt>=NOW()-INTERVAL 30 DAY ORDER BY created DESC LIMIT $nMaxRowsPerSection",
             [], qw(session_id source_ip receiver_ip receiver_port state created expires));
     }
+    add_query_section($dbh, \$logs, $timedBytes, 'timed observations for demo correlation (grouped per hour)',
+        'owner_id,unit_id,source_ip,dst_ip,dst_port,demo_session_id,hour,events,occurrences,first_seen,last_seen',
+        "SELECT owner_id,COALESCE(confirmed_unit_id,unit_id) unit_id,INET_NTOA(src_ip) source_ip,INET_NTOA(dst_ip) dst_ip,dst_port,demoSshSessionId demo_session_id,DATE_FORMAT(COALESCE(lastSeen,created),'%Y-%m-%d %H:00') hour,COUNT(*) events,SUM(`count`) occurrences,MIN(created) first_seen,MAX(COALESCE(lastSeen,created)) last_seen FROM syslogThreat WHERE unix_timestamp(COALESCE(lastSeen,created))>unix_timestamp(now())-? AND $szRealSource GROUP BY owner_id,COALESCE(confirmed_unit_id,unit_id),src_ip,dst_ip,dst_port,demoSshSessionId,hour ORDER BY last_seen DESC LIMIT $nMaxTimedGroups",
+        [$cutoff], qw(owner_id unit_id source_ip dst_ip dst_port demo_session_id hour events occurrences first_seen last_seen));
+
+    add_query_section($dbh, \$logs, undef, 'stable unit behavior summary',
+        'owner_id,unit_id,observed_source_ips,distinct_targets,distinct_target_ports,distinct_protocols,distinct_services,threat_records,occurrences,max_severity,first_seen,last_seen',
+        "select owner_id,coalesce(confirmed_unit_id,unit_id) effective_unit_id,count(distinct src_ip) observed_source_ips,count(distinct dst_ip) distinct_targets,count(distinct dst_port) distinct_target_ports,count(distinct protocol) distinct_protocols,count(distinct service) distinct_services,count(*) threat_records,sum(`count`) occurrences,max(coalesce(severity,0)) max_severity,min(created) first_seen,max(coalesce(lastSeen,created)) last_seen from syslogThreat where unix_timestamp(coalesce(lastSeen,created)) > unix_timestamp(now())-? and owner_id is not null and coalesce(confirmed_unit_id,unit_id) is not null group by owner_id,coalesce(confirmed_unit_id,unit_id) order by occurrences desc limit $nMaxRowsPerSection",
+        [$cutoff], qw(owner_id effective_unit_id observed_source_ips distinct_targets distinct_target_ports distinct_protocols distinct_services threat_records occurrences max_severity first_seen last_seen));
+
+    add_query_section($dbh, \$logs, undef, 'stable unit destination fingerprints',
+        'owner_id,unit_id,dst_ip,dst_port,protocol,service,occurrences,max_severity,first_seen,last_seen',
+        "select owner_id,coalesce(confirmed_unit_id,unit_id) effective_unit_id,inet_ntoa(dst_ip) dst_ip,dst_port,coalesce(protocol,'') protocol,coalesce(service,'') service,sum(`count`) occurrences,max(coalesce(severity,0)) max_severity,min(created) first_seen,max(coalesce(lastSeen,created)) last_seen from syslogThreat where unix_timestamp(coalesce(lastSeen,created)) > unix_timestamp(now())-? and owner_id is not null and coalesce(confirmed_unit_id,unit_id) is not null group by owner_id,coalesce(confirmed_unit_id,unit_id),dst_ip,dst_port,protocol,service order by occurrences desc limit $nMaxRowsPerSection",
+        [$cutoff], qw(owner_id effective_unit_id dst_ip dst_port protocol service occurrences max_severity first_seen last_seen));
+
+    add_query_section($dbh, \$logs, undef, 'registered TaraSec/network node behavior',
+        'node_ip,distinct_targets,distinct_target_ports,distinct_protocols,distinct_services,threat_records,occurrences,max_severity,first_seen,last_seen',
+        "select inet_ntoa(st.src_ip) node_ip,count(distinct st.dst_ip) distinct_targets,count(distinct st.dst_port) distinct_target_ports,count(distinct st.protocol) distinct_protocols,count(distinct st.service) distinct_services,count(*) threat_records,sum(st.`count`) occurrences,max(coalesce(st.severity,0)) max_severity,min(st.created) first_seen,max(coalesce(st.lastSeen,st.created)) last_seen from syslogThreat st join partnerRouter pr on pr.ip=st.src_ip where unix_timestamp(coalesce(st.lastSeen,st.created)) > unix_timestamp(now())-? and (st.owner_id is null or coalesce(st.confirmed_unit_id,st.unit_id) is null) group by st.src_ip order by occurrences desc limit $nMaxRowsPerSection",
+        [$cutoff], qw(node_ip distinct_targets distinct_target_ports distinct_protocols distinct_services threat_records occurrences max_severity first_seen last_seen));
+
+    add_query_section($dbh, \$logs, undef, 'destinations independently contacted by multiple known units',
+        'dst_ip,dst_port,protocol,service,distinct_units,distinct_owners,occurrences,max_severity,unit_keys,first_seen,last_seen',
+        "select inet_ntoa(dst_ip) dst_ip,dst_port,coalesce(protocol,'') protocol,coalesce(service,'') service,count(distinct concat(owner_id,':',coalesce(confirmed_unit_id,unit_id))) distinct_units,count(distinct owner_id) distinct_owners,sum(`count`) occurrences,max(coalesce(severity,0)) max_severity,group_concat(distinct concat(owner_id,':',coalesce(confirmed_unit_id,unit_id)) order by owner_id separator '|') unit_keys,min(created) first_seen,max(coalesce(lastSeen,created)) last_seen from syslogThreat where unix_timestamp(coalesce(lastSeen,created)) > unix_timestamp(now())-? and owner_id is not null and coalesce(confirmed_unit_id,unit_id) is not null group by dst_ip,dst_port,protocol,service having count(distinct concat(owner_id,':',coalesce(confirmed_unit_id,unit_id)))>=2 order by distinct_owners desc,distinct_units desc,occurrences desc limit $nMaxRowsPerSection",
+        [$cutoff], qw(dst_ip dst_port protocol service distinct_units distinct_owners occurrences max_severity unit_keys first_seen last_seen));
+
+    add_query_section($dbh, \$logs, undef, 'owner-confirmed exact-unit hack report corroboration',
+        'owner_id,unit_id,reports,reporting_networks,distinct_source_ports,max_severity,categories,first_seen,last_seen',
+        "select ipOwnerId owner_id,remoteUnitId unit_id,sum(coalesce(`count`,1)) reports,count(distinct partnerIp) reporting_networks,count(distinct port) distinct_source_ports,max(coalesce(severity,0)) max_severity,coalesce(hrCategory,'other') categories,min(created) first_seen,max(coalesce(lastSeen,created)) last_seen from hackReport where unix_timestamp(coalesce(lastSeen,created)) > unix_timestamp(now())-? and ownerConfirmedTime is not null and ipOwnerId is not null and remoteUnitId is not null group by ipOwnerId,remoteUnitId,coalesce(hrCategory,'other') order by reporting_networks desc,reports desc limit $nMaxRowsPerSection",
+        [$cutoff], qw(owner_id unit_id reports reporting_networks distinct_source_ports max_severity categories first_seen last_seen));
+
+    add_query_section($dbh, \$logs, undef, 'unknown IP-only observations (lower-confidence identity evidence)',
+        'source_ip,distinct_targets,threat_records,occurrences,max_severity',
+        "select inet_ntoa(st.src_ip) source_ip,count(distinct st.dst_ip) distinct_targets,count(*) threat_records,sum(st.`count`) occurrences,max(coalesce(st.severity,0)) max_severity from syslogThreat st left join partnerRouter pr on pr.ip=st.src_ip where unix_timestamp(coalesce(st.lastSeen,st.created)) > unix_timestamp(now())-? and (st.owner_id is null or coalesce(st.confirmed_unit_id,st.unit_id) is null) and pr.ip is null and st.$szRealSource group by st.src_ip having count(distinct st.dst_ip)>=? order by distinct_targets desc limit $nMaxRowsPerSection",
+        [$cutoff,$nMinimumIpsVisited], qw(source_ip distinct_targets threat_records occurrences max_severity));
+
     $logs .= "\nEVIDENCE RULES: Probing alone does not establish malicious intent. Consider authorised scanning and maintenance. Existing severity is not independent proof; demo reports must not corroborate real infection.\n";
     $logs .= "\nDEMO RULES: Expected probes matching a registered demo's identity, endpoint and time window are test activity, not evidence of compromise. Explain the matching demo/session. A shared source IP or aggregate totals alone cannot establish a match. Preserve unexplained/out-of-window activity and real_infection_detected findings; state uncertainty if exact correlation is missing.\n";
 
@@ -181,6 +239,8 @@ sub requestAssessment {
         "botnet_clusters items: candidate_key, confidence, summary, members, evidence. Prefix member identities with unit:owner_id:unit_id or node:node_ip so identity classes are explicit.\n".
         "An IP address may NEVER appear in unit_id. A registered node may NEVER be represented in unit_assessments.\n";
 
+    die sprintf("AI question is %d bytes, over the %d byte limit (TARASEC_AI_PROMPT_MAX_BYTES); not sent\n",
+                bytes::length($logs), $nPromptMaxBytes) if bytes::length($logs) > $nPromptMaxBytes;
     my $started = time();
     my $response = sendRequest($logs);
     return ($response, time()-$started);

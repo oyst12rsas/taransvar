@@ -7,6 +7,16 @@ from operations_model import decision_schema
 from operations_prompt import progress_feedback
 
 class ToolTest(unittest.TestCase):
+    def test_command_naming_an_offered_tool_becomes_tool_action(self):
+        from operations_tools import normalize_tool_reference
+        catalog = {'gateway_syntax_check': {}}
+        base = dict(reason='r', task_state={})
+        self.assertEqual(normalize_tool_reference(dict(base, action='command', tool='gateway_syntax_check'), catalog)['action'], 'tool')
+        for decision in (dict(base, action='command', tool='other'),
+                         dict(base, action='command', tool='gateway_syntax_check', argv=['/bin/true']),
+                         dict(base, action='report', tool='gateway_syntax_check')):
+            self.assertEqual(normalize_tool_reference(decision, catalog), decision)
+
     def setUp(self):
         self.policy=dict(mode='demo',execute=True,allow_experimental_commands=True)
         self.executable=dict(path='/example',exists=True,regular_file=True,executable_by_root=False,

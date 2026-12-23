@@ -1,4 +1,4 @@
--- Fresh TaraSec schema, version 100. Seed data is in postcreate.sql.
+-- Fresh TaraSec schema, version 102. Seed data is in postcreate.sql.
 CREATE TABLE `LanguageElement` (
   `ElementKey` varchar(100) DEFAULT NULL,
   `TxtENG` text DEFAULT NULL
@@ -424,6 +424,7 @@ CREATE TABLE `partnerRouter` (
   `partnerId` int(11) NOT NULL,
   `ip` int(10) unsigned NOT NULL,
   `nettmask` int(10) unsigned NOT NULL,
+  `ipCategory` enum('public','administrative') NOT NULL DEFAULT 'public',
   `taggedTrafficRoute` int(10) unsigned DEFAULT NULL,
   `taggedTrafficRouteUpdated` timestamp NULL DEFAULT NULL,
   `handled` bit(1) DEFAULT NULL,
@@ -643,7 +644,7 @@ CREATE TABLE `setup` (
   iptablesAllowPing bit(1) not null default b'1',
   `requestReboot` bit(1) NOT NULL DEFAULT b'0',
   `requestShutdown` bit(1) NOT NULL DEFAULT b'0',
-  `hotspot` bit(1) NOT NULL DEFAULT b'1',
+  `hotspot` bit(1) NOT NULL DEFAULT b'0',
   requireRegistration bit(1) not null default b'0',
   selfRegistration bit(1) not null default b'1',
   `ssid` varchar(150) NOT NULL DEFAULT '',
@@ -718,6 +719,7 @@ CREATE TABLE `unit` (
   `vci` varchar(100) DEFAULT NULL,
   `hostname` varchar(200) DEFAULT NULL,
   `lastSeen` timestamp NULL DEFAULT NULL,
+  `unitType` varchar(24) NOT NULL DEFAULT 'network_unit',
   `created` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`unitId`)
 ) ENGINE=InnoDB AUTO_INCREMENT=18 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -1136,4 +1138,63 @@ CREATE TABLE issueReport (
     UNIQUE KEY idx_issue_report_event (issueId, eventId),
     KEY idx_issue_report_history (issueId, reportedAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE operationsCommand (
+    ruleKey CHAR(64) NOT NULL PRIMARY KEY,
+    argvTemplate TEXT NOT NULL,
+    params TEXT NOT NULL,
+    flag ENUM('always_run','always_ask','never') NOT NULL DEFAULT 'always_ask',
+    source VARCHAR(16) NOT NULL,
+    firstSeen DOUBLE NOT NULL,
+    lastProposed DOUBLE NULL,
+    timesProposed INT UNSIGNED NOT NULL DEFAULT 0,
+    timesRun INT UNSIGNED NOT NULL DEFAULT 0,
+    flagChangedBy VARCHAR(255) NULL,
+    flagChangedVia VARCHAR(32) NULL,
+    flagChangedAt DOUBLE NULL,
+    KEY idx_operations_command_flag (flag)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE operationsCommandAsk (
+    askId CHAR(36) NOT NULL PRIMARY KEY,
+    ruleKey CHAR(64) NOT NULL,
+    argv TEXT NOT NULL,
+    argvSha256 CHAR(64) NOT NULL,
+    issueKey VARCHAR(255) NULL,
+    approverRole ENUM('ai','soc','operator') NOT NULL,
+    allowedChoices TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    expectedResult TEXT NOT NULL,
+    recoveryPlan TEXT NOT NULL,
+    createdAt DOUBLE NOT NULL,
+    deadline DOUBLE NOT NULL,
+    decision ENUM('pending','no','run','always_ask','always_run','never','expired','rejected') NOT NULL DEFAULT 'pending',
+    decidedBy VARCHAR(255) NULL,
+    decidedVia VARCHAR(32) NULL,
+    decidedAt DOUBLE NULL,
+    outcome VARCHAR(64) NULL,
+    exitCode INT NULL,
+    consumedAt DOUBLE NULL,
+    KEY idx_operations_ask_pending (decision, deadline),
+    KEY idx_operations_ask_created (createdAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TRIGGER pendingWget_assistance_retry BEFORE UPDATE ON pendingWget FOR EACH ROW SET NEW.handled = IF(NEW.category = 'AssistanceRequest' AND NEW.reply IS NOT NULL AND TRIM(REPLACE(REPLACE(REPLACE(NEW.reply, CHAR(13), ''), CHAR(10), ''), CHAR(9), '')) <> 'ok', NULL, NEW.handled);
+
+CREATE TABLE demo4BulkAssessment (
+  unitId INT NOT NULL,
+  sourceIp INT UNSIGNED NOT NULL,
+  serverName VARCHAR(128) NOT NULL,
+  assessmentVersion INT UNSIGNED NOT NULL,
+  observedStart DATETIME NOT NULL,
+  observedEnd DATETIME NOT NULL,
+  totalBytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  flowCount BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  candidateJson JSON NOT NULL,
+  policyHash CHAR(64) NOT NULL,
+  policyState ENUM('observed','approved','expired','rejected') NOT NULL DEFAULT 'observed',
+  vpnReady TINYINT(1) NOT NULL DEFAULT 0,
+  failClosedReady TINYINT(1) NOT NULL DEFAULT 0,
+  controlReady TINYINT(1) NOT NULL DEFAULT 0,
+  assessedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  approvedAt DATETIME NULL,
+  PRIMARY KEY (unitId),
+  KEY demo4_bulk_assessed_at (assessedAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

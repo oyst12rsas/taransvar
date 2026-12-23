@@ -30,7 +30,7 @@ char *interpretColoredList(char *lpBlockDescriptor, char *lpIpList)
 	else
 		nBlockDescriptor = BLOCK_DESCRIPTIOR_WHITE_LIST;
 
-	pr_info("tarakernel: About to handle %s: %s\n", lpBlockDescriptor, lpIpList);
+	pr_debug("tarakernel: About to handle %s: %s\n", lpBlockDescriptor, lpIpList);
 
 	while (1)
 	{
@@ -45,7 +45,7 @@ char *interpretColoredList(char *lpBlockDescriptor, char *lpIpList)
 		*lpFound = 0;
 		//lpPointer now points to next instruction to handle
 		//Format: 192.168.1.20:8080-clean
-		pr_info("tarakernel: Instruction found: %s\n", lpIpList);
+		pr_debug("tarakernel: Instruction found: %s\n", lpIpList);
 		//asdf
 		
                 //Check if there's room for more elements in the setup.
@@ -57,7 +57,7 @@ char *interpretColoredList(char *lpBlockDescriptor, char *lpIpList)
        			return (lpFound?lpFound+1:"EOF");
 		}
 		else
-			pr_info("tarakernel: Still room in the array.. Elements: %d, root: %d\n", pSetup->nElementsInArray[nBlockDescriptor], pSetup->nConfigurationArraySize[nBlockDescriptor]);
+			pr_debug("tarakernel: Still room in the array.. Elements: %d, root: %d\n", pSetup->nElementsInArray[nBlockDescriptor], pSetup->nConfigurationArraySize[nBlockDescriptor]);
 		
 		if (nCountInstructions > 9)
 		{
@@ -67,7 +67,7 @@ char *interpretColoredList(char *lpBlockDescriptor, char *lpIpList)
 
 		if (sscanf(lpIpList, "%hhu.%hhu.%hhu.%hhu", ipAddressBytes+0, 	ipAddressBytes+1,ipAddressBytes+2,ipAddressBytes+3) == 4) 
 		{
-		        pr_info("Interpretation(ot): %d.%d.%d.%d(%08X)\n", (int)ipAddressBytes[3], (int)ipAddressBytes[2], (int)ipAddressBytes[1], (int)ipAddressBytes[0], ipAddress);
+		        pr_debug("Interpretation(ot): %d.%d.%d.%d(%08X)\n", (int)ipAddressBytes[3], (int)ipAddressBytes[2], (int)ipAddressBytes[1], (int)ipAddressBytes[0], ipAddress);
 			storeColoredListElement(nBlockDescriptor, ipAddress);	//NOTE! Defined in module_configuration.c
 		}
 		else
@@ -103,7 +103,7 @@ char *interpretInspection(char *lpBlockDescriptor, char *lpIpList)
 	else
 		nBlockDescriptor = BLOCK_DESCRIPTIOR_DROP;
 
-	pr_info("tarakernel: About to handle %s: %s\n", lpBlockDescriptor, lpIpList);
+	pr_debug("tarakernel: About to handle %s: %s\n", lpBlockDescriptor, lpIpList);
 
 	while (1)
 	{
@@ -119,7 +119,7 @@ char *interpretInspection(char *lpBlockDescriptor, char *lpIpList)
 		*lpFound = 0;
 		//lpPointer now points to next instruction to handle
 		//Format: 192.168.1.20:8080-clean
-		pr_info("tarakernel: Instruction found: %s\n", lpIpList);
+		pr_debug("tarakernel: Instruction found: %s\n", lpIpList);
 
 
                 //asdf
@@ -130,7 +130,7 @@ char *interpretInspection(char *lpBlockDescriptor, char *lpIpList)
 		if (lpColon)//sscanf(lpIpList, "%s:%s", cIp, cNettmask) == 2) 
 		{
 		        *lpColon = 0;
-		        pr_info("Inspection interpretation: %s:%s\n", lpIpList, lpColon+1);	//NOTE! Defined in module_configuration.c
+		        pr_debug("Inspection interpretation: %s:%s\n", lpIpList, lpColon+1);	//NOTE! Defined in module_configuration.c
                         storeInspectionDirective(nBlockDescriptor, lpIpList, lpColon+1);
 		}
 		else
@@ -230,7 +230,7 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 			return lpFound + 1;
         }
         pSetup->nBlockIncomingTaggedTrafficLevel = (unsigned char)nMyIp;
-		pr_info("tarakernel: ****** blocking threshold found ****: %d\n", pSetup->nBlockIncomingTaggedTrafficLevel);
+		pr_debug("tarakernel: ****** blocking threshold found ****: %d\n", pSetup->nBlockIncomingTaggedTrafficLevel);
 
 
 
@@ -244,7 +244,7 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 			return lpFound + 1;
         }
         pSetup->nBlockSshThreshold = (unsigned char)nMyIp;
-		pr_info("tarakernel: ****** ssh blocking threshold found ****: %d\n", pSetup->nBlockSshThreshold);
+		pr_debug("tarakernel: ****** ssh blocking threshold found ****: %d\n", pSetup->nBlockSshThreshold);
 
     	//*********** Get protected administrative SSH port
         lpIpList = lpSep+1;
@@ -260,7 +260,7 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 			return lpFound + 1;
         }
         pSetup->nAdminSshPort = (unsigned short)nMyIp;
-		pr_info("tarakernel: administrative SSH port found: %u\n", pSetup->nAdminSshPort);
+		pr_debug("tarakernel: administrative SSH port found: %u\n", pSetup->nAdminSshPort);
 
         //****** Get show info instructions
         lpIpList = lpSep+1; 
@@ -282,9 +282,9 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
         //pSetup->nShowInstructions  = nMyIp;
         pSetup->cShowInstructions.nValues  = nMyIp;
 
-        pr_info("tarakernel: Setup saved: %pI4, %pI4, %pI4, %02X\n",&pSetup->nMyIp, &pSetup->nInternalIp, &pSetup->nNettmask, pSetup->cShowInstructions.nValues);
+        pr_debug("tarakernel: Setup saved: %pI4, %pI4, %pI4, %02X\n",&pSetup->nMyIp, &pSetup->nInternalIp, &pSetup->nNettmask, pSetup->cShowInstructions.nValues);
             
-        pr_info("tarakernel: Show: SS:%d, SPRP:%d, SHRNP:%d, SFP:%d, SFNP:%d, SUPTR:%d, orpn:%d, other:%d, tag:%d, inspect:%d, block:%d\n",
+        pr_debug("tarakernel: Show: SS:%d, SPRP:%d, SHRNP:%d, SFP:%d, SFNP:%d, SUPTR:%d, orpn:%d, other:%d, tag:%d, inspect:%d, block:%d\n",
               pSetup->cShowInstructions.bits.showStatus,
               pSetup->cShowInstructions.bits.showPreRoutePartner,
               pSetup->cShowInstructions.bits.showPreRouteNonPartner,
@@ -302,7 +302,7 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
               //pSetup->cShowInstructions.bits.doOther
 		        );
 
-		pr_info("tarakernel: This server is %sdoing NAT\n", (pSetup->cShowInstructions.bits.doingNAT?"":"NOT "));
+		pr_debug("tarakernel: This server is %sdoing NAT\n", (pSetup->cShowInstructions.bits.doingNAT?"":"NOT "));
 		pSetup->bDoingNAT = pSetup->cShowInstructions.bits.doingNAT;
 
 		//Get list of IP addresses not to log to dmesg (setup->dontDmesgIPs)
@@ -325,7 +325,7 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 			if (lpComma)
 				*lpComma = 0;
 
-			pr_info("tarakernel: (dontDmesgIPs) Received IPs not to log to dmesg: %s\n", lpIpList);
+			pr_debug("tarakernel: (dontDmesgIPs) Received IPs not to log to dmesg: %s\n", lpIpList);
 			
 			/*Use if hexadecimal: 
 			if ((nError = kstrtoul(lpIpList, 16, &nMyIp)))
@@ -344,7 +344,7 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 			//ip_u32 = ntohl(ip_be);
 
 			pSetup->dontDmesgIPs[nNdx] = ip_be;//swappedEndian((u32) nMyIp);
-			pr_info("tarakernel: **************** Set IP to skip messages for: %pI4 (dontDmesgIPs)\n", &pSetup->dontDmesgIPs[nNdx]);
+			pr_debug("tarakernel: **************** Set IP to skip messages for: %pI4 (dontDmesgIPs)\n", &pSetup->dontDmesgIPs[nNdx]);
 			if (nNdx++ >= N_MAX_IPs_NOT_TO_LOG_TO_DMESG)
 			{
 				pr_info("tarakernel: ****** WARNING! ***** Too many IPs not to log. Max number is %d. Remove from setup or increase max (dontDmesgIPs)\n", N_MAX_IPs_NOT_TO_LOG_TO_DMESG);
@@ -374,7 +374,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 	int nCountInstructions = 0;
 	//Interpret contents using regular expression 
 
-	pr_info("tarakernel: Got a job: %s\n", lpConfiguration);
+	pr_debug("tarakernel: Got a job: %s\n", lpConfiguration);
 
 	lpPointer = lpConfiguration;	
 	while (1)
@@ -401,7 +401,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 		*lpFound = 0;
 		//lpPointer now points to next instruction to handle
 		//Format: 192.168.1.20:8080-clean
-		pr_info("tarakernel: Instruction found: %s\n", lpPointer);
+		pr_debug("tarakernel: Instruction found: %s\n", lpPointer);
 
 		//Note! Make it little endian (least significant byte first because that's how we get if from NetLink module
 
@@ -420,7 +420,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 			case BLOCK_DESCRIPTIOR_SERVERS:
 				/*if (sscanf(lpPointer, "%hhu.%hhu.%hhu.%hhu:%d-%s", ipAddressBytes+0, ipAddressBytes+1,ipAddressBytes+2,ipAddressBytes+3, &port, quality) == 6) 
 				{
-				        pr_info("Interpretation: %d.%d.%d.%d:%d-%s(%08X)\n", (int)ipAddressBytes[3], (int)ipAddressBytes[2], (int)ipAddressBytes[1], (int)ipAddressBytes[0], port, quality, ipAddress);
+				        pr_debug("Interpretation: %d.%d.%d.%d:%d-%s(%08X)\n", (int)ipAddressBytes[3], (int)ipAddressBytes[2], (int)ipAddressBytes[1], (int)ipAddressBytes[0], port, quality, ipAddress);
 					storeInstruction(nBlockDescriptor, ipAddress, 0, port, quality);	//NOTE! Defined in module_configuration.c
 				}
 				else
@@ -432,9 +432,9 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 
 				if (sscanf(lpPointer, "%d~%s", &port, quality) == 2) 
 				{
-				    pr_info("tarakernel: Interpretation: %d-%s\n", port, quality);
+				    pr_debug("tarakernel: Interpretation: %d-%s\n", port, quality);
 					storeInstruction(nBlockDescriptor, 0, 0, port, quality);	//NOTE! Defined in module_configuration.c
-					pr_info("After storeInstruction()");
+					pr_debug("After storeInstruction()");
 				}
 				else
 					pr_info("tarakernel: Servers: %s *************** ERROR! Interpretation failed\n", lpPointer);
@@ -491,14 +491,14 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 					//if ((nRes = sscanf(lpPointer, "%hhu.%hhu.%hhu.%hhu:%hhu.%hhu.%hhu.%hhu~%u~%s", ipAddressBytes+0, ipAddressBytes+1,ipAddressBytes+2,ipAddressBytes+3, ipNettmaskBytes+0, ipNettmaskBytes+1,ipNettmaskBytes+2,ipNettmaskBytes+3, &nActive, quality)) == 10) 
 					if (nRes == 14)
 					{
-				       /* pr_info("tarakernel: Interpretation %s: %d.%d.%d.%d:%d.%d.%d.%d-%s(%08X/%08X), InfID: %d, Severity: %d: Botnet: %d, Info: %s\n", (nActive?"":"(NOTE! INACTIVE infection)"), 
+				       /* pr_debug("tarakernel: Interpretation %s: %d.%d.%d.%d:%d.%d.%d.%d-%s(%08X/%08X), InfID: %d, Severity: %d: Botnet: %d, Info: %s\n", (nActive?"":"(NOTE! INACTIVE infection)"), 
 								ip1,ip2,ip3,ip4, nm1,nm2,nm3,nm4,
 						//				(int)ipAddressBytes[0], (int)ipAddressBytes[1], (int)ipAddressBytes[2], (int)ipAddressBytes[3], (int)ipNettmaskBytes[0], (int)ipNettmaskBytes[1], (int)ipNettmaskBytes[21], (int)ipNettmaskBytes[3],
 												quality, ipAddress, ipNettmask,
 												nInfectionId, nSeverity, nBotnetId, cInfo);
 										*/
 
-						pr_info("tarakernel: Interpretation %s: %pI4:%pI4, InfID: %d, Severity: %d: Botnet: %d, Info: %s\n", (nActive?"":"(NOTE! INACTIVE infection)"), 
+						pr_debug("tarakernel: Interpretation %s: %pI4:%pI4, InfID: %d, Severity: %d: Botnet: %d, Info: %s\n", (nActive?"":"(NOTE! INACTIVE infection)"), 
 										&ip_be, &nett_be,
 						//				(int)ipAddressBytes[0], (int)ipAddressBytes[1], (int)ipAddressBytes[2], (int)ipAddressBytes[3], (int)ipNettmaskBytes[0], (int)ipNettmaskBytes[1], (int)ipNettmaskBytes[21], (int)ipNettmaskBytes[3],
 						    						nInfectionId, nSeverity, nBotnetId,cInfo);
@@ -530,7 +530,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 									if (pInfection->lpInfo)
 									{
 										strcpy(pInfection->lpInfo, cInfo);
-										pr_info("tarakernel: Info set to %s and severity to %u\n", pInfection->lpInfo, pInfection->nSeverity);
+										pr_debug("tarakernel: Info set to %s and severity to %u\n", pInfection->lpInfo, pInfection->nSeverity);
 									}
 									else
 										pr_info("tarakernel: ********* ERROR allocating memory for threat info: %s and severity to %u\n", pInfection->lpInfo, pInfection->nSeverity);
@@ -562,13 +562,13 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
   
             case BLOCK_DESCRIPTIOR_PARTNERS:
 				{
-				pr_info("tarakernel: About to read partners: %s\n", lpPointer); 
+				pr_debug("tarakernel: About to read partners: %s\n", lpPointer); 
 					char *lpColon = strchr(lpPointer, ':');
 				//No idea why sscanf is returning 1 instead of 2 and cNettmask is undefine: if ((nRes = sscanf(lpPointer, "%s:%s", cIP, cNettmask)) >0) 
 					if (lpColon)
 					{
 						*lpColon = 0;
-						pr_info("tarakernel: Partner:%s/%s\n", lpPointer, lpColon + 1);
+						pr_debug("tarakernel: Partner:%s/%s\n", lpPointer, lpColon + 1);
 						storePartner(lpPointer, lpColon + 1);
 					}
 					else
@@ -588,7 +588,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 					if (lpColon)
 					{
 						*lpColon = 0;
-						pr_info("tarakernel: Inspection directive:%s/%s\n", lpPointer, lpColon + 1);
+						pr_debug("tarakernel: Inspection directive:%s/%s\n", lpPointer, lpColon + 1);
 						storeInspectionDirective(nBlockDescriptor, lpPointer, lpColon + 1);
 					}
 					else
@@ -604,7 +604,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
                                         if (lpColon)
 					{
 						*lpColon = 0;
-						pr_info("tarakernel: Honeyport directive:%s/%s\n", lpPointer, lpColon + 1);
+						pr_debug("tarakernel: Honeyport directive:%s/%s\n", lpPointer, lpColon + 1);
 						storeHoneyport(lpPointer, lpColon + 1);
 					}
 					else
@@ -637,7 +637,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 		}		
 
 	}
-	pr_info("tarakernel: %d instruction(s) handled.\n", nCountInstructions);
+	pr_debug("tarakernel: %d instruction(s) handled.\n", nCountInstructions);
 
 	return lpPointer;// + strlen(lpPointer) +1;
 }
@@ -659,7 +659,7 @@ void module_storeConfiguration(char *lpConfiguration)
 
 	while (1)
 	{
-		pr_info("tarakernel: In the loop with configuration: %s\n", lpConfiguration);
+		pr_debug("tarakernel: In the loop with configuration: %s\n", lpConfiguration);
 
 		lpBlockSeparator = strchr(lpConfiguration, '|');
 
@@ -691,7 +691,7 @@ void module_storeConfiguration(char *lpConfiguration)
 			if (kstrtol(lpConfiguration, 0, &bBatchNumber) != 0)
         			pr_info("tarakernel: Error running kstrtol()\n");
 			
-			pr_info("tarakernel: Batch number found: %d\n", (int)bBatchNumber);
+			pr_debug("tarakernel: Batch number found: %d\n", (int)bBatchNumber);
 			lpConfiguration = lpBlockSeparator + 1;
 			continue;
 		}
@@ -706,7 +706,7 @@ void module_storeConfiguration(char *lpConfiguration)
 		*lpBlockSeparator = 0;
 		*/
 
-		pr_info("tarakernel: Block descriptor found: %s\n", lpConfiguration);
+		pr_debug("tarakernel: Block descriptor found: %s\n", lpConfiguration);
 
 		if (!strcmp(lpConfiguration, "SERVERS"))
 		{
@@ -737,25 +737,25 @@ void module_storeConfiguration(char *lpConfiguration)
 		else if (!strcmp(lpConfiguration, "INSPECT") || !strcmp(lpConfiguration, "DROP"))
 		{
 			bReceived = 1;
-			pr_info("tarakernel: About to save inspection directive..\n");
+			pr_debug("tarakernel: About to save inspection directive..\n");
 			lpConfiguration = interpretInspection(lpConfiguration, lpBlockSeparator+1);
 		}
 		else if (!strcmp(lpConfiguration, "SETUP"))
 		{
 			bReceived = 1;
-			pr_info("tarakernel: About to save setup..\n");
+			pr_debug("tarakernel: About to save setup..\n");
 			lpConfiguration = interpretSetup(lpConfiguration, lpBlockSeparator+1);
 		}
 		else if (!strcmp(lpConfiguration, "HONEY"))
 		{
 			bReceived = 1;
-			pr_info("tarakernel: About to save honeyport..\n");
+			pr_debug("tarakernel: About to save honeyport..\n");
 			lpConfiguration = interpretNextBatch(BLOCK_DESCRIPTIOR_HONEYPORT, lpBlockSeparator+1);
 		}
 		else if (!strcmp(lpConfiguration, "ASSIST"))
 		{
 			bReceived = 1;
-			pr_info("tarakernel: About to save assist request..\n");
+			pr_debug("tarakernel: About to save assist request..\n");
 			lpConfiguration = interpretNextBatch(BLOCK_DESCRIPTIOR_ASSIST, lpBlockSeparator+1);
 		}
 		else
@@ -764,7 +764,7 @@ void module_storeConfiguration(char *lpConfiguration)
 			lpConfiguration = lpBlockSeparator+1;
 		}
 
-		pr_info("tarakernel: After interpreting, this is next: %s\n", lpConfiguration);
+		pr_debug("tarakernel: After interpreting, this is next: %s\n", lpConfiguration);
 	}
         bReceivedConfiguration |= bReceived; //So that nobody should check while processing....	
 	pr_info("tarakernel: Configuration received set to: %s\n", (bReceivedConfiguration?"Received.":"******** NOT RECEIVED ******** (no changes?)"));

@@ -21,7 +21,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(clean, dict(mode='demo', resource_protection=dict(disposable_logs=['/var/log/disposable.log'])))
         self.assertFalse(source['execute'])
         self.assertIn('enabled', source['resource_protection'])
-        prompt = build_prompt('', source, {}, {}, {}, {}, {})
+        prompt = build_prompt(source, {}, {}, {}, {}, {})
         self.assertIn('Experimental command action is ENABLED', prompt)
         self.assertNotIn('"execute": false', prompt)
         self.assertNotIn('"allow_reboot": false', prompt)

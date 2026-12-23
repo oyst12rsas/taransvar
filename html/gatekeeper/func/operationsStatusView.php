@@ -29,6 +29,7 @@ function operationsIssueHtml($message, $agent)
 function operationsActivityBlockerLabel($blocker)
 {
     $labels = array(
+        'meaningful_hotspot_traffic_within_2_minutes' => 'Meaningful authenticated hotspot use was observed within the last two minutes',
         'demo_feed_url_not_configured' => 'Demo activity feed is not configured; run sudo tarasec upgrade',
         'demo_configuration_or_key_missing' => 'Demo activity configuration or node key is missing',
         'demo_feed_http_403' => 'Demo activity feed rejected this node; check its source-IP enrollment and key',
@@ -39,11 +40,100 @@ function operationsActivityBlockerLabel($blocker)
         'activity_observer_missing_or_stale' => 'Activity observer report is missing or stale',
         'activity_observer_incomplete' => 'Activity observer lacks complete demo or traffic evidence',
         'traffic_activity_unavailable_or_awaiting_baseline' => 'Traffic observer is unavailable or establishing its baseline',
+        'gateway_wifi_activity_unavailable' => 'Authenticated Wi-Fi client activity cannot be checked',
         'quiet_period_not_yet_elapsed' => 'Verified quiet time is accumulating; required interval has not elapsed',
         'demo_currently_active' => 'An active demo was reported by the central feed',
         'meaningful_client_traffic_active' => 'Routed client traffic was observed'
     );
     return $labels[$blocker] ?? str_replace('_', ' ', (string)$blocker);
+}
+
+// Only critical owner handoffs need the red immediate-intervention indicator.
+// Non-urgent warnings remain visible in the yellow tracked-issue list. Issues
+// still being worked and resource pressure already shown elsewhere are omitted.
+function operationsInterventionEntries($agent, $now = null, array $notRunning = array())
+{
+    if (!is_array($agent) || !is_array($agent['issues'] ?? null)) return array();
+    $now = $now ?? time();
+    // Stable within each priority: owner action, blocked, other actionable cases.
+    $groups = [[], [], []];
+    foreach ($agent['issues'] as $item) {
+        if (!is_array($item)) continue;
+        $state = (string)($item['status'] ?? '');
+        $key = (string)($item['key'] ?? '');
+        // A finding classified as a warning remains yellow whether it is open,
+        // stalled or handed to the owner. Red is reserved for critical cases.
+        if ($key === 'ssh_policy:closed_honeypot') continue; // Stored issue rows lack severity.
+        if (in_array(($item['severity'] ?? 'critical'), array('warning', 'info'), true)) continue;
+        // Nothing to do on this unit (catalog action "ignore"): listed, never red.
+        if (($item['action'] ?? '') === 'ignore') continue;
+        $title = trim((string)($item['description'] ?? '')) ?: ($key ?: 'Maintenance issue');
+        if ($state === 'with_owner') {
+            // Keep the history and one-hour recovery confirmation for an owner
+            // case, but stop calling it immediate intervention after a fresh
+            // check has stopped detecting it.
+            if (($item['detected'] ?? true) === false) continue;
+            $note = is_string($item['owner_note'] ?? null) && $item['owner_note'] !== '' ? $item['owner_note']
+                : (is_string($item['blocker'] ?? null) ? $item['blocker'] : '');
+            $reason = $title.' (with you; settle it on the Issues page when done)'.($note !== '' ? ': '.$note : '');
+            $groups[0][] = ['title' => $title, 'reason' => $reason];
+            continue;
+        }
+        if (!in_array($state, array('open', 'pending', 'blocked', 'verification_pending'), true)) continue;
+        if ($key === '' || strncmp($key, 'resource:', 9) === 0) continue;
+        $service = strncmp($key, 'service:', 8) === 0 ? substr($key, 8) : null;
+        if ($service !== null && (in_array($service, $notRunning, true) || in_array(preg_replace('/\.service$/', '', $service), $notRunning, true))) continue;
+        $age = max(0, $now - (float)($item['discovered_at'] ?? $now));
+        if ($service === null && $state !== 'blocked' && $age < 86400) continue;
+        $since = $age >= 86400 ? floor($age / 86400).' days' : ($age >= 3600 ? floor($age / 3600).' hours' : 'under an hour');
+        $reason = $title.' ('.str_replace('_', ' ', $state).' for '.$since.')';
+        if (is_string($item['blocker'] ?? null) && $item['blocker'] !== '') $reason .= ': '.$item['blocker'];
+        $groups[$state === 'blocked' ? 1 : 2][] = ['title' => $title, 'reason' => $reason];
+    }
+    return array_merge(...$groups);
+}
+
+function operationsInterventionNeeded($agent, $now = null, array $notRunning = array())
+{
+    return array_column(operationsInterventionEntries($agent, $now, $notRunning), 'reason');
+}
+
+// The reasons behind the "Needs intervention" dot for one reported status. The
+// units list (hover) and the unit page (click) both use this, so they agree.
+function unitInterventionEntries($status)
+{
+    $notRunning = array_map('trim', explode(',', (string)($status['srvcNtOk'] ?? '')));
+    return operationsInterventionEntries($status['operationsAgent'] ?? null, null, $notRunning);
+}
+
+function unitInterventionReasons($status)
+{
+    return array_column(unitInterventionEntries($status), 'reason');
+}
+
+function unitInterventionLabel(int $count): string
+{
+    return 'Needs intervention'.($count > 1 ? " ($count)" : '');
+}
+
+function unitInterventionTooltip($status, bool $isAdmin): string
+{
+    $entries = unitInterventionEntries($status);
+    if (!$entries) return '';
+    if (!$isAdmin) {
+        return 'Needs intervention: '.unitInterventionForViewer(array_column($entries, 'reason'), false)[0];
+    }
+    $title = preg_replace('/\s+/u', ' ', $entries[0]['title']);
+    if (preg_match('/^(.{100})./u', $title, $match)) $title = rtrim($match[1]).'…';
+    return unitInterventionLabel(count($entries)).': '.$title;
+}
+
+// What a viewer may read of those reasons: admins all of it, others only how many.
+function unitInterventionForViewer(array $reasons, bool $isAdmin): array
+{
+    if ($isAdmin || !$reasons) return $reasons;
+    $count = count($reasons);
+    return array($count.($count === 1 ? ' issue' : ' issues').'. Login as admin to see the full info.');
 }
 
 function operationsStatusIssues($agent)
@@ -85,6 +175,13 @@ function operationsStatusIssues($agent)
             $issues[] = 'Reboot maintenance: '.str_replace('_', ' ', (string)($reboot['status'] ?? 'unknown')).'.';
             foreach (($reboot['blockers'] ?? array()) as $blocker)
                 if (is_string($blocker)) $issues[] = 'Reboot: '.operationsActivityBlockerLabel($blocker).'.';
+            $boot = is_array($reboot['boot_evidence'] ?? null) ? $reboot['boot_evidence'] : null;
+            if ($boot && isset($boot['cause'])) {
+                $s = fn($k) => substr(strip_tags((string)($boot[$k] ?? '')), 0, 160);
+                $issues[] = 'Reboot came back on kernel '.$s('booted_kernel').', not '.$s('target_kernel').': '.$s('cause')
+                    .' (boot image '.$s('boot_image').', grub.cfg first '.$s('grub_cfg_first_kernel').', GRUB_DEFAULT '.($s('grub_default') !== '' ? $s('grub_default') : 'unset')
+                    .', '.$s('firmware').', '.$s('virtualization').').';
+            }
         }
     }
     $security = operationsSecurityFindings($agent);
@@ -106,9 +203,21 @@ function operationsStatusDetails($agent, bool $includeIssues = true)
         'Worker status' => $agent['status'] ?? 'unknown',
         'Last assessment result' => $agent['last_assessment_status'] ?? 'unknown'
     );
+    if (($agent['last_assessment_status'] ?? '') === 'reported') {
+        $summary = trim((string)($agent['summary'] ?? ''));
+        if ($summary !== '') $rows['AI report'] = $summary;
+        $task = is_array($agent['task_state'] ?? null) ? $agent['task_state'] : array();
+        $next = trim((string)($task['next_check'] ?? ''));
+        if ($next !== '') $rows['AI-proposed next step'] = $next;
+        foreach (array('blockers' => 'AI-reported blockers', 'pending' => 'AI-reported pending work') as $field => $label) {
+            $values = array_slice(is_array($task[$field] ?? null) ? $task[$field] : array(), 0, 8);
+            $values = array_values(array_filter($values, 'is_string'));
+            $values = array_values(array_filter(array_map(fn($value) => substr(trim($value), 0, 500), $values), 'strlen'));
+            if ($values) $rows[$label] = implode('; ', $values);
+        }
+    }
     if (is_string($agent['decision_feedback'] ?? null) && $agent['decision_feedback'] !== '')
         $rows['Last decision correction'] = $agent['decision_feedback'];
-    if (isset($agent['age_seconds'])) $rows['Report age'] = (int)$agent['age_seconds'].' seconds';
     foreach (array('worker_heartbeat_at' => 'Worker heartbeat', 'assessment_checked_at' => 'Last AI assessment',
                    'deployment_checked_at' => 'Deployment findings checked') as $field => $label) {
         $timestamp = $agent[$field] ?? null;
@@ -147,7 +256,8 @@ function operationsStatusDetails($agent, bool $includeIssues = true)
 
 
 
-function operationsMaintenanceDetails($agent, bool $expanded = false): string
+/** $issueBase: another machine's Gatekeeper URL; each issue then links to its page there. */
+function operationsMaintenanceDetails($agent, bool $expanded = false, ?string $issueBase = null, ?string $machine = null): string
 {
     if (!is_array($agent)) return '<p>Operations report is unavailable.</p>';
     $html = '';
@@ -177,7 +287,13 @@ function operationsMaintenanceDetails($agent, bool $expanded = false): string
         $html .= '<details'.($expanded ? ' open' : '').'><summary>'.agentStatusEscape($item['description'] ?? 'Issue').' — '.agentStatusEscape($item['status'] ?? 'unknown').'</summary>';
         foreach (['discovered_at'=>'Discovered', 'checked_at'=>'Last update', 'next_action_at'=>'Next action', 'solved_at'=>'Solved'] as $key=>$label)
             if (is_numeric($item[$key] ?? null)) $html .= '<p>'.$label.': '.gmdate('Y-m-d H:i:s', (int)$item[$key]).' UTC</p>';
+        if ($issueBase !== null && !empty($item['key']))
+            $html .= '<p><a href="'.agentStatusEscape($issueBase.'?'.http_build_query(['f'=>'issue', 'key'=>(string)$item['key']])).'">Open on '
+                .agentStatusEscape($machine ?? 'the machine').' to settle or review</a></p>';
         if (!empty($item['status_explanation'])) $html .= '<p>'.agentStatusEscape($item['status_explanation']).'</p>';
+        if (!empty($item['proposed_action'])) $html .= '<p>Proposed action: '.agentStatusEscape($item['proposed_action']).'</p>';
+        if (is_array($item['evidence_summary'] ?? null))
+            $html .= '<details><summary>Evidence for review</summary><pre>'.agentStatusEscape(json_encode($item['evidence_summary'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)).'</pre></details>';
         if (!empty($item['verification_needed'])) $html .= '<p>Required check: '.agentStatusEscape($item['verification_needed']).'</p>';
         if (!empty($item['blocker'])) $html .= '<p>Blocker: '.agentStatusEscape($item['blocker']).'</p>';
         $html .= '<p>Verification: '.agentStatusEscape($item['verification'] ?? 'unknown').'</p><ul>';
@@ -206,9 +322,9 @@ function operationsStoredIssues($conn, string $ip, bool $includeSolved = true, i
     // Additive rollout: old databases continue to show the ordinary status page.
     $version = $conn->query('SELECT dbVersion FROM setup LIMIT 1')->fetch_assoc();
     if ((int)($version['dbVersion'] ?? 0) < 100) return [];
-    $filter = $includeSolved ? '' : ' AND status<>"solved"';
+    $filter = $includeSolved ? '' : ' AND status NOT IN ("solved","settled")';
     if ($issueKey !== null) $filter .= ' AND issueKey=?';
-    $stmt = $conn->prepare('SELECT * FROM issue WHERE nodeIp=INET_ATON(?)'.$filter.' ORDER BY status="solved", discoveredAt, issueId LIMIT 65 OFFSET ?');
+    $stmt = $conn->prepare('SELECT * FROM issue WHERE nodeIp=INET_ATON(?)'.$filter.' ORDER BY status IN ("solved","settled"), status<>"with_owner", discoveredAt, issueId LIMIT 65 OFFSET ?');
     $offset = max(0, $offset);
     if ($issueKey === null) $stmt->bind_param('si', $ip, $offset);
     else $stmt->bind_param('ssi', $ip, $issueKey, $offset); $stmt->execute(); $rows=$stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();
@@ -224,4 +340,3 @@ function operationsStoredIssues($conn, string $ip, bool $includeSolved = true, i
     }
     return $items;
 }
-

@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Run inside a disposable network namespace; never use the node's real firewall.
 set -euo pipefail
+# A fresh `unshare --net` namespace has no addresses at all. Refuse anywhere
+# else: on a live node these test addresses on lo would shadow real VPN peers
+# and the firewall changes would replace the node's own rules.
+if [ -n "$(ip -o addr show)" ]; then
+    echo "Refusing to run: start this test with 'sudo unshare --net bash $0'." >&2
+    exit 2
+fi
 ipset create tarasec_app_ssh bitmap:port range 1-65535 timeout 900
 iptables -N TARASEC_APP_SSH
 iptables -A TARASEC_APP_SSH -s 10.100.0.150/32 -j ACCEPT

@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Only run inside a disposable network namespace, never on a live node.
 set -euo pipefail
+# A fresh `unshare --net` namespace has no addresses at all. Refuse anywhere
+# else: on a live node these test addresses on lo would shadow real VPN peers
+# and the firewall changes would replace the node's own rules.
+if [ -n "$(ip -o addr show)" ]; then
+    echo "Refusing to run: start this test with 'sudo unshare --net bash $0'." >&2
+    exit 2
+fi
 ip link set lo up
 for address in 10.100.0.1 100.68.10.7 100.68.10.8 100.68.10.9; do ip addr add "$address/32" dev lo; done
 ip -6 addr add 2001:db8::7/128 dev lo nodad

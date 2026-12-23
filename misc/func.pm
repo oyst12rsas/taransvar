@@ -10,12 +10,14 @@ use strict;
 use warnings;
 use Exporter qw(import);
 use Fcntl qw(:flock);
+use JSON::PP ();
+use Socket ();
 
 # these CAN be exported.
 our @EXPORT_OK = qw();
 
 # these are exported by default.
-our @EXPORT = qw( getSysRoot getLogRoot getPerlScriptDir getIptablesLogFileName getDbNow getConnection getNiceTimestamp trim validIp getLastInsertId getString doExecute addWarningRecord getSourceRoot ableToPing ipOfDevice programWithParamsRunning programRunning moduleRunning getFileContents getFileLines getDumpTxt uptime getDevices isLanAddress getSetup resetSetup getProcessId doKill addToLogFile getNewestFile setSetupField setNetworkStatus getUrl urlencode programRunningLockFileHeld find_conntrack_entry );
+our @EXPORT = qw( getSysRoot getLogRoot getPerlScriptDir getIptablesLogFileName getDbNow getConnection getNiceTimestamp trim validIp getLastInsertId getString doExecute addWarningRecord getSourceRoot ableToPing ipOfDevice netbirdIPv4 defaultRouteIPv4 programWithParamsRunning programRunning moduleRunning getFileContents getFileLines getDumpTxt uptime getDevices isLanAddress getSetup resetSetup getProcessId doKill addToLogFile getNewestFile setSetupField setNetworkStatus getUrl urlencode programRunningLockFileHeld find_conntrack_entry );
 
 my $cSetup = 0;
 
@@ -241,6 +243,45 @@ sub ipOfDevice {
 		}
 	}
 	return 0;
+}
+
+sub _ipJson {
+	my (@args) = @_;
+	open(my $fh, '-|', 'ip', '-j', '-4', @args) or return;
+	local $/;
+	my $raw = <$fh>;
+	close($fh);
+	return if $? != 0 || !defined($raw) || length($raw) > 65536;
+	return eval { JSON::PP::decode_json($raw) };
+}
+
+sub _isNetbirdIPv4 {
+	my ($ip) = @_;
+	return 0 unless defined($ip) && validIp($ip);
+	my $packed = Socket::inet_aton($ip);
+	return 0 unless defined $packed;
+	return (unpack('N', $packed) & 0xffc00000) == 0x64400000;
+}
+
+sub netbirdIPv4 {
+	my $rows = _ipJson('address', 'show');
+	return unless ref($rows) eq 'ARRAY';
+	for my $row (@$rows) {
+		next unless ($row->{ifname} // '') =~ /^wt\d+$/;
+		for my $addr (@{$row->{addr_info} // []}) {
+			my $ip = $addr->{local};
+			return $ip if ($addr->{family} // '') eq 'inet' && _isNetbirdIPv4($ip);
+		}
+	}
+	return;
+}
+
+sub defaultRouteIPv4 {
+	my $rows = _ipJson('route', 'get', '1.1.1.1');
+	return unless ref($rows) eq 'ARRAY' && @$rows;
+	my $route = $rows->[0];
+	my $ip = $route->{src} // $route->{prefsrc};
+	return validIp($ip) ? $ip : undef;
 }
 
 
@@ -469,7 +510,7 @@ sub getSetup {
 
 	my $conn = getConnection();
 	
-	my $sthSetup = $conn->prepare("select inet_ntoa(adminIP) as adminIP, inet_ntoa(internalIP) as internalIP, externalNic, internalNic, doDemo, uptime, workshopId, inet_ntoa(globalDb1ip) as globalDb1, inet_ntoa(globalDb2ip) as globalDb2, inet_ntoa(globalDb3ip) as globalDb3, networkStatus, CAST(hotspot AS UNSIGNED) as hotspot, CAST(isGlobalDbServer AS UNSIGNED) as isGlobalDbServer, CAST(requestReboot AS UNSIGNED) as requestReboot, CAST(requestShutdown AS UNSIGNED) as requestShutdown, dbVersion from setup") or die "prepare statement failed: $conn->errstr()";
+	my $sthSetup = $conn->prepare("select inet_ntoa(adminIP) as adminIP, inet_ntoa(publicIP) as publicIP, inet_ntoa(internalIP) as internalIP, externalNic, internalNic, doDemo, uptime, workshopId, inet_ntoa(globalDb1ip) as globalDb1, inet_ntoa(globalDb2ip) as globalDb2, inet_ntoa(globalDb3ip) as globalDb3, networkStatus, CAST(hotspot AS UNSIGNED) as hotspot, CAST(isGlobalDbServer AS UNSIGNED) as isGlobalDbServer, CAST(requestReboot AS UNSIGNED) as requestReboot, CAST(requestShutdown AS UNSIGNED) as requestShutdown, dbVersion from setup") or die "prepare statement failed: $conn->errstr()";
 	$sthSetup->execute() or die "execution failed: $sthSetup->errstr()";
 	#my $bNicsUpdated = 0; #No need to update network devices (and IP address) for all demo records because all records are being updated first time.. (no "where demoId = n in where clause)
 	$cSetup = $sthSetup->fetchrow_hashref();

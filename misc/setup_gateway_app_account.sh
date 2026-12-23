@@ -43,7 +43,7 @@ cat > /etc/systemd/system/tarasec-gateway-app.timer <<'UNIT'
 Description=Refresh node account-service connection
 [Timer]
 OnBootSec=10s
-OnUnitInactiveSec=10s
+OnUnitInactiveSec=1min
 [Install]
 WantedBy=timers.target
 UNIT

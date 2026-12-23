@@ -65,16 +65,25 @@ try {
         'secondsSince' => null,
         'status' => []
     ];
-    $result = $conn->query("SELECT COALESCE(nickname,'Gateway') AS name, INET_NTOA(adminIP) AS ip, networkStatus, TIMESTAMPDIFF(SECOND, networkStatusChecked, NOW()) AS secondsSince FROM setup LIMIT 1");
+    $result = $conn->query("SELECT COALESCE(nickname,'Gateway') AS name, INET_NTOA(adminIP) AS ip, INET_NTOA(publicIP) AS publicIp, networkStatus, TIMESTAMPDIFF(SECOND, networkStatusChecked, NOW()) AS secondsSince FROM setup LIMIT 1");
     if ($row = $result->fetch_assoc()) {
         $local = [
             'name' => (string)$row['name'],
             'ip' => (string)($row['ip'] ?? ''),
+            'publicIp' => (string)($row['publicIp'] ?? ''),
             'secondsSince' => isset($row['secondsSince']) ? (int)$row['secondsSince'] : null,
             'status' => decodeStatus($row['networkStatus'] ?? null)
         ];
     }
     $result->free();
+    require_once __DIR__.'/managerOverviewIssues.php';
+    // null means the issue list could not be computed, never "no issues".
+    $local['issues'] = $local['status'] ? managerOverviewIssues($local['status'], $local['secondsSince']) : null;
+
+    // Only an AI server (flowise) has this snapshot; other nodes get no `ai` key.
+    require_once __DIR__.'/managerAiServerStatus.php';
+    $ai = managerAiServerStatus();
+    if ($ai !== null) $local['ai'] = $ai;
 
     $sites = [];
     // This is the selected installation's pane, not a partner-server directory.

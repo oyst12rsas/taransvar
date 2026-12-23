@@ -45,7 +45,7 @@ if (isset($_GET["name"]))
 {
         print "<br>Name is set.. should save..<br><br>";
         $conn = getConnection();
-        $szSQL = "update setup set adminIP = ".ipv4touint($_GET["name"]);
+        $szSQL = "update setup set publicIP = ".ipv4touint($_GET["name"]);
         $conn->query($szSQL);
         //print $szSQL."<br>";
         print "Nice name!<br>";

@@ -26,6 +26,8 @@ $sql = "SELECT *, coalesce(inet_ntoa(adminIP),'') as adminIPA from setup";
 $result = $conn->query($sql);
 $bOk = $result->num_rows > 0 && $setupRow = $result->fetch_assoc(); 
 
+require_once __DIR__.'/func/adminLoginLink.php';
+
 function isAdmin()
 {
 	//This is not necessary on every request... store in $_SESSION[] when logging in instead. 260717
@@ -101,7 +103,7 @@ function loggedIn()
 {
 	if (!isset($_SESSION["userid"]))
 	{
-		print "You need to be logged in to access this function.";
+		print "You need to be ".adminLoginLink("logged in")." to access this function.";
 		return 0;		
 	}
 	return 1;
@@ -345,11 +347,13 @@ global $setupRow;
 <td bgcolor="white"><?php printMenuChoice("traffic", "Traffic"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("units", "Units"); ?></td>
 <?php if (isAdmin()) { ?><td bgcolor="white"><?php printMenuChoice("issues", "Issues"); ?></td><?php } ?>
+<?php if (isAdmin()) { ?><td bgcolor="white"><?php printMenuChoice("commands", "Commands"); ?></td><?php } ?>
 <td bgcolor="white"><?php printMenuChoice("attack", "Attack"); ?></td>
 <td bgcolor="white"><?php if (tarasecDeploymentMode() !== "production") printMenuChoice("demo", "Demo"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("about", "About"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("setupMenu", "Setup menu"); ?></td>
 <td bgcolor="white"><?php printMenuChoice("help", "Help"); ?></td>
+<td bgcolor="white"><?php print isset($_SESSION["userid"]) ? '<a href="index.php?f=logout">Log out</a>' : adminLoginLink("Log in"); ?></td>
 </tr>
 </table>
 <?php
@@ -415,8 +419,6 @@ function listPartners()
 
 	print '<a href="index.php?f=setDbSrv">Set as global DB server</a><br><br>';
 
-	print '<div id="scanresult"><a href="javascript:partnerscan()">Scan for partners</a></div>';
-	print '<div id="debug"></div>';	//NOTE! Script with fail without this field..
 	$sql = "SELECT partnerId, name from partner order by name";
 	$result = $conn->query($sql);
 

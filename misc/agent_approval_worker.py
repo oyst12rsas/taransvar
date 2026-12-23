@@ -405,16 +405,22 @@ def health(evidence):
     auth = evidence["sshd_effective_selected_fields"].get("stdout", "")
     rules = evidence["filter_rules"].get("stdout", "").splitlines()
     concerns = []
-    if evidence["sshd_syntax"].get("exit_code") != 0:
+    # With socket activation (Ubuntu 24.04 ssh.socket) systemd owns the port and
+    # /run/sshd only exists once sshd has started, so after a boot `sshd -t` fails
+    # with this one message although the configuration is valid.
+    syntax = evidence["sshd_syntax"]
+    not_started = (syntax.get("stderr", "").strip() == "Missing privilege separation directory: /run/sshd")
+    if syntax.get("exit_code") != 0 and not not_started:
         concerns.append("SSH configuration invalid")
-    if not any(":" + port + " " in line and "sshd" in line for line in listeners.splitlines()):
+    if not any(":" + port + " " in line and ('"sshd"' in line or '"systemd",pid=1,' in line)
+               for line in listeners.splitlines()):
         concerns.append("SSH listener missing")
     if fields.get("SSH_HONEYPOT", "").lower() in ("on", "yes", "1"):
         if not any(":" + trap_port + " " in line and "python" in line for line in listeners.splitlines()):
             concerns.append("Honeypot listener missing")
     if "authenticationmethods any" in auth and "passwordauthentication yes" in auth:
         concerns.append("Password alone may authenticate")
-    interface = fields.get("WAN_INTERFACE", "wt0")
+    interface = fields.get("CONTROL_INTERFACE") or fields.get("WAN_INTERFACE", "wt0")
     all_vpn = "-A INPUT -i " + interface + " -j ACCEPT"
     if all_vpn in rules:
         concerns.append("Broad VPN INPUT acceptance")
@@ -423,7 +429,8 @@ def health(evidence):
     if evidence["filter_rules"].get("exit_code") != 0 or not rules:
         concerns.append("IPv4 firewall evidence unavailable")
     # An SSH listener on IPv6 needs separately inspected IPv6 firewall policy.
-    ipv6_listener = any("[::]:" + port in line and "sshd" in line
+    # Socket activation: after a boot only systemd holds the port until sshd starts.
+    ipv6_listener = any("[::]:" + port + " " in line and ('"sshd"' in line or '"systemd",pid=1,' in line)
                         for line in listeners.splitlines())
     if ipv6_listener:
         ipv6 = evidence.get("ipv6_filter_rules", {})
@@ -438,15 +445,17 @@ def health(evidence):
 
 
 def obsolete_unit_candidate(evidence):
+    # A non-gateway has no use for tarasec-gateway.service (netfilter-persistent loads
+    # its rules), so a failed, enabled unit is obsolete whatever its exit status: a
+    # missing program (203) or a script that runs and fails (1). Disabling it runs
+    # nothing and leaves live rules unchanged.
     fields = evidence["tarasecfw_selected_fields"]
     gateway = evidence["services"]["tarasec-gateway.service"]
     persistent = evidence["services"]["netfilter-persistent.service"]
     return (
         fields.get("IS_GATEWAY") == "0"
         and "ActiveState=failed" in gateway.get("stdout", "")
-        and "ExecMainStatus=203" in gateway.get("stdout", "")
         and gateway.get("enabled", {}).get("stdout", "").strip() == "enabled"
-        and gateway.get("executable", {}).get("executable") is False
         and persistent.get("enabled", {}).get("stdout", "").strip() == "enabled"
         and "ActiveState=active" in persistent.get("stdout", "")
     )
@@ -530,7 +539,19 @@ def main():
     needs_attention = bool(concerns or attack["ongoing"] or actions)
     pending = []
     remote = "checking"
-    write_status_snapshot(status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote))
+    heartbeat = {"status": "checking"}
+    try:
+        with open(STATUS_PATH, encoding="utf-8") as source:
+            previous = json.loads(source.read(16384))
+        accepted_at = previous.get("approval_heartbeat", {}).get("accepted_at")
+        if type(accepted_at) is int and accepted_at > 0:
+            heartbeat["accepted_at"] = accepted_at
+    except (OSError, ValueError, AttributeError):
+        pass
+    write_status_snapshot(dict(
+        status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote),
+        approval_heartbeat=heartbeat,
+    ))
     try:
         api("heartbeat", {"nickname": nickname,
                           "level": "attention" if needs_attention else "ok",
@@ -540,6 +561,7 @@ def main():
                           "ssh_access": google_ssh_state(),
                           "ssh_client_peers": ssh_client_peers(),
                           "ssh_source_policy": ssh_source_policy_version()}, token)
+        heartbeat = {"status": "accepted", "accepted_at": int(time.time())}
         remote = "connected"
         print("Agent status: " + ("needs review (" + str(len(concerns)) + " checks)" if concerns else "operating"))
         if obsolete_unit_candidate(evidence):
@@ -560,14 +582,33 @@ def main():
             pending.append("Approved operation failed; operator review needed")
         print("Approved operation " + ("completed" if success else "failed"))
     except (OSError, ValueError, RuntimeError, urllib.error.URLError):
+        if heartbeat["status"] == "checking":
+            heartbeat["status"] = "failed"
         remote = "unavailable"
         pending.append("Approval service unavailable; check agent journal")
         raise
     finally:
-        write_status_snapshot(status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote))
+        if remote == "checking":
+            # Ended (stopped by systemd or an unexpected error) before the approval
+            # service answered: never leave the interim "checking" snapshot behind.
+            remote = "unavailable"
+            if heartbeat["status"] == "checking":
+                heartbeat["status"] = "failed"
+            pending.append("Agent run ended before the approval service answered; check agent journal")
+        write_status_snapshot(dict(
+            status_snapshot(evidence, concerns, terminal, attack, actions, pending, remote),
+            approval_heartbeat=heartbeat,
+        ))
+
+
+def stop_on_sigterm(signum, frame):
+    # systemd stops a run past TimeoutStartSec with SIGTERM. Exit through
+    # SystemExit so the final status snapshot in main() is still written.
+    sys.exit(128 + signum)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop_on_sigterm)
     try:
         result = main()
         if isinstance(result, int):

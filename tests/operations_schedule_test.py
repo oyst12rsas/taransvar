@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
-from operations_schedule import choose_trigger, reserve_call
+from operations_schedule import choose_trigger, reserve_call, escalation_policy
 
 class ScheduleTests(unittest.TestCase):
     def evidence(self, disk=60, memory=50, used=1000, triggered=False):
@@ -23,12 +23,28 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(choose_trigger({}, {}, self.evidence(), ['taralink.service'], 10000), 'new_service_failure')
         self.assertIsNone(choose_trigger({'last_model_attempt_at': 9999}, {}, self.evidence(), ['taralink.service'], 10000))
     def test_disk_growth_trigger_and_short_sample_ignored(self):
-        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 1000})
-        self.assertEqual(choose_trigger(state, {}, self.evidence(used=10000000), [], 1060), 'rapid_disk_growth')
-        self.assertIsNone(choose_trigger(state, {}, self.evidence(used=20000000), [], 1061))
+        gib = 1 << 30
+        def disk(used, free=None):
+            return dict(self.evidence(used=used), disk_available_bytes=free, disk_threshold_percent=85.0)
+        # One minute of writes is not growth.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 10 * gib})
+        self.assertIsNone(choose_trigger(state, {}, disk(10 * gib + 50_000_000, 90 * gib), [], 1060))
+        self.assertEqual(state['resource_sample']['at'], 1000, 'the baseline is kept for the longer window')
+        # 1 GiB in 30 minutes with 75 GiB of room left: two days to the threshold, no call.
+        self.assertIsNone(choose_trigger(dict(state), {}, disk(11 * gib, 89 * gib), [], 2800))
+        # 1 GiB in 30 minutes with 20 GiB of room left: under a day, call.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 63 * gib})
+        self.assertEqual(choose_trigger(state, {}, disk(64 * gib, 36 * gib), [], 2800), 'rapid_disk_growth')
+        # Older evidence without the free space still triggers on the rate alone.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 0})
+        self.assertEqual(choose_trigger(state, {}, self.evidence(used=gib), [], 2800), 'rapid_disk_growth')
+        # The baseline moves on after an hour.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 0})
+        choose_trigger(state, {}, self.evidence(used=5), [], 4700)
+        self.assertEqual(state['resource_sample'], {'at': 4700, 'disk_used_bytes': 5})
     def test_every_call_counts_including_retries(self):
         state = {}
-        policy = {'model_schedule': {'max_calls_per_hour': 2}}
+        policy = {'model_provider': 'openai', 'model_schedule': {'max_calls_per_hour': 2}}
         self.assertTrue(reserve_call(state, policy, 10000))
         self.assertTrue(reserve_call(state, policy, 10001))
         self.assertFalse(reserve_call(state, policy, 10002))
@@ -37,6 +53,38 @@ class ScheduleTests(unittest.TestCase):
         evidence = dict(self.evidence(), reboot_required=True)
         self.assertEqual(choose_trigger({}, {}, evidence, [], 10000), 'reboot_required')
         self.assertIsNone(choose_trigger(dict(last_model_pressure=evidence), {}, evidence, [], 10000))
+
+    def test_self_hosted_provider_is_not_budgeted(self):
+        state = {}
+        policy = {'model_provider': 'flowise', 'model_schedule': {'max_calls_per_hour': 1, 'max_calls_per_day': 1}}
+        self.assertTrue(all(reserve_call(state, policy, 10000 + n) for n in range(20)))
+        self.assertTrue(reserve_call({}, {'model_schedule': {'max_calls_per_hour': 1}}, 10000))
+
+    def test_zero_budget_disables_model_for_every_provider(self):
+        for provider in ('openai', 'flowise'):
+            self.assertFalse(reserve_call({}, {'model_provider': provider,
+                                               'model_schedule': {'max_calls_per_day': 0}}, 10000))
+
+    def test_self_hosted_calls_do_not_consume_paid_budget(self):
+        state = {}
+        for n in range(10):
+            reserve_call(state, {'model_provider': 'flowise'}, 10000 + n)
+        paid = {'model_provider': 'openai', 'model_schedule': {'max_calls_per_hour': 1}}
+        self.assertTrue(reserve_call(state, paid, 10020))
+        self.assertFalse(reserve_call(state, paid, 10021))
+
+    def test_escalation_policy_is_paid_tier_with_own_budget(self):
+        self.assertIsNone(escalation_policy({'model_provider': 'flowise'}))
+        base = {'model_provider': 'flowise', 'model_url': 'https://x', 'model_schedule': {'max_calls_per_day': 32},
+                'escalation': {'model_provider': 'openai', 'openai_model': 'm', 'openai_key_file': '/k',
+                               'model_schedule': {'max_calls_per_day': 4}}}
+        paid = escalation_policy(base)
+        self.assertEqual(paid['model_provider'], 'openai')
+        self.assertEqual(paid['model_schedule'], {'max_calls_per_day': 4})
+        self.assertEqual(paid['_tier'], 'escalated')
+        self.assertNotIn('escalation', paid)
+        with self.assertRaises(ValueError):
+            escalation_policy({'escalation': {'model_provider': 'flowise'}})
 
     def test_zero_budget_disables_model(self):
         self.assertFalse(reserve_call({}, {'model_schedule': {'max_calls_per_day': 0}}, 10000))
@@ -80,7 +128,7 @@ class FairIssueQueueTests(unittest.TestCase):
         activate_issue(state,choose_issue(state,100))
         self.assertEqual(state['active_issue_key'],'reboot:required')
         mark_issue_assessed(state,100)
-        state.update(status='reported',last_model_attempt_at=100)
+        state.update(status='model_stalled',last_model_attempt_at=100)
         progress(state,100)
         ssh=state['issues']['manual:ssh']
         self.assertEqual(ssh['status'],'open')
