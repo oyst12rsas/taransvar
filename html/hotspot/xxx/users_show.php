@@ -16,7 +16,9 @@ function users_show()
 	$pDb = new CDb;
 	$cGoogle = googleUsage($pDb, $szUser);
 	$szChangePw = '<a href="index.php?f=users_chpw&nm='.rawurlencode($szUser).'">Change password</a>';
-	if (!$cGoogle)
+	$cUser = $pDb->fetch("select password='' as googleOnly from hotspotSubscriber where username=:name limit 1", array(":name" => $szUser));
+	$bGoogleOnly = $cUser && (int)$cUser["googleOnly"] === 1;
+	if (!$cGoogle && !$bGoogleOnly)
 		print str_repeat("&nbsp;", 10).$szChangePw;
 	print "<br><br>";
 
@@ -40,7 +42,7 @@ function users_show()
 		tr(td("Email:").td($szEmail === ""?"Not registered (needed for Google login)":htmlspecialchars($szEmail, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'))) .
 		tr(td("Last login:").td(empty($cFetched["lastLogin"])?"Never":htmlspecialchars((string)$cFetched["lastLogin"]))) .
 		tr(td("Google login:").td($cGoogle?"Last used ".htmlspecialchars((string)$cGoogle["lastLogin"])." (".(int)$cGoogle["logins"]." in total)":"No use recorded")) .
-		($cGoogle?tr(td("Password login:").td("Also possible. ".$szChangePw)):"") .
+		($bGoogleOnly?tr(td("Password login:").td("No, Google only")):($cGoogle?tr(td("Password login:").td("Also possible. ".$szChangePw)):"")) .
 		tr(td("Total quota (MB):").td(htmlspecialchars((string)$cFetched["quotaMB"]),1,'align="right"')) .
 		tr(td("Total used (MB):").td(htmlspecialchars((string)$cFetched["usageMB"]),1,'align="right"')) .
 		tr(td("Quota left (MB):").td($szMbLeft,1,'align="right"').td("&nbsp;"));

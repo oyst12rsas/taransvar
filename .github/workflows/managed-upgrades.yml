@@ -19,6 +19,8 @@ on:
       - 'html/hotspot/google_usage.php'
       - 'html/hotspot/portal_session.php'
       - 'html/hotspot/xxx/users_show.php'
+      - 'html/hotspot/xxx/users_chpw.php'
+      - 'html/hotspot/funcs.php'
       - 'tests/managed_upgrade_test.py'
       - 'tests/upgrade_rollout_test.php'
       - '.github/workflows/managed-upgrades.yml'

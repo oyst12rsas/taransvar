@@ -19,3 +19,31 @@ function googleUsage($db, $username)
     if (!googleUsageReady($db)) return null;
     return $db->fetch('select g.firstLogin,g.lastLogin,g.logins from hotspotGoogleLogin g join hotspotSubscriber h on h.subscriberId=g.subscriberId where h.username=:name', array(':name'=>$username), PDO::FETCH_ASSOC) ?: null;
 }
+
+// An account without a password can only be used through Google login.
+function googleEmail($email)
+{
+    $email = strtolower(trim((string)$email));
+    return strlen($email) <= 100 && filter_var($email, FILTER_VALIDATE_EMAIL) ? $email : '';
+}
+
+// Google login needs exactly one account per email. Returns an error, or ''.
+function googleEmailProblem($db, $email)
+{
+    if (googleEmail($email) === '') return 'Enter a valid email address to register a user without a password.';
+    $row = $db->fetch('select username from hotspotSubscriber where lower(email)=:email limit 1', array(':email'=>googleEmail($email)), PDO::FETCH_ASSOC);
+    return $row ? 'This email is already registered for user ' . $row['username'] . '.' : '';
+}
+
+// Usage records hold at most 30 characters, so the whole address does not fit.
+function googleUsername($db, $email)
+{
+    $base = substr(preg_replace('/[^a-z0-9._-]/', '', strstr(googleEmail($email), '@', true)), 0, 20) ?: 'guest';
+    for ($n = 1; ; $n++) {
+        $name = $n === 1 ? $base : $base . $n;
+        $row = $db->fetch('select (select count(*) from hotspotSubscriber where username=:name)+(select count(*) from user where username=:name2) as used',
+            array(':name'=>$name, ':name2'=>$name), PDO::FETCH_ASSOC);
+        if (!$row) throw new RuntimeException('Could not check the user name');
+        if (!(int)$row['used']) return $name;
+    }
+}
