@@ -30,30 +30,67 @@ static unsigned int requestActionOutbound(char *lpStr)
 	return NF_DROP;
 }
 
-void initPacket(struct _PacketInspection *pPacket, struct sk_buff *skb, const struct nf_hook_state *state, bool bSetupOwned)
+/*
+ * Fill pPacket from skb. Returns 0 on success, or -EINVAL if the IPv4 header
+ * (or, for TCP, the TCP header) is shorter than it claims or not present in
+ * the skb. tcp_header is set only for TCP packets with a complete header;
+ * for any other protocol it is NULL and ports/tag are 0. This runs on every
+ * IPv4 packet in three hooks, before any protocol check, so it must not read
+ * past the data the skb actually holds.
+ */
+int initPacket(struct _PacketInspection *pPacket, struct sk_buff *skb, const struct nf_hook_state *state, bool bSetupOwned)
 {
 	u32 ip; //NOTE! Need this one because the IPADDRESS macro seems not to work on pointers
+	struct iphdr *iph;
+	unsigned int ihl;
 
+	memset(pPacket, 0, sizeof(*pPacket));
 	pPacket->skb = skb;
 	pPacket->state = state;
-	pPacket->ip_header = ip_hdr(skb); 
-
-    ip = pPacket->sIp = ntohl(pPacket->ip_header->saddr);
-	sprintf(pPacket->cSourceIp, "%u.%u.%u.%u", IPADDRESS(ip));
-
-    ip = pPacket->dIp = ntohl(pPacket->ip_header->daddr);
-	sprintf(pPacket->cDestIp, "%u.%u.%u.%u", IPADDRESS(ip));
-
-	pPacket->nTotLen = pPacket->ip_header->tot_len;
-
-	pPacket->tcp_header= (struct tcphdr *)((__u32 *)pPacket->ip_header+ pPacket->ip_header->ihl);
-	pPacket->nTcpHeaderSize = (int)(pPacket->tcp_header->doff*32/8);	//doff is number of 32bit words.. Change to bytes...
-	
-	pPacket->sPort = htons((unsigned short int) pPacket->tcp_header->source);
-	pPacket->dPort = htons((unsigned short int) pPacket->tcp_header->dest);
-	
-	pPacket->nTag = pPacket->tcp_header->urg_ptr;	//OT_Changed - 
 	pPacket->bSetupOwned = bSetupOwned;
+
+	if (!pskb_may_pull(skb, sizeof(struct iphdr)))
+		return -EINVAL;
+	iph = ip_hdr(skb);
+	ihl = iph->ihl * 4;
+	if (ihl < sizeof(struct iphdr) || !pskb_may_pull(skb, ihl))
+		return -EINVAL;
+
+	if (iph->protocol == IPPROTO_TCP)
+	{
+		struct tcphdr *th;
+		unsigned int thl;
+
+		if (!pskb_may_pull(skb, ihl + sizeof(struct tcphdr)))
+			return -EINVAL;
+		th = (struct tcphdr *)(skb_network_header(skb) + ihl);
+		thl = th->doff * 4;
+		if (thl < sizeof(struct tcphdr) || !pskb_may_pull(skb, ihl + thl))
+			return -EINVAL;
+	}
+
+	/* pskb_may_pull() may reallocate the skb head: re-read the pointers. */
+	pPacket->ip_header = iph = ip_hdr(skb);
+
+    ip = pPacket->sIp = ntohl(iph->saddr);
+	snprintf(pPacket->cSourceIp, sizeof(pPacket->cSourceIp), "%u.%u.%u.%u", IPADDRESS(ip));
+
+    ip = pPacket->dIp = ntohl(iph->daddr);
+	snprintf(pPacket->cDestIp, sizeof(pPacket->cDestIp), "%u.%u.%u.%u", IPADDRESS(ip));
+
+	pPacket->nTotLen = iph->tot_len;
+
+	if (iph->protocol == IPPROTO_TCP)
+	{
+		pPacket->tcp_header = (struct tcphdr *)((unsigned char *)iph + ihl);
+		pPacket->nTcpHeaderSize = pPacket->tcp_header->doff * 4;	//doff is number of 32bit words.. Change to bytes...
+
+		pPacket->sPort = ntohs(pPacket->tcp_header->source);
+		pPacket->dPort = ntohs(pPacket->tcp_header->dest);
+
+		pPacket->nTag = pPacket->tcp_header->urg_ptr;	//OT_Changed -
+	}
+	return 0;
 }
 
 void checkFree(struct _PacketInspection *pPacket, bool bLeavingPostRouting)
@@ -314,15 +351,34 @@ struct _PacketInspection *getPacketInfo(void *priv, struct sk_buff *skb, const s
 	{
 		//This happened when hook was registered with pSetup->nf_PRE_ROUTING_hook_ops->priority = NF_IP_PRI_FIRST; - Use NF_IP_PRI_CONNTRACK + 1;
 		//ØT - 260316 - just disabled for testing.... pr_info("tarakernel: ****** ERROR ***** conntrack probably not activated. Can't store packet info cross hooks\n");
-		struct _PacketInspection *pPacket = (struct _PacketInspection *)kmalloc(sizeof(struct _PacketInspection), GFP_KERNEL);
-		initPacket(pPacket, skb, state, false /*bSetupOwned*/);
+		/* Hooks run in softirq context: GFP_ATOMIC, and callers must
+		 * accept a NULL result (allocation failure or malformed headers). */
+		struct _PacketInspection *pPacket = kmalloc(sizeof(struct _PacketInspection), GFP_ATOMIC);
+		if (!pPacket)
+			return NULL;
+		if (initPacket(pPacket, skb, state, false /*bSetupOwned*/))
+		{
+			kfree(pPacket);
+			return NULL;
+		}
 		return pPacket;
 	}
 
 }
 
+static int handleUdpPacket(struct _PacketInspection *pPacket);
+
+/* Frees pPacket on every path (handleUdpPacket() has several early returns). */
 int handleUdp(	struct _PacketInspection *pPacket);
 int handleUdp(	struct _PacketInspection *pPacket)
+{
+	int nRetval = handleUdpPacket(pPacket);
+
+	checkFree(pPacket, false /*bLeavingPostRouting*/);
+	return nRetval;
+}
+
+static int handleUdpPacket(struct _PacketInspection *pPacket)
 {
 	struct udphdr *udph;
 
@@ -387,7 +443,6 @@ int handleUdp(	struct _PacketInspection *pPacket)
 		pr_info("tarakernel: ********* WARNING ****** Unknown content to thread info service port.. Port scanning?\n");
 	}
 
-	checkFree(pPacket, false /*bLeavingPostRouting*/);
 	return NF_ACCEPT;
 }
 
@@ -421,7 +476,10 @@ static unsigned int module_ip4_pre_routing_handler(void *priv, struct sk_buff *s
 	if (!skb)
 		return NF_ACCEPT;
 
-	struct _PacketInspection *pPacket = getPacketInfo(priv, skb, state); 
+	struct _PacketInspection *pPacket = getPacketInfo(priv, skb, state);
+
+	if (!pPacket)
+		return NF_ACCEPT;	//Out of memory or malformed headers: leave it to the IP/TCP stack
 
 	if (pPacket->ip_header->protocol == IPPROTO_UDP)
 	{
@@ -512,6 +570,7 @@ static unsigned int module_ip4_pre_routing_handler(void *priv, struct sk_buff *s
 	if (pPacket->dPort == pSetup->nAdminSshPort && pInfected && pInfected->nSeverity > pSetup->nBlockSshThreshold)
 	{
 		pr_info("tarakernel: PR: Dropping traffic from infected unit to protected SSH port %u %s:%d -> %s:%d (severity/threshold: %d/%d)\n", pSetup->nAdminSshPort, pPacket->cSourceIp, pPacket->sPort, pPacket->cDestIp, pPacket->dPort, pInfected->nSeverity, pSetup->nBlockSshThreshold);
+		checkFree(pPacket, false /*bLeavingPostRouting*/);
 		return NF_DROP;
 	}
 
@@ -540,6 +599,7 @@ static unsigned int module_ip4_pre_routing_handler(void *priv, struct sk_buff *s
 
 		}
 
+		checkFree(pPacket, false /*bLeavingPostRouting*/);
 		return NF_ACCEPT;
 	}
 
@@ -786,6 +846,9 @@ static unsigned int module_ip4_post_routing_handler(void *priv, struct sk_buff *
 	//struct _PacketInspection *pPacket = (struct _PacketInspection *)kmalloc(sizeof(struct _PacketInspection), GFP_KERNEL);
 	//initPacket(pPacket, skb, state);asdf
 	struct _PacketInspection *pPacket = getPacketInfo(priv, skb, state);
+
+	if (!pPacket)
+		return NF_ACCEPT;	//Out of memory or malformed headers: leave it to the IP/TCP stack
 
 	if (pPacket->ip_header->protocol != IPPROTO_TCP)
 	{

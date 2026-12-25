@@ -221,9 +221,13 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
         //pr_info("tarakernel: Setup saved: %u\n",pSetup->nMyIp);  //OT1111
 
     	//*********** Get blockIncomingTaggedTrafficThreshold
-        lpIpList = lpSep+1; 
+        lpIpList = lpSep+1;
         lpSep = strchr(lpIpList, '^');
-        *lpSep = 0; 
+        if (!lpSep) {
+			pr_info("tarakernel: ***** ERROR in setup (blocking threshold)\n");
+			return lpFound + 1;
+        }
+        *lpSep = 0;
         if ((nError = kstrtoul(lpIpList, 16, &nMyIp)))
 		{
 			pr_info("tarakernel: kstrtoul returned %d for blocking threshold (ERANGE=%d, EINVAL=%d) for %s\n", nError, ERANGE, EINVAL, lpIpList);
@@ -235,9 +239,13 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 
 
     	//*********** Get blockSshThreshold
-        lpIpList = lpSep+1; 
+        lpIpList = lpSep+1;
         lpSep = strchr(lpIpList, '^');
-        *lpSep = 0; 
+        if (!lpSep) {
+			pr_info("tarakernel: ***** ERROR in setup (ssh blocking threshold)\n");
+			return lpFound + 1;
+        }
+        *lpSep = 0;
         if ((nError = kstrtoul(lpIpList, 16, &nMyIp)))
 		{
 			pr_info("tarakernel: kstrtoul returned %d for ssh blocking threshold (ERANGE=%d, EINVAL=%d) for %s\n", nError, ERANGE, EINVAL, lpIpList);
@@ -317,10 +325,20 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
         }
 
 		int nNdx = 0;
-        *lpSep = 0; 
+        *lpSep = 0;
+
+		/* Clear the old list first: dropFromLogging() stops at the first 0,
+		 * so a shorter new list must not leave stale entries behind. */
+		memset(pSetup->dontDmesgIPs, 0, sizeof(pSetup->dontDmesgIPs));
 
 		while (lpIpList)
 		{
+			if (nNdx >= N_MAX_IPs_NOT_TO_LOG_TO_DMESG)
+			{
+				pr_info("tarakernel: ****** WARNING! ***** Too many IPs not to log. Max number is %d. Remove from setup or increase max (dontDmesgIPs)\n", N_MAX_IPs_NOT_TO_LOG_TO_DMESG);
+				break;
+			}
+
 			char *lpComma = strchr(lpIpList, ',');
 			if (lpComma)
 				*lpComma = 0;
@@ -345,11 +363,7 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 
 			pSetup->dontDmesgIPs[nNdx] = ip_be;//swappedEndian((u32) nMyIp);
 			pr_debug("tarakernel: **************** Set IP to skip messages for: %pI4 (dontDmesgIPs)\n", &pSetup->dontDmesgIPs[nNdx]);
-			if (nNdx++ >= N_MAX_IPs_NOT_TO_LOG_TO_DMESG)
-			{
-				pr_info("tarakernel: ****** WARNING! ***** Too many IPs not to log. Max number is %d. Remove from setup or increase max (dontDmesgIPs)\n", N_MAX_IPs_NOT_TO_LOG_TO_DMESG);
-				break;
-			}
+			nNdx++;
 
 			if (lpComma)
 				lpIpList = lpComma + 1;
@@ -430,7 +444,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 				while ((lpSearch = strchr(lpPointer, '-')))
 				    *lpSearch = '~';   //Replace - with ~ because sscanf has problem with - and unsigned variables (and maybe with strings...)
 
-				if (sscanf(lpPointer, "%d~%s", &port, quality) == 2) 
+				if (sscanf(lpPointer, "%d~%99s", &port, quality) == 2) 	//Width must match sizeof(quality)-1
 				{
 				    pr_debug("tarakernel: Interpretation: %d-%s\n", port, quality);
 					storeInstruction(nBlockDescriptor, 0, 0, port, quality);	//NOTE! Defined in module_configuration.c
@@ -581,7 +595,7 @@ char *interpretNextBatch(int nBlockDescriptor, char *lpConfiguration)
 				{
 					//Format:  IP:Nettmask  e.g:  E4442EF5:FFFFFFFF
 					//char cIP[10];//, cNettmask[10];
-					int nRes;
+					int nRes = 0;
 					char *lpColon = strchr(lpPointer, ':');
 					//char lpIp, lpNettmask;
 					//No idea why sscanf is returning 1 instead of 2 and cNettmask is undefine: if ((nRes = sscanf(lpPointer, "%s:%s", cIP, cNettmask)) >0) 
