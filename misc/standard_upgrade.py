@@ -1278,6 +1278,27 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         target = Path('/root/taransvar/perl')
         backup(target, directory)
         copy_tree(REPO / 'misc', target, ('dbfunc.php',))
+        # The NetBird input guard (#555) only came with a firewall.sh run, so
+        # machines set up before it kept accepting everything from the VPN.
+        # This is the runtime step because managed upgrades rerun it whenever
+        # misc/ changes (the gatekeeper step only reruns for html/). The guard's
+        # one-minute timer opens 8091 once the hotspot listener is enabled.
+        # Firewall repair comes first, so a later step that fails cannot hold it back.
+        # --automatic: gateway repair always runs unless AUTO_FIREWALL_FIXES=no; the guard
+        # also needs demo mode or AUTO_FIREWALL_FIXES=yes (it closes ports above 6000).
+        if Path('/etc/tarasecfw.conf').exists():
+            guard = subprocess.run(['bash', str(REPO / 'misc/install_vpn_input_guard.sh'), '--automatic'])
+            if guard.returncode:
+                # The installer's last step runs the guard, so this also reports a guard
+                # that installed but failed; journalctl shows the guard's own error.
+                print('The NetBird input guard was NOT installed or failed its first run. '
+                      f"Retry: sudo bash {REPO / 'misc/install_vpn_input_guard.sh'} "
+                      '(errors: journalctl -u tarasec-vpn-input-guard)')
+            gateway_firewall = subprocess.run(
+                ['bash', str(REPO / 'misc/install_gateway_firewall.sh'), '--automatic'])
+            if gateway_firewall.returncode:
+                print('Gateway firewall persistence was NOT repaired. Retry with the approved '
+                      f"policy: sudo bash {REPO / 'misc/install_gateway_firewall.sh'}")
         run(['python3', REPO / 'misc/install_telemetry_workers.py'])
         # Runtime replacement must preserve operations reporting/receipt integration.
         from install_operations_reporter_bridge import patched_source
@@ -1296,25 +1317,6 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Managed upgrades apply features without passing the mode step, so the
         # old migration timer is retired here as well.
         retire_migration_timer()
-        # The NetBird input guard (#555) only came with a firewall.sh run, so
-        # machines set up before it kept accepting everything from the VPN.
-        # This is the runtime step because managed upgrades rerun it whenever
-        # misc/ changes (the gatekeeper step only reruns for html/). The guard's
-        # one-minute timer opens 8091 once the hotspot listener is enabled.
-        # --automatic: only where AUTO_FIREWALL_FIXES allows it (default: demo yes).
-        if Path('/etc/tarasecfw.conf').exists():
-            guard = subprocess.run(['bash', str(REPO / 'misc/install_vpn_input_guard.sh'), '--automatic'])
-            if guard.returncode:
-                # The installer's last step runs the guard, so this also reports a guard
-                # that installed but failed; journalctl shows the guard's own error.
-                print('The NetBird input guard was NOT installed or failed its first run. '
-                      f"Retry: sudo bash {REPO / 'misc/install_vpn_input_guard.sh'} "
-                      '(errors: journalctl -u tarasec-vpn-input-guard)')
-            gateway_firewall = subprocess.run(
-                ['bash', str(REPO / 'misc/install_gateway_firewall.sh'), '--automatic'])
-            if gateway_firewall.returncode:
-                print('Gateway firewall persistence was NOT repaired. Retry with the approved '
-                      f"policy: sudo bash {REPO / 'misc/install_gateway_firewall.sh'}")
         # Nodes with the two-minute node firewall timer run a root-owned copy of
         # firewall.sh; refresh it so firewall fixes reach the timer (no-op elsewhere).
         if Path('/etc/systemd/system/tarasec-node-firewall.service').exists():

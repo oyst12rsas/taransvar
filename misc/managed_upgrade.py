@@ -36,7 +36,8 @@ PATHS = {'telemetry': ('misc/install_telemetry_workers.py', 'misc/worker_read_dm
                     'misc/ssh_google_window.py', 'misc/ssh_approval_poll.py',
                     'misc/ssh_security_evidence.py', 'misc/local_manager_policy.py',
                     'misc/enroll_google_manager.py', 'misc/enroll_gatekeeper_google.py'),
-         'operations': ('misc/operations*.py', 'misc/install_operations*.py', 'misc/install_operations_agent.sh',
+         'operations': ('misc/gateway_firewall_drift.py', 'misc/firewall.sh', 'misc/firewall_interfaces.sh', 'misc/firewall_ipv6.sh',
+                        'misc/operations*.py', 'misc/install_operations*.py', 'misc/install_operations_agent.sh',
                         'misc/server_ai_report_client.py'),
          'tarakernel': ('tarakernel/', 'misc/install_tarakernel_dkms.sh'),
          'honeypot': ('misc/setup_ssh_honeypot.sh', 'misc/tarasec_ssh_honeypot.py')}
@@ -504,8 +505,6 @@ def apply_component(name, u, policy, backup):
 def converge(policy, revision, generation, repo, cohort='fleet'):
     import standard_upgrade as u
     u.REPO = repo
-    # Installers started below can hold a change back to the test units.
-    os.environ['TARASEC_UPGRADE_COHORT'] = cohort
     state = u.load_state()
     previous_result = state.get('managed_upgrade', {})
     if state.get('roles') != policy['roles']: raise ValueError('Assigned roles changed; explicit reassignment required')

@@ -45,6 +45,12 @@ TCP 8091. Everything else from the control path is dropped.
 
 ### Automatic firewall fixes
 
+**Gateway firewall repair** comes first in every upgrade and always runs, unless
+`/etc/tarasecfw.conf` says `AUTO_FIREWALL_FIXES=no`. The operations agent also runs the
+known repairs as soon as it sees the fault. A rule is left alone only when the repair
+would shut out an address that logged in over SSH during the last 14 days; add that
+address to `SSH_ALLOWED_SOURCES`. The rest of this section is about the input guard.
+
 Upgrade changes a machine's firewall on its own only where `/etc/tarasecfw.conf`
 allows it:
 

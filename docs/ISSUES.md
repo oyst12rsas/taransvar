@@ -298,20 +298,20 @@ an operator with the evidence and the remaining blocker.
 
 **Firewall accepts administrator SSH from any source**
 
-- Action: `send_inhouse_ai`
+- Action: `handle_locally`
 - Raised by: operations_deployment.py: firewall_findings (gateways)
 - Evidence collected first: `firewall_config`, `firewall_input` (escalates after 2 assessments without progress)
-- How to fix: SSH_ALLOWED_SOURCES is set, but the live INPUT chain has '-A INPUT -p tcp -m tcp --dport <SSH_PORT> -j ACCEPT', which lets anyone reach SSH. firewall_config gives SSH_PORT and SSH_ALLOWED_SOURCES; firewall_input gives the numbered rules. Steps: insert an ACCEPT rule for each allowed source above the broad rule (/usr/sbin/iptables -I INPUT <line> -p tcp -s <source> --dport <port> -j ACCEPT); then delete the exact broad rule (/usr/sbin/iptables -D INPUT -p tcp -m tcp --dport <port> -j ACCEPT; recovery re-inserts it at the same line); then /usr/sbin/netfilter-persistent save. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- How to fix: The agent already ran the known repair and it did not clear this: it was refused (a recent SSH login is not in the allowed sources, or AUTO_FIREWALL_FIXES is off) or it failed. If it was refused, report that and do not delete the rule. SSH_ALLOWED_SOURCES is set, but the live INPUT chain has '-A INPUT -p tcp -m tcp --dport <SSH_PORT> -j ACCEPT', which lets anyone reach SSH. firewall_config gives SSH_PORT and SSH_ALLOWED_SOURCES; firewall_input gives the numbered rules. Steps: insert an ACCEPT rule for each allowed source above the broad rule (/usr/sbin/iptables -I INPUT <line> -p tcp -s <source> --dport <port> -j ACCEPT); then delete the exact broad rule (/usr/sbin/iptables -D INPUT -p tcp -m tcp --dport <port> -j ACCEPT; recovery re-inserts it at the same line); then /usr/sbin/netfilter-persistent save. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
 - Solved when: The next deployment inventory no longer reports the finding.
 
 ### `deployment:firewall_ipv6_input_policy_accept`
 
 **IPv6 INPUT policy is ACCEPT on a gateway**
 
-- Action: `send_inhouse_ai`
+- Action: `handle_locally`
 - Raised by: operations_deployment.py: firewall_findings (gateways)
 - Evidence collected first: `firewall_input` (escalates after 2 assessments without progress)
-- How to fix: Every IPv6 packet not matched by a rule is accepted. firewall_input shows the IPv6 rules and the listeners. Steps: copy /etc/iptables/rules.v6 to a dated .bak file (/usr/bin/cp -p); add explicit IPv6 ACCEPT rules for the listeners that must stay reachable (established/related, loopback, ICMPv6, the services in use); then /usr/sbin/ip6tables -P INPUT DROP (recovery: /usr/sbin/ip6tables -P INPUT ACCEPT); then /usr/sbin/netfilter-persistent save. docs/GATEWAY_IPV6_INPUT.md describes the rules firewall_ipv6.sh would create. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
+- How to fix: The agent already ran the known repair and it did not clear this: it was refused (a recent SSH login is not in the allowed sources, or AUTO_FIREWALL_FIXES is off) or it failed. If it was refused, report that and do not delete the rule. Every IPv6 packet not matched by a rule is accepted. firewall_input shows the IPv6 rules and the listeners. Steps: copy /etc/iptables/rules.v6 to a dated .bak file (/usr/bin/cp -p); add explicit IPv6 ACCEPT rules for the listeners that must stay reachable (established/related, loopback, ICMPv6, the services in use); then /usr/sbin/ip6tables -P INPUT DROP (recovery: /usr/sbin/ip6tables -P INPUT ACCEPT); then /usr/sbin/netfilter-persistent save. docs/GATEWAY_IPV6_INPUT.md describes the rules firewall_ipv6.sh would create. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.
 - Solved when: The next deployment inventory no longer reports the finding.
 
 ### `deployment:firewall_saved_rules_older_than_config`

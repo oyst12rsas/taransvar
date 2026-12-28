@@ -5,10 +5,16 @@ from pathlib import Path
 import sys
 import tempfile
 import types
+import os
 import unittest
 from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'misc'))
 import managed_upgrade as m
+
+if os.geteuid() == 0 and not os.environ.get('CI'):
+    # As root some of these reach the real apt-get and installers of this machine.
+    raise unittest.SkipTest('Run as a normal user: as root these tests change this machine')
+
 
 class ManagedTests(unittest.TestCase):
     def setUp(self):
