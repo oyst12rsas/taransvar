@@ -7,6 +7,17 @@ from operations_schedule import choose_trigger, reserve_call, escalation_policy
 class ScheduleTests(unittest.TestCase):
     def evidence(self, disk=60, memory=50, used=1000, triggered=False):
         return dict(disk_used_percent=disk, memory_available_percent=memory, disk_used_bytes=used, triggered=triggered)
+    def test_failed_service_wakes_the_model_only_while_its_case_can_be_worked_on(self):
+        def trigger(known=(), **item):
+            state = {'last_model_failed_services': list(known), 'issues': {'service:a.service': item}}
+            return choose_trigger(state, {}, self.evidence(), ['a.service'], 10000)
+        self.assertEqual(trigger(status='open', next_action_at=9000), 'new_service_failure')
+        self.assertIsNone(trigger(status='with_owner', next_action_at=None))
+        self.assertIsNone(trigger(status='with_owner', next_action_at=9000))
+        self.assertIsNone(trigger(status='pending', next_action_at=11000))
+        # An owner case an upgrade gave a new attempt is worked on, with its issue selected.
+        self.assertEqual(trigger(status='with_owner', ai_retry=True, next_action_at=9000), 'new_service_failure')
+        self.assertEqual(trigger(['a.service'], status='open', next_action_at=9000), 'pending_issue')
     def test_idle_tick_never_calls_model_by_default(self):
         self.assertIsNone(choose_trigger({}, {}, self.evidence(), [], 10000))
     def test_request_and_optional_periodic_review(self):

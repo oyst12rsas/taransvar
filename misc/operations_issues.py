@@ -3,6 +3,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import stat
 import subprocess
 import time
 import uuid
@@ -365,6 +366,31 @@ def lasting_failures(state, failed, now, grace=SERVICE_FAILURE_GRACE_SECONDS):
         return (isinstance(item, dict) and item.get('status') not in CLOSED_STATES
                 and item.get('detected') is not False)
     return sorted(name for name, first in since.items() if now - first >= grace or tracked(name))
+
+
+ACCOUNT_SERVICE_OUTAGE = Path('/var/lib/tarasec-node/account-service-outage.json')
+
+
+def account_service_findings(now, path=ACCOUNT_SERVICE_OUTAGE, max_age=900):
+    """The app poller's record that the central account service is down.
+
+    None means no evidence: an unreadable record, or one the poller stopped refreshing.
+    """
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 4096:
+            return None
+        checked = json.loads(path.read_text()).get('checked_at')
+    except (OSError, ValueError, AttributeError):
+        return None
+    if type(checked) not in (int, float) or not -60 <= now - checked <= max_age:
+        return None
+    return {'unavailable': 'Central account service is unavailable (not a fault on this unit)'}
 
 
 def observe(state, category, findings, now=None, complete=True):

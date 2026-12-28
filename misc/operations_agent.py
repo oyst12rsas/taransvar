@@ -25,7 +25,7 @@ from operations_issues import lasting_failures as lasting_service_failures
 from operations_issues import (observe as observe_issues, progress as issue_progress,
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
-                               firmware_update_findings, node_status_findings)
+                               firmware_update_findings, node_status_findings, account_service_findings)
 import operations_issue_catalog as issue_catalog
 import operations_evidence as evidence_flow
 import operations_report_evidence as report_evidence
@@ -630,6 +630,10 @@ def main():
             observe_issues(state, 'service', {name: 'Service failed: ' + name for name in failed_services}, now)
         else:
             failed_services = []
+        # A central outage is named as such: nothing on this unit, or its AI, can fix it.
+        account_service = account_service_findings(now)
+        if account_service is not None:
+            observe_issues(state, 'account_service', account_service, now)
         observe_issues(state, 'resource', {'pressure': 'Configured resource threshold exceeded'}
                        if snapshot['resource_pressure']['triggered'] else {}, now)
         # Server manager findings (e.g. broad VPN INPUT acceptance) become tracked issues.
