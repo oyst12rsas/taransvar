@@ -7,12 +7,18 @@ import subprocess
 import re
 from pathlib import Path
 import tempfile
+import os
 import unittest
 from unittest.mock import patch, Mock
 
 spec = importlib.util.spec_from_file_location('upgrade', Path(__file__).resolve().parents[1] / 'misc/standard_upgrade.py')
 u = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(u)
+
+
+if os.geteuid() == 0 and not os.environ.get('CI'):
+    # As root some of these reach the real apt-get and installers of this machine.
+    raise unittest.SkipTest('Run as a normal user: as root these tests change this machine')
 
 
 class UpgradeTests(unittest.TestCase):

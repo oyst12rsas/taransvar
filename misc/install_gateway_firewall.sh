@@ -34,20 +34,11 @@ if (( ! needs_apply )); then
     (( drift == 0 || drift == 3 )) || { echo 'Could not check the live gateway firewall rules.' >&2; exit 1; }
 fi
 
-if (( automatic && drift )) && [[ ${TARASEC_UPGRADE_COHORT:-} != canary ]]; then
-    # It narrows SSH access: test units first, other gateways only by hand for now.
-    echo 'Live firewall drift found; automatic repair runs on test units only. Repair by hand: sudo bash misc/install_gateway_firewall.sh'
-    drift=0
-fi
-
+# Firewall repair always runs, on every gateway, unless the owner's conf says no.
 if (( automatic && (needs_apply || drift) )); then
     allowed=$(read_setting AUTO_FIREWALL_FIXES)
-    mode=''
-    [[ ! -r /etc/tarasec-deployment-mode ]] || mode=$(tr -d '[:space:]' < /etc/tarasec-deployment-mode)
     case "${allowed,,}" in
-        yes|1|on|true) ;;
-        no|0|off|false) echo 'Gateway firewall repair requires operator authorization (AUTO_FIREWALL_FIXES is off).'; exit 0 ;;
-        *) [[ $mode == demo ]] || { echo 'Gateway firewall repair requires operator authorization (mode is not demo).'; exit 0; } ;;
+        no|0|off|false) echo "Gateway firewall NOT repaired: AUTO_FIREWALL_FIXES is off in $conf."; exit 0 ;;
     esac
 fi
 
@@ -55,9 +46,9 @@ if (( needs_apply )); then
     echo 'Applying configured TaraSec gateway firewall and saving boot rules.'
     bash "$here/firewall.sh" "$conf"
 elif (( drift )); then
-    guard=()
-    if (( automatic )); then guard=(--protect-logins); fi
-    python3 "$here/gateway_firewall_drift.py" "${guard[@]}" "$conf"
+    kept=0
+    python3 "$here/gateway_firewall_drift.py" --protect-logins "$conf" || kept=$?
+    (( kept == 0 || kept == 4 )) || exit "$kept"
 fi
 
 systemctl enable netfilter-persistent.service

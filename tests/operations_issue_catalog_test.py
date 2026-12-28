@@ -96,7 +96,9 @@ class ShippedCatalogTests(unittest.TestCase):
         for finding in findings:
             entry = resolve(self.catalog, 'deployment:' + finding)
             self.assertEqual(entry['entry'], 'deployment:' + finding)
-            self.assertEqual(entry['action'], 'send_inhouse_ai')
+            # Faults with one known answer are repaired by code before the AI is asked.
+            known = finding in ('firewall_ssh_rule_ignores_allowed_sources', 'firewall_ipv6_input_policy_accept')
+            self.assertEqual(entry['action'], 'handle_locally' if known else 'send_inhouse_ai')
             self.assertTrue(entry['evidence'], finding)
 
     def test_every_withheld_release_task_has_its_own_entry(self):

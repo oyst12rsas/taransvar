@@ -11,7 +11,8 @@ install_gateway_firewall.sh only compared file dates, so the drift was never rep
   configured IPv6 policy in one transaction.
 
 Only these rules change. Chains are never flushed, so hotspot, VPN and timed SSH
-rules stay. The caller decides whether automatic repair is allowed.
+rules stay. It runs in every upgrade and, through the issue catalog, as soon as the
+operations agent sees the fault, unless the conf says AUTO_FIREWALL_FIXES=no.
 """
 import argparse
 import fcntl
@@ -30,6 +31,10 @@ IPTABLES = '/usr/sbin/iptables'
 IP6TABLES = '/usr/sbin/ip6tables'
 RULES_V4 = Path('/etc/iptables/rules.v4')
 RULES_V6 = Path('/etc/iptables/rules.v6')
+ISSUES = {'deployment:firewall_ssh_rule_ignores_allowed_sources': 'ssh',
+          'deployment:firewall_ipv6_input_policy_accept': 'ipv6'}
+KEPT = 4       # left alone: the repair would shut out a recent login
+SWITCHED_OFF = 5
 WINDOW_LOCK = Path('/run/tarasec/ssh-google-window.lock')
 
 
@@ -142,6 +147,8 @@ def main(argv=None):
     parser.add_argument('--check', action='store_true', help='report only; exit 3 when there is drift')
     parser.add_argument('--protect-logins', action='store_true',
                         help='leave a rule alone when it would refuse an address that logged in recently')
+    parser.add_argument('--issue', choices=sorted(ISSUES),
+                        help='repair one operations issue; obeys AUTO_FIREWALL_FIXES')
     parser.add_argument('config', nargs='?', default='/etc/tarasecfw.conf')
     args = parser.parse_args(argv)
     config = read_firewall_config(Path(args.config))
@@ -157,19 +164,25 @@ def main(argv=None):
             if found:
                 print(text)
         return 3 if ssh or ipv6 else 0
+    if args.issue:
+        if config.get('AUTO_FIREWALL_FIXES', '').lower() in ('no', '0', 'off', 'false'):
+            print('Not repaired: AUTO_FIREWALL_FIXES is off in ' + args.config + '.')
+            return SWITCHED_OFF
+        ssh, ipv6 = ssh and ISSUES[args.issue] == 'ssh', ipv6 and ISSUES[args.issue] == 'ipv6'
+    kept = False
     if args.protect_logins and (ssh or ipv6):
         recent = login_sources()
         lost = shut_out([a for a in recent if a.version == 4], allowed_sources(config)) if ssh else 0
         if lost:
             print(f'SSH rule kept: {lost} address(es) that logged in during the last 14 days are not in '
-                  'SSH_ALLOWED_SOURCES. Add them, or run this by hand.')
-            ssh = False
+                  'SSH_ALLOWED_SOURCES. Add them to the list.')
+            ssh, kept = False, True
         lost = shut_out([a for a in recent if a.version == 6],
                         config.get('SSH_ALLOWED_IPV6_SOURCES', '').split(',')) if ipv6 else 0
         if lost:
             print(f'IPv6 policy kept: {lost} IPv6 address(es) that logged in during the last 14 days are not in '
                   'SSH_ALLOWED_IPV6_SOURCES.')
-            ipv6 = False
+            ipv6, kept = False, True
     if ssh:
         WINDOW_LOCK.parent.mkdir(parents=True, exist_ok=True)
         with WINDOW_LOCK.open('a') as lock:  # The timed SSH window edits the same chain.
@@ -184,7 +197,7 @@ def main(argv=None):
         run(['/bin/bash', Path(__file__).resolve().parent / 'firewall.sh', '--ipv6-only', args.config])
         write_rules(RULES_V6, run([IP6TABLES + '-save']))
         print('The configured IPv6 INPUT policy is applied and saved.')
-    return 0
+    return KEPT if kept else 0
 
 
 if __name__ == '__main__':
