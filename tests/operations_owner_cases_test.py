@@ -1,12 +1,13 @@
 """Every case ends solved or with the owner; only the owner settles it, and found again it is a new issue."""
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
 from operations_issues import (observe, progress, report, settle, owner_cases, ai_eligible, mark_owner_retries,
-                               NO_PROGRESS_LIMIT, AI_ROUND_CEILING)
+                               NO_PROGRESS_LIMIT, AI_ROUND_CEILING, CHECKED_CATEGORIES, close_orphans)
 from operations_schedule import choose_issue
 from operations_manual import sync
 import operations_manual
@@ -23,6 +24,26 @@ def assess(state, status, now, summary='MODEL TEXT about the firewall', argv=Non
         state.setdefault('diagnostics', {})[diagnostic] = {'checked_at': now, 'result': {}}
     state.pop('decision_feedback', None)
     progress(state, now)
+
+
+class OrphanTests(unittest.TestCase):
+    def test_issue_no_check_reports_any_more_is_closed_even_with_the_owner(self):
+        state = {}
+        observe(state, 'maintenance', {'mode_unconfigured': 'Maintenance mode is not configured'}, now=10)
+        observe(state, 'service', {'x.service': 'Service failed: x.service'}, now=10)
+        for item in state['issues'].values():
+            item.update(status='with_owner', next_action_at=None)
+        close_orphans(state, 20)
+        self.assertEqual(state['issues']['maintenance:mode_unconfigured']['status'], 'solved')
+        self.assertEqual(state['issues']['service:x.service']['status'], 'with_owner')
+
+    def test_every_category_in_use_counts_as_checked(self):
+        misc = Path(__file__).resolve().parents[1] / 'misc'
+        used = {key.partition(':')[0] for key in json.loads((misc / 'operations_issue_catalog.json').read_text())['entries']}
+        for path in misc.glob('operations*.py'):
+            used |= set(re.findall(r"observe(?:_issues)?\(\s*state,\s*'([a-z_]+)'", path.read_text()))
+        self.assertGreater(len(used), 10)
+        self.assertEqual(used - CHECKED_CATEGORIES, set())
 
 
 class OwnerCaseTests(unittest.TestCase):

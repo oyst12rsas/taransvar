@@ -249,6 +249,23 @@ def update_since(item, facts):
     return not wanted or (isinstance(facts.get('release'), int) and facts['release'] >= wanted)
 
 
+# Every category some check on this unit observes. An open issue in any other category
+# was left by a version that no longer runs here: no check can ever close it.
+CHECKED_CATEGORIES = frozenset((
+    'account_service', 'deployment', 'firewall_logging', 'firmware', 'issue_catalog', 'loopback_address',
+    'manual', 'package_update', 'reboot', 'resource', 'security', 'security_check', 'service', 'ssh_policy',
+    'status', 'upgrade', 'upgrade_task'))
+
+
+def close_orphans(state, now):
+    """Close open issues that no check on this unit reports any more."""
+    for key, item in state.get('issues', {}).items():
+        if item.get('status') in CLOSED_STATES or key.partition(':')[0] in CHECKED_CATEGORIES:
+            continue
+        item.update(status='solved', solved_at=now, checked_at=now, next_action_at=None, blocker=None, detected=False)
+        event(item, 'no_longer_checked', now, 'Left by an earlier version; nothing on this unit checks it any more.')
+
+
 def plan_tick(state, now=None):
     """Apply planned fixes and owner-only entries to every open issue. Called each tick."""
     now = time.time() if now is None else now

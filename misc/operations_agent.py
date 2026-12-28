@@ -26,7 +26,7 @@ from operations_issues import (observe as observe_issues, progress as issue_prog
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
                                firmware_update_findings, node_status_findings, account_service_findings,
-                               stopped_services)
+                               stopped_services, close_orphans)
 import operations_issue_catalog as issue_catalog
 import operations_evidence as evidence_flow
 import operations_report_evidence as report_evidence
@@ -713,6 +713,7 @@ def main():
         elif reboot.get('required') is False and state['reboot'].get('status') not in ('verification_pending', 'failed', 'awaiting_boot'):
             observe_issues(state, 'reboot', {}, now)
         snapshot['resource_pressure']['reboot_required'] = reboot['required']
+        close_orphans(state, now)
         # The issue catalog decides which issues the model may work on.
         check_ssh_decoy_choice(state, now, trusted)
         state['current_stage'] = 'issue_catalog'
