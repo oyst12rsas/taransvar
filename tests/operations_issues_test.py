@@ -3,11 +3,37 @@ from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
 import json
-from operations_issues import observe, progress, report, shadowed_loopback_findings, firmware_update_findings
+import tempfile
+from unittest.mock import patch
+import operations_issue_catalog as issue_catalog
+from operations_issues import account_service_findings, observe, progress, report, shadowed_loopback_findings, firmware_update_findings
 from types import SimpleNamespace
 from operations_schedule import choose_trigger
 
 class IssueTests(unittest.TestCase):
+    def test_central_outage_record_is_named_and_closes_when_it_ends(self):
+        with tempfile.TemporaryDirectory() as folder:
+            record = Path(folder) / 'outage.json'
+            check = lambda now: account_service_findings(now, record)
+            self.assertEqual(check(1000), {})
+            record.write_text('{"since": 100, "checked_at": 1000}')
+            record.chmod(0o644)
+            owner = SimpleNamespace(st_mode=0o100644, st_uid=0, st_size=40)
+            with patch.object(Path, 'lstat', return_value=owner):
+                state = {}
+                observe(state, 'account_service', check(1010), 1010)
+                self.assertIsNone(check(5000))  # The poller stopped: no evidence either way.
+                record.write_text('[]')
+                self.assertIsNone(check(1010))
+            catalog = issue_catalog.load(Path(folder) / 'none')
+            issue_catalog.annotate(state, catalog, [])
+            item = state['issues']['account_service:unavailable']
+            self.assertEqual((item['action'], item['severity']), ('ignore', 'warning'))
+            self.assertIsNone(choose_trigger(state, {}, {}, [], 5000))
+            record.unlink()
+            observe(state, 'account_service', check(1070), 1070)
+            self.assertEqual(item['status'], 'solved')
+
     def test_loopback_address_inside_attached_network_is_reported(self):
         rows = [{'ifname': 'lo', 'addr_info': [
                     {'family': 'inet', 'local': '127.0.0.1', 'prefixlen': 8},

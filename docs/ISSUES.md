@@ -98,6 +98,16 @@ an operator with the evidence and the remaining blocker.
 - How to fix: Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.
 - Solved when: systemctl reports the unit as no longer failed.
 
+### `account_service:unavailable`
+
+**The central account service is unavailable**
+
+- Action: `ignore` (The outage is on the central side. The unit retries every minute and the issue closes by itself when the service answers.)
+- Severity: `warning`
+- Raised by: gateway_app_poll.php: HTTP 502/503 central_service_unavailable from the account website
+- How to fix: Nothing to do on this unit. Whoever runs the account website checks that it reaches the central account API: its VPN connection first, then the API itself.
+- Solved when: The next poll reaches the account service.
+
 ### `service:tarasec-gateway-app.service`
 
 **Hosted gateway app poller failed**

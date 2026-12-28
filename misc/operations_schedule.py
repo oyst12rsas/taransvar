@@ -41,8 +41,20 @@ def choose_trigger(state, policy, evidence, failed_services, now, requested=Fals
                 growth = True
     if age is None or not 0 <= age < 3600:
         state['resource_sample'] = dict(at=now, disk_used_bytes=evidence.get('disk_used_bytes', 0))
-    failed = sorted(failed_services)
-    new_failure = failed and failed != state.get('last_model_failed_services', [])
+    # Only a failure the model may work on now wakes it. One that is with the owner,
+    # or whose case is waiting, used to start a call without an issue every time the
+    # service flipped: 74 calls on one test unit in a day, all about disk space.
+    known = state.get('last_model_failed_services', [])
+    issues = state.get('issues', {})
+
+    def workable(name):
+        item = issues.get('service:' + name)
+        if item is None:
+            return True
+        due = item.get('next_action_at')
+        return (item.get('status') != 'solved' and ai_eligible(item)
+                and isinstance(due, (int, float)) and now >= due)
+    new_failure = any(name not in known and workable(name) for name in failed_services)
     if requested:
         reason = 'owner_request'
     elif evidence.get('triggered') and (not old.get('triggered') or worsening):

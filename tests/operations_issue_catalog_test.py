@@ -114,7 +114,8 @@ class ShippedCatalogTests(unittest.TestCase):
         actions = {p: e['action'] for p, e in self.catalog['entries'].items()}
         # The optional timed SSH window (turned on by hand from the console) is ignored too.
         self.assertEqual({p for p, a in actions.items() if a == 'ignore'},
-                         {'upgrade_task:operations', 'upgrade_task:ssh-window'})
+                         {'upgrade_task:operations', 'upgrade_task:ssh-window',
+                          'account_service:unavailable'})  # a central outage, not this unit's
         self.assertEqual({p for p, a in actions.items() if a == 'send_to_owner'},
                          {'upgrade_task:*', 'upgrade_task:ssh-key', 'upgrade_task:ssh-auth',
                           'firmware:*', 'package_update:*', 'ssh_policy:closed_honeypot'})

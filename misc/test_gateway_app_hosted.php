@@ -2,6 +2,14 @@
 declare(strict_types=1);
 require_once __DIR__.'/gateway_app_poll.php';
 function expect(bool $ok,string $why): void { if (!$ok) throw new RuntimeException($why); }
+$down=['ok'=>false,'reason'=>'central_service_unavailable'];
+expect(gatewayIsCentralOutage(502,$down),'Proxy outage reply is a central outage');
+expect(!gatewayIsCentralOutage(400,$down) && !gatewayIsCentralOutage(502,null) && !gatewayIsCentralOutage(0,null) && !gatewayIsCentralOutage(502,['reason'=>'other']),'Every other failure still fails the unit');
+$record=sys_get_temp_dir().'/tarasec-outage-'.getmypid().'.json';
+expect(gatewayRecordOutage(true,$record),'Outage recorded'); $first=json_decode(file_get_contents($record),true);
+expect(gatewayRecordOutage(true,$record) && json_decode(file_get_contents($record),true)['since']===$first['since'],'Start of the outage kept');
+expect(gatewayRecordOutage(false,$record) && !is_file($record) && gatewayRecordOutage(false,$record),'Recovery clears the record');
+expect(!gatewayRecordOutage(true,'/nonexistent/outage.json'),'An unrecorded outage is reported as a failure');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 $db=new mysqli('127.0.0.1','root','test','hosted_link_test',3306);
 $db->query('ALTER TABLE user ADD COLUMN username VARCHAR(255)');
