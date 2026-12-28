@@ -17,6 +17,7 @@ import argparse
 import fcntl
 import ipaddress
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -32,9 +33,9 @@ RULES_V6 = Path('/etc/iptables/rules.v6')
 WINDOW_LOCK = Path('/run/tarasec/ssh-google-window.lock')
 
 
-def run(argv, stdin=None):
+def run(argv, stdin=None, missing_ok=False):
     done = subprocess.run([str(part) for part in argv], input=stdin, capture_output=True, text=True, timeout=60)
-    if done.returncode:
+    if done.returncode and not (missing_ok and done.returncode == 1 and not done.stderr.strip()):
         raise RuntimeError(Path(str(argv[0])).name + ' failed: ' + (done.stderr.strip()[:300] or 'no message'))
     return done.stdout
 
@@ -118,9 +119,29 @@ def write_rules(path, text):
     os.replace(name, path)
 
 
+def login_sources(run=run):
+    """Addresses that logged in over SSH in the last 14 days."""
+    text = run(['/usr/bin/journalctl', '-t', 'sshd', '-t', 'sshd-session', '--since', '-14days', '--no-pager', '-o', 'cat',
+                '--grep', '^Accepted ', '-q'], missing_ok=True)
+    found = set()
+    for match in re.finditer(r'^Accepted \S+ for \S+ from (\S+) port ', text, re.M):
+        address = ipaddress.ip_address(match.group(1).partition('%')[0])
+        if not address.is_loopback:
+            found.add(address)
+    return found
+
+
+def shut_out(sources, allowed):
+    """How many recent login addresses the repaired rules would refuse."""
+    networks = [ipaddress.ip_network(item.strip(), strict=False) for item in allowed if item.strip()]
+    return sum(not any(address in network for network in networks) for address in sources)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--check', action='store_true', help='report only; exit 3 when there is drift')
+    parser.add_argument('--protect-logins', action='store_true',
+                        help='leave a rule alone when it would refuse an address that logged in recently')
     parser.add_argument('config', nargs='?', default='/etc/tarasecfw.conf')
     args = parser.parse_args(argv)
     config = read_firewall_config(Path(args.config))
@@ -136,6 +157,19 @@ def main(argv=None):
             if found:
                 print(text)
         return 3 if ssh or ipv6 else 0
+    if args.protect_logins and (ssh or ipv6):
+        recent = login_sources()
+        lost = shut_out([a for a in recent if a.version == 4], allowed_sources(config)) if ssh else 0
+        if lost:
+            print(f'SSH rule kept: {lost} address(es) that logged in during the last 14 days are not in '
+                  'SSH_ALLOWED_SOURCES. Add them, or run this by hand.')
+            ssh = False
+        lost = shut_out([a for a in recent if a.version == 6],
+                        config.get('SSH_ALLOWED_IPV6_SOURCES', '').split(',')) if ipv6 else 0
+        if lost:
+            print(f'IPv6 policy kept: {lost} IPv6 address(es) that logged in during the last 14 days are not in '
+                  'SSH_ALLOWED_IPV6_SOURCES.')
+            ipv6 = False
     if ssh:
         WINDOW_LOCK.parent.mkdir(parents=True, exist_ok=True)
         with WINDOW_LOCK.open('a') as lock:  # The timed SSH window edits the same chain.

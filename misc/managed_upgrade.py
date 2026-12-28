@@ -504,6 +504,8 @@ def apply_component(name, u, policy, backup):
 def converge(policy, revision, generation, repo, cohort='fleet'):
     import standard_upgrade as u
     u.REPO = repo
+    # Installers started below can hold a change back to the test units.
+    os.environ['TARASEC_UPGRADE_COHORT'] = cohort
     state = u.load_state()
     previous_result = state.get('managed_upgrade', {})
     if state.get('roles') != policy['roles']: raise ValueError('Assigned roles changed; explicit reassignment required')

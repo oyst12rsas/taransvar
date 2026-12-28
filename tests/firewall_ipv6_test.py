@@ -205,6 +205,19 @@ class GatewayDriftRepairTests(unittest.TestCase):
         self.assertNotIn(self.drift.broad_rule('5822'), text)
         self.assertIn('REJECT --reject-with tcp-reset\n-A INPUT -i ap0 -j ACCEPT\nCOMMIT\n', text)
 
+    def test_recent_logins_outside_the_list_are_counted(self):
+        log = ('Accepted publickey for a from 192.0.2.7 port 5 ssh2\nAccepted password for b from 203.0.113.5 port 6 ssh2\n'
+               'Accepted password for b from 127.0.0.1 port 6 ssh2\n')
+        found = self.drift.login_sources(lambda argv, missing_ok=False: log)
+        self.assertEqual(self.drift.shut_out(found, self.drift.allowed_sources(self.CONFIG)), 1)
+        self.assertEqual(self.drift.shut_out(found, ['192.0.2.7', '203.0.113.0/24', '']), 0)
+
+    def test_automatic_repair_is_for_test_units_with_login_protection(self):
+        installer = (ROOT / 'misc/install_gateway_firewall.sh').read_text()
+        self.assertIn('${TARASEC_UPGRADE_COHORT:-} != canary', installer)
+        self.assertIn('guard=(--protect-logins)', installer)
+        self.assertIn("os.environ['TARASEC_UPGRADE_COHORT'] = cohort", (ROOT / 'misc/managed_upgrade.py').read_text())
+
     def test_installer_checks_live_rules_and_general_ports_skip_ssh(self):
         installer = (ROOT / 'misc/install_gateway_firewall.sh').read_text()
         self.assertIn('gateway_firewall_drift.py" --check', installer)
