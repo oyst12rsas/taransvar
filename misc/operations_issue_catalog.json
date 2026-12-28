@@ -5,9 +5,11 @@
   "entries": {
     "service:*": {
       "title": "A TaraSec service has failed",
-      "action": "send_inhouse_ai",
+      "action": "handle_locally",
+      "handler": "service_start",
+      "escalate_after": 2,
       "source": "operations_agent.py: systemctl list-units",
-      "handling": "Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.",
+      "handling": "The agent has already started it twice and it did not stay up. Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.",
       "verification": "systemctl reports the unit as no longer failed."
     },
     "account_service:unavailable": {
@@ -453,5 +455,11 @@
       "verification": "The next per-minute status report no longer lists the problem."
     }
   },
-  "handlers": {}
+  "handlers": {
+    "service_start": {
+      "argv": ["/usr/local/lib/tarasec-operations/operations_service_start.py"],
+      "timeout": 180,
+      "description": "Start the failed or stopped service and check that it stays up."
+    }
+  }
 }

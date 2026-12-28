@@ -9,6 +9,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import operations_issue_catalog as catalog_module
+import operations_service_start as service_start
+from operations_issues import stopped_services
 from operations_issue_catalog import load, resolve, annotate, run_local_handler, node_roles, markdown
 from operations_issues import observe, event, progress
 from operations_schedule import choose_issue, choose_trigger
@@ -293,6 +295,66 @@ class LifecycleTests(unittest.TestCase):
         run.assert_not_called()
         self.assertIsNone(detail['exit_code'])
         self.assertEqual(self.issues['service:x.service']['status'], 'blocked')
+
+
+class ServiceStartTests(unittest.TestCase):
+    def systemd(self, unit_type='simple', stays=True, file_state='enabled', start_code=0):
+        calls = []
+
+        def call(*args):
+            calls.append(args[0])
+            if args[0] != 'show':
+                return (start_code if args[0] == 'start' else 0), ''
+            started = 'start' in calls
+            crashed = started and not stays and calls.count('show') > 2
+            return 0, '\n'.join(['LoadState=loaded', 'Type=' + unit_type, 'UnitFileState=' + file_state,
+                                 'ActiveState=' + ('active' if started and stays else 'failed'),
+                                 'Result=' + ('success' if stays else 'exit-code'), 'NRestarts=' + ('3' if crashed else '0')])
+        return calls, call
+
+    def test_service_is_started_and_must_stay_up(self):
+        calls, call = self.systemd()
+        self.assertEqual(service_start.start('service:worker_conntrack.service', call, Mock())[0], 0)
+        self.assertIn('start', calls)
+        self.assertEqual(service_start.start('service:taralink.service', self.systemd(stays=False)[1], Mock())[0], 1)
+        self.assertEqual(service_start.start('service:taralink.service', self.systemd(start_code=1)[1], Mock())[0], 1)
+        self.assertEqual(service_start.start('service:tarasec-x.service', self.systemd('oneshot')[1], Mock())[0], 0)
+        self.assertEqual(service_start.start('service:tarasec-x.service', self.systemd('oneshot', False)[1], Mock())[0], 1)
+
+    def test_other_units_and_switched_off_services_are_left_alone(self):
+        for key, state in (('service:ssh.service', 'enabled'), ('service:tarasec-x.service --now', 'enabled'),
+                           ('tarasec-x.service', 'enabled'), ('service:tarasec-x.service', 'disabled'),
+                           ('service:tarasec-x.service', 'masked')):
+            calls, call = self.systemd(file_state=state)
+            self.assertEqual(service_start.start(key, call, Mock())[0], 2, key)
+            self.assertNotIn('start', calls)
+
+    def test_shipped_catalog_starts_a_service_before_asking_ai_or_owner(self):
+        catalog = load(local_path=Path('/nonexistent'))
+        state = {}
+        observe(state, 'service', {'taralink.service': 'Service failed: taralink.service'}, 100)
+        item = state['issues']['service:taralink.service']
+        item.update(status='with_owner', next_action_at=None)  # from before the handler existed
+        annotate(state, catalog, [])
+        self.assertIsNone(choose_trigger(state, {}, {}, ['taralink.service'], 5000))
+        run = Mock(return_value={'exit_code': 1})
+        for now in (200, 200 + catalog_module.RETRY_SECONDS):
+            self.assertEqual(run_local_handler(state, catalog, [], now, run, Mock(), Mock(), event)['handler'], 'service_start')
+            annotate(state, catalog, [])
+        self.assertEqual(run.call_args[0][0][-1], 'service:taralink.service')
+        self.assertEqual(item['action'], 'send_inhouse_ai')  # two failed starts: now the AI looks for the cause
+
+    def test_stopped_services_are_found_without_blaming_optional_ones(self):
+        def unit(name, active='inactive', restart='always', condition='yes', kind='simple'):
+            return f'Id={name}\nType={kind}\nRestart={restart}\nActiveState={active}\nConditionResult={condition}\nConditionTimestampMonotonic=5'
+        units = [unit('worker_conntrack.service'), unit('taralink.service', 'active'), unit('tarasec-a.service', restart='no'),
+                 unit('tarasec-b.service', condition='no')]
+        names = '\n'.join(block.split('\n')[0][3:] + ' enabled enabled' for block in units)
+        run = lambda argv, timeout: {'exit_code': 0, 'output': names if argv[1] == 'list-unit-files' else '\n\n'.join(units)}
+        self.assertEqual(stopped_services(run), ['worker_conntrack.service'])
+        units[1] = unit('taralink.service', restart='on-failure')  # stops cleanly, but must always run
+        self.assertEqual(stopped_services(run), ['worker_conntrack.service', 'taralink.service'])
+        self.assertIsNone(stopped_services(lambda argv, timeout: {'exit_code': 1, 'output': ''}))
 
 
 class WithheldUpgradeTaskTests(unittest.TestCase):
