@@ -60,3 +60,19 @@ $status['operationsAgent']['issues'] = array(
     array('key' => 'upgrade_task:ssh-window', 'description' => 'Owner case', 'status' => 'with_owner', 'severity' => 'warning', 'discovered_at' => $now - 60));
 $listed = array_column(array_filter(collectUnitIssues($status, 10, null), fn($i) => $i['label'] === 'Operations issue'), 'message');
 checkDot($listed === array('Owner case'), 'a settled case is not listed; one with the owner is');
+
+// Information is not a problem, and one fault gets one row from the agent.
+$case = fn($key, $extra) => $extra + array('key' => $key, 'description' => $key, 'status' => 'with_owner', 'severity' => 'critical', 'discovered_at' => $now - 60);
+$status['operationsAgent']['issues'] = array(
+    $case('service:hotspot', array('owner_note' => 'No adapter')),
+    $case('upgrade_task:tarakernel', array('severity' => 'info')),
+    $case('ssh_policy:closed_honeypot', array('severity' => 'warning')),
+    $case('service:cleared', array('detected' => false)),
+    $case('account_service:unavailable', array('status' => 'open', 'severity' => 'warning', 'action' => 'ignore')),
+    $case('package_update:available', array('severity' => 'warning')));
+$rows = array('red' => array(), 'yellow' => array(), 'green' => array());
+foreach (collectUnitIssues($status, 10, null) as $i)
+    if (in_array($i['label'], array('Operations issue', 'For information', 'Needs intervention'), true)) $rows[$i['severity']][] = $i['message'];
+checkDot(count($rows['red']) === 1 && str_contains($rows['red'][0], 'service:hotspot'), 'the real fault is red');
+checkDot($rows['yellow'] === array('package_update:available'), 'it is not repeated in yellow; a warning still is yellow');
+checkDot(count($rows['green']) === 4, 'information, optional, cleared and nothing-to-do rows are green');

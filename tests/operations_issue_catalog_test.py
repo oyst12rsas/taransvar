@@ -346,6 +346,45 @@ class ServiceStartTests(unittest.TestCase):
         self.assertEqual(run.call_args[0][0][-1], 'service:taralink.service')
         self.assertEqual(item['action'], 'send_inhouse_ai')  # two failed starts: now the AI looks for the cause
 
+    def test_a_fault_only_a_person_can_clear_skips_the_ai_and_is_retried_quietly(self):
+        self.assertEqual(catalog_module.NEEDS_PERSON, service_start.NEEDS_PERSON)
+        catalog, state = load(local_path=Path('/nonexistent')), {}
+        key = 'service:tarasec-hotspot-dns.service'
+        observe(state, 'service', {key[8:]: 'Service failed'}, 100)
+        item = state['issues'][key]
+        annotate(state, catalog, [])
+        run = Mock(return_value={'exit_code': 4, 'output': 'The adapter is not connected\n'})
+        handle = lambda now: (run_local_handler(state, catalog, [], now, run, Mock(), Mock(), event), annotate(state, catalog, []))[0]
+        handle(200)
+        self.assertEqual((item['status'], item['owner_note'], item['action']),
+                         ('with_owner', 'The adapter is not connected', 'handle_locally'))
+        events = len(item['history'])
+        self.assertIsNone(handle(300))
+        self.assertIsNotNone(handle(200 + 3600))
+        self.assertEqual((item['status'], len(item['history']), item['action']), ('with_owner', events, 'handle_locally'))
+        run.return_value = {'exit_code': 0, 'output': 'running'}  # the adapter was plugged in
+        handle(200 + 7200)
+        self.assertEqual(item['status'], 'verification_pending')
+        observe(state, 'service', {}, 7500)
+        self.assertEqual(item['status'], 'solved')
+
+    def test_an_upgrade_gives_a_failed_local_repair_a_new_turn_before_the_ai(self):
+        from operations_issues import mark_owner_retries, hand_to_owner
+        catalog, state = load(local_path=Path('/nonexistent')), {'update_facts': {'release': 1}}
+        observe(state, 'service', {'taralink.service': 'Service failed'}, 100)
+        item = state['issues']['service:taralink.service']
+        item.update(local_attempts=2, local_attempted_at=150)
+        annotate(state, catalog, [])
+        self.assertEqual(item['action'], 'send_inhouse_ai')
+        hand_to_owner(item, 200, 'The AI found nothing')
+        mark_owner_retries(state, 210, True)
+        run = Mock(return_value={'exit_code': 0})
+        self.assertIsNone(run_local_handler(state, catalog, [], 220, run, Mock(), Mock(), event))
+        state['update_facts'] = {'release': 2}
+        mark_owner_retries(state, 300, True)
+        annotate(state, catalog, [])
+        self.assertEqual(run_local_handler(state, catalog, [], 400, run, Mock(), Mock(), event)['handler'], 'service_start')
+
     def test_stopped_services_are_found_without_blaming_optional_ones(self):
         def unit(name, active='inactive', restart='always', condition='yes', kind='simple'):
             return f'Id={name}\nType={kind}\nRestart={restart}\nActiveState={active}\nConditionResult={condition}\nConditionTimestampMonotonic=5'

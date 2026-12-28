@@ -104,6 +104,7 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null, ?array $inter
         // list as legacy status thresholds. Otherwise reports can show warning
         // indicators while hiding the underlying issue descriptions.
         $tracked = $status['operationsAgent']['issues'] ?? null;
+        $intervention = $intervention ?? unitInterventionReasons($status);
         if (is_array($tracked)) {
             $shown = 0;
             foreach ($tracked as $item) {
@@ -114,12 +115,15 @@ function collectUnitIssues($status, $secondsSince, $unitIp = null, ?array $inter
                 $key = (string)($item['key'] ?? '');
                 $category = explode(':', $key, 2)[0];
                 if ($category !== '') $trackedCategories[$category] = true;
-                // Red is kept for the single Needs intervention dot below.
-                addUnitIssue($issues, 'yellow', 'Operations issue', $description);
+                // Red is kept for the single Needs intervention dot below, which
+                // already names its cases: one fault, one dot.
+                if (unitInterventionNames($intervention, $description)) continue;
+                $note = operationsIssueInformation($item);
+                addUnitIssue($issues, $note === null ? 'yellow' : 'green', $note === null ? 'Operations issue' : 'For information',
+                    $description.($note === null ? '' : ' ('.$note.')'));
                 if (++$shown >= 12) break;
             }
         }
-        $intervention = $intervention ?? unitInterventionReasons($status);
         if ($intervention) {
             addUnitIssue($issues, 'red', 'Needs intervention', implode(' | ', $intervention));
             $issues[count($issues) - 1]['reasons'] = $intervention;

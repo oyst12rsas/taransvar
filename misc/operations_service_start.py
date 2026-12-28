@@ -2,7 +2,8 @@
 """Start one TaraSec service that failed or stopped, and check that it stays up.
 
 The issue catalog's "service_start" handler: the operations agent runs it with the
-issue key (service:<unit>) before any AI is asked. Exit 0 means the unit works.
+issue key (service:<unit>) before any AI is asked. Exit 0 means the unit works,
+4 that only a person can clear what is in the way.
 """
 import re
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 
 UNIT = re.compile(r'(?:tarasec-[A-Za-z0-9@_.:-]{1,100}|taralink|worker_[a-z0-9_]{1,60})\.service')
 SETTLE_SECONDS = 15
+NEEDS_PERSON = 4  # operations_issue_catalog.NEEDS_PERSON
 HOTSPOT_DNS = 'tarasec-hotspot-dns.service'
 HOTSPOT_CONF = Path('/etc/tarasec/hotspot-dns.conf')
 
@@ -78,7 +80,7 @@ def start(key, call=systemctl, sleep=time.sleep, hotspot=hotspot_ready):
     if unit == HOTSPOT_DNS:
         problem = hotspot(sleep=sleep)
         if problem:
-            return 1, problem
+            return (1 if problem.endswith('did not come up') else NEEDS_PERSON), problem
     call('reset-failed', unit)
     code, _ = call('start', unit)
     if code:

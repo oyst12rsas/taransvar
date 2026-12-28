@@ -118,6 +118,12 @@ def mark_owner_retries(state, now, allowed, inputs=None):
                         or (code is not None and old_code != 'None' and code != old_code))
             item['owner_code'] = ((str(release) if release is not None else old_release) + ':' +
                                   (code if code is not None else old_code))
+        if upgraded and item.pop('catalog_escalated', None):
+            # The upgrade may have improved the local repair: it goes first again, before the AI.
+            for field in ('local_attempts', 'local_attempted_at', 'ai_retry'):
+                item.pop(field, None)
+            event(item, 'local_retry_after_upgrade', now, {'release': release})
+            continue
         changed = changed_retry_inputs(item, inputs(item), upgraded) if inputs else []
         if item.get('ai_retry') or not (upgraded or changed):
             continue
