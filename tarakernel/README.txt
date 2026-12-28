@@ -36,6 +36,17 @@ machine where a kernel failure or network interruption is acceptable:
 
 Run `make clean` to remove generated build output.
 
+Runtime test
+------------
+tests/tarakernel_vm/ loads the module in a disposable VM and checks the
+netlink privilege rule, malformed packets, kernel memory per forwarded
+packet, normal traffic and load/unload cycles. To compare your branch
+against main (needs Multipass):
+
+    tests/tarakernel_vm/compare.sh main HEAD
+
+See tests/tarakernel_vm/README.md.
+
 Logging
 -------
 Taralink resends the configuration every second, and every packet whose partner
