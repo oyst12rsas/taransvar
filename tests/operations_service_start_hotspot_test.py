@@ -70,7 +70,8 @@ class HotspotTests(unittest.TestCase):
             calls.append(argv[0])
             return 0, 'LoadState=loaded\nType=oneshot\nResult=success\nUnitFileState=enabled\n'
         key = 'service:tarasec-hotspot-dns.service'
-        self.assertEqual(start(key, call, hotspot=lambda sleep: 'no adapter'), (1, 'no adapter'))
+        self.assertEqual(start(key, call, hotspot=lambda sleep: 'no adapter'), (4, 'no adapter'))
+        self.assertEqual(start(key, call, hotspot=lambda sleep: 'It did not come up')[0], 1)  # may work next time
         self.assertNotIn('start', calls)
         self.assertEqual(start(key, call, hotspot=lambda sleep: None)[0], 0)
         self.assertIn('start', calls)

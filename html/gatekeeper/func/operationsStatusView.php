@@ -93,6 +93,25 @@ function operationsInterventionEntries($agent, $now = null, array $notRunning = 
     return array_merge(...$groups);
 }
 
+// Why a tracked issue is information and not a problem to solve, or null when it is a problem.
+function operationsIssueInformation(array $item): ?string
+{
+    if (($item['status'] ?? '') === 'with_owner' && ($item['detected'] ?? true) === false)
+        return 'cleared; closes by itself after an hour';
+    if (($item['key'] ?? '') === 'ssh_policy:closed_honeypot') return 'optional choice';
+    if (($item['action'] ?? '') === 'ignore') return 'nothing to do on this unit';
+    if (($item['severity'] ?? '') === 'info') return 'no fault; can be done by hand';
+    return null;
+}
+
+// Whether the Needs intervention dot already names this issue.
+function unitInterventionNames(array $reasons, string $description): bool
+{
+    foreach ($reasons as $reason)
+        if (strncmp((string)$reason, $description.' (', strlen($description) + 2) === 0) return true;
+    return false;
+}
+
 function operationsInterventionNeeded($agent, $now = null, array $notRunning = array())
 {
     return array_column(operationsInterventionEntries($agent, $now, $notRunning), 'reason');

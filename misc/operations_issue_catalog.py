@@ -311,6 +311,10 @@ def annotate(state, catalog, roles):
     state['issue_catalog'] = dict(catalog['meta'], roles=list(roles))
 
 
+NEEDS_PERSON = 4                # handler exit code: only a person can clear what is in the way
+NEEDS_PERSON_RETRY = 3600       # look again by code, so the case clears once the person has acted
+
+
 def run_local_handler(state, catalog, roles, now, run, trust, record, event):
     """Run the handler of at most one due handle_locally issue.
 
@@ -327,12 +331,18 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
            if item.get('status') not in ('solved', 'with_owner', 'settled') and item.get('action') == 'handle_locally'
            and isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
+    # Waiting for a person: try again quietly, without reopening the case or a new alert.
+    due += [item for item in state.get('issues', {}).values()
+            if item.get('status') == 'with_owner' and item.get('action') == 'handle_locally'
+            and item.get('local_needs_person') and item.get('detected') is not False
+            and now - item.get('local_attempted_at', 0) >= NEEDS_PERSON_RETRY]
     if not due:
         return None
     item = min(due, key=lambda i: (i.get('local_attempted_at', 0), i['discovered_at'], i['key']))
     result = resolve(catalog, item['key'], roles)
     name = result.get('handler')
     handler = catalog['handlers'].get(name)
+    waiting = item.get('status') == 'with_owner'
     item['local_attempts'] = item.get('local_attempts', 0) + 1
     item['local_attempted_at'] = now
     item['checked_at'] = now
@@ -346,6 +356,10 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
     except (OSError, ValueError) as error:
         code, answer = None, {'error': str(error)[:200]}
     ok = code == 0
+    if waiting and not ok:
+        item['local_attempts'], item['next_action_at'] = 0, None
+        return {'handler': name, 'exit_code': code, 'attempt': 0}
+    item.pop('local_needs_person', None)
     item['status'] = 'verification_pending' if ok else 'blocked'
     # The handler's last line says why it could not repair the fault.
     said = [line.strip() for line in str(answer.get('output') or '').splitlines() if line.strip()]
@@ -355,6 +369,12 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
     if 'error' in answer:
         detail['error'] = answer['error']
     event(item, 'local_handler', now, detail)
+    if code == NEEDS_PERSON:
+        # Asking the AI cannot help. Attempts start again, so the entry stays handle_locally.
+        import operations_issues
+        item['local_attempts'] = 0
+        item['local_needs_person'] = True
+        operations_issues.hand_to_owner(item, now, said[-1][:300] if said else item['blocker'])
     record({'local_handler': dict(detail, issue=item['key'])})
     return detail
 
