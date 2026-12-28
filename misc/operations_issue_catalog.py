@@ -347,7 +347,10 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
         code, answer = None, {'error': str(error)[:200]}
     ok = code == 0
     item['status'] = 'verification_pending' if ok else 'blocked'
-    item['blocker'] = None if ok else 'Local handler ' + str(name) + ' failed (exit ' + str(code) + ')'
+    # The handler's last line says why it could not repair the fault.
+    said = [line.strip() for line in str(answer.get('output') or '').splitlines() if line.strip()]
+    item['blocker'] = None if ok else ('Local handler ' + str(name) + ' failed (exit ' + str(code) + ')'
+                                       + (': ' + said[-1][:200] if said else ''))
     detail = {'handler': name, 'exit_code': code, 'attempt': item['local_attempts']}
     if 'error' in answer:
         detail['error'] = answer['error']
