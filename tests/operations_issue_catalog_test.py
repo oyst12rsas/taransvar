@@ -116,7 +116,7 @@ class ShippedCatalogTests(unittest.TestCase):
         self.assertEqual({p for p, a in actions.items() if a == 'ignore'},
                          {'upgrade_task:operations', 'upgrade_task:ssh-window'})
         self.assertEqual({p for p, a in actions.items() if a == 'send_to_owner'},
-                         {'upgrade_task:*', 'upgrade_task:ssh-key', 'upgrade_task:ssh-auth',
+                         {'upgrade_task:*', 'upgrade_task:ssh-key', 'upgrade_task:ssh-auth', 'upgrade_task:tarakernel',
                           'firmware:*', 'package_update:*', 'ssh_policy:closed_honeypot'})
         self.assertEqual(self.catalog['entries']['package_update:*']['handled_by'], 'nightly_upgrade')
         self.assertEqual(self.catalog['unknown_action'], 'send_inhouse_ai')

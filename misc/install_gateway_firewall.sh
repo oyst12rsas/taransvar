@@ -27,7 +27,14 @@ if [[ $installed != *'install ok installed'* ]]; then needs_apply=1; fi
 installed=$(dpkg-query -W -f='${Status}' iptables-persistent 2>/dev/null || true)
 if [[ $installed != *'install ok installed'* ]]; then needs_apply=1; fi
 
-if (( automatic && needs_apply )); then
+# File dates miss drift in the live rules: look at those too.
+drift=0
+if (( ! needs_apply )); then
+    python3 "$here/gateway_firewall_drift.py" --check "$conf" || drift=$?
+    (( drift == 0 || drift == 3 )) || { echo 'Could not check the live gateway firewall rules.' >&2; exit 1; }
+fi
+
+if (( automatic && (needs_apply || drift) )); then
     allowed=$(read_setting AUTO_FIREWALL_FIXES)
     mode=''
     [[ ! -r /etc/tarasec-deployment-mode ]] || mode=$(tr -d '[:space:]' < /etc/tarasec-deployment-mode)
@@ -41,6 +48,8 @@ fi
 if (( needs_apply )); then
     echo 'Applying configured TaraSec gateway firewall and saving boot rules.'
     bash "$here/firewall.sh" "$conf"
+elif (( drift )); then
+    python3 "$here/gateway_firewall_drift.py" "$conf"
 fi
 
 systemctl enable netfilter-persistent.service

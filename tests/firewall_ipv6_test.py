@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -154,6 +155,60 @@ tarasec_ipv6_apply
         self.assertIn('tarasec_ipv6_apply',isolated)
         self.assertIn('exit 0',isolated)
         self.assertNotIn('netfilter-persistent',isolated)
+
+
+
+class GatewayDriftRepairTests(unittest.TestCase):
+    """misc/gateway_firewall_drift.py: known drift is repaired by code, not by an AI."""
+    CONFIG = {'IS_GATEWAY': '1', 'SSH_PORT': '5822', 'SSH_ALLOWED_SOURCES': '192.0.2.7, 198.51.100.0/24',
+              'SSH_RECOVERY_SOURCES': '192.0.2.9'}
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / 'misc'))
+        import gateway_firewall_drift
+        self.drift = gateway_firewall_drift
+
+    def test_broad_ssh_rule_is_replaced_in_place(self):
+        broad = self.drift.broad_rule('5822')
+        rules = ['-A INPUT -i lo -j ACCEPT', broad, '-A INPUT -i ap0 -j ACCEPT', broad]
+        states = []
+
+        def run(argv, stdin=None):
+            if argv[1] == '-S':
+                return '-P INPUT DROP\n' + '\n'.join(rules)
+            if argv[1] == '-I':
+                rules.insert(int(argv[3]) - 1, '-A INPUT ' + ' '.join(argv[4:]))
+            else:
+                rules.remove('-A ' + ' '.join(argv[2:]))
+            states.append(list(rules))
+            return ''
+
+        replacement = self.drift.ssh_replacement(self.CONFIG)
+        self.assertTrue(self.drift.repair_live_ssh(self.CONFIG, replacement, run))
+        self.assertEqual(rules, ['-A INPUT -i lo -j ACCEPT'] + ['-A INPUT ' + ' '.join(r) for r in replacement]
+                         + ['-A INPUT -i ap0 -j ACCEPT'])
+        self.assertEqual([r[3] for r in replacement[:-1]], ['192.0.2.9/32', '192.0.2.7/32', '198.51.100.0/24'])
+        for state in states:  # No moment where an allowed administrator meets the REJECT first.
+            reject = [i for i, rule in enumerate(state) if 'REJECT' in rule]
+            if reject:
+                self.assertEqual(sum('-s ' in rule for rule in state[:reject[0]]), 3)
+
+    def test_nothing_is_replaced_without_a_usable_source_list(self):
+        self.assertIsNone(self.drift.ssh_replacement(dict(self.CONFIG, SSH_ALLOWED_SOURCES='')))
+        self.assertIsNone(self.drift.ssh_replacement(dict(self.CONFIG, ALLOW_SSH='0')))
+        with self.assertRaises(ValueError):
+            self.drift.ssh_replacement(dict(self.CONFIG, SSH_ALLOWED_SOURCES='${ADMINS}'))
+
+    def test_saved_rules_keep_everything_else(self):
+        saved = '*filter\n:INPUT DROP [0:0]\n' + self.drift.broad_rule('5822') + '\n-A INPUT -i ap0 -j ACCEPT\nCOMMIT\n'
+        text = self.drift.saved_with_replacement(saved, '5822', self.drift.ssh_replacement(self.CONFIG))
+        self.assertNotIn(self.drift.broad_rule('5822'), text)
+        self.assertIn('REJECT --reject-with tcp-reset\n-A INPUT -i ap0 -j ACCEPT\nCOMMIT\n', text)
+
+    def test_installer_checks_live_rules_and_general_ports_skip_ssh(self):
+        installer = (ROOT / 'misc/install_gateway_firewall.sh').read_text()
+        self.assertIn('gateway_firewall_drift.py" --check', installer)
+        self.assertIn('"$PORT" == "$SSH_PORT"', (ROOT / 'misc/firewall.sh').read_text())
 
 
 if __name__ == '__main__': unittest.main()
