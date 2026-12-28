@@ -368,6 +368,36 @@ def lasting_failures(state, failed, now, grace=SERVICE_FAILURE_GRACE_SECONDS):
     return sorted(name for name, first in since.items() if now - first >= grace or tracked(name))
 
 
+def stopped_services(run):
+    """Services that are switched on and meant to run always, but are not running.
+
+    A stopped service is not "failed" to systemd, so the failed list misses it.
+    To keep one off on purpose, disable it. None means the check gave no evidence.
+    """
+    listed = run(['systemctl', 'list-unit-files', '--state=enabled', '--no-legend', '--plain', '--no-pager',
+                  'tarasec*.service', 'taralink.service', 'worker_*.service'], 20)
+    if listed['exit_code'] != 0:
+        return None
+    units = [line.split()[0] for line in listed['output'].splitlines() if line.strip()]
+    units = [unit for unit in units if unit.endswith('.service') and '@.' not in unit]
+    if not units:
+        return []
+    shown = run(['systemctl', 'show', *units, '--no-pager',
+                 '--property=Id,Type,Restart,ActiveState,ConditionResult,ConditionTimestampMonotonic'], 20)
+    if shown['exit_code'] != 0:
+        return None
+    stopped = []
+    for block in shown['output'].split('\n\n'):
+        unit = dict(line.split('=', 1) for line in block.splitlines() if '=' in line)
+        # A condition that was checked and not met means: not meant to run here.
+        unmet = unit.get('ConditionResult') == 'no' and unit.get('ConditionTimestampMonotonic', '0') != '0'
+        if (unit.get('Id') in units and (unit.get('Restart') == 'always' or unit.get('Id') == 'taralink.service')
+                and unit.get('Type') != 'oneshot'
+                and unit.get('ActiveState') == 'inactive' and not unmet):
+            stopped.append(unit['Id'])
+    return stopped
+
+
 ACCOUNT_SERVICE_OUTAGE = Path('/var/lib/tarasec-node/account-service-outage.json')
 
 

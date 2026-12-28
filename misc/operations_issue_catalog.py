@@ -317,6 +317,12 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
     The handler gets the issue key as its last argument. Success only means
     "verification pending": the issue closes when a fresh check stops seeing it.
     """
+    for item in state.get('issues', {}).values():
+        # Handed to the owner before this handler existed: the handler gets its turn first.
+        if (item.get('status') == 'with_owner' and item.get('action') == 'handle_locally'
+                and item.get('detected') is not False and not item.get('local_attempted_at')):
+            item.update(status='open', next_action_at=now, blocker=None)
+            event(item, 'local_handler_available', now, 'This can now be repaired without the owner.')
     due = [item for key, item in state.get('issues', {}).items()
            if item.get('status') not in ('solved', 'with_owner', 'settled') and item.get('action') == 'handle_locally'
            and isinstance(item.get('next_action_at'), (int, float))

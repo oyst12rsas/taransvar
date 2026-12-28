@@ -25,7 +25,8 @@ from operations_issues import lasting_failures as lasting_service_failures
 from operations_issues import (observe as observe_issues, progress as issue_progress,
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
-                               firmware_update_findings, node_status_findings, account_service_findings)
+                               firmware_update_findings, node_status_findings, account_service_findings,
+                               stopped_services)
 import operations_issue_catalog as issue_catalog
 import operations_evidence as evidence_flow
 import operations_report_evidence as report_evidence
@@ -626,8 +627,10 @@ def main():
                            and line.strip().lstrip('●').strip().split()[0].endswith('.service')]
         if snapshot['services']['exit_code'] == 0:
             # A single failed run that the next run fixes is not an issue.
-            failed_services = lasting_service_failures(state, failed_services, now)
-            observe_issues(state, 'service', {name: 'Service failed: ' + name for name in failed_services}, now)
+            stopped = stopped_services(run)
+            failed_services = lasting_service_failures(state, sorted(set(failed_services) | set(stopped or [])), now)
+            observe_issues(state, 'service', {name: ('Service stopped: ' if name in (stopped or []) else 'Service failed: ') + name
+                                              for name in failed_services}, now, complete=stopped is not None)
         else:
             failed_services = []
         # A central outage is named as such: nothing on this unit, or its AI, can fix it.

@@ -93,9 +93,9 @@ an operator with the evidence and the remaining blocker.
 
 **A TaraSec service has failed**
 
-- Action: `send_inhouse_ai`
+- Action: `handle_locally`
 - Raised by: operations_agent.py: systemctl list-units
-- How to fix: Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.
+- How to fix: The agent has already started it twice and it did not stay up. Read the unit's journal (journalctl -u <unit> -n 100), fix the cause and restart the unit. Do not restart in a loop: a unit that fails again right away needs its cause fixed first.
 - Solved when: systemctl reports the unit as no longer failed.
 
 ### `account_service:unavailable`
