@@ -652,8 +652,8 @@ void setRemoteInfection(struct _Remote_infection *pRemoteInfection, struct _Pack
 
     if (pPacket)
     {
-        pRemoteInfection->nByteCount++;
-		pRemoteInfection->nPacketCount += pPacket->skb->len;       
+        pRemoteInfection->nPacketCount++;
+		pRemoteInfection->nByteCount += pPacket->skb->len;
     }
     else
     {
