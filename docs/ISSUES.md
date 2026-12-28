@@ -159,7 +159,8 @@ an operator with the evidence and the remaining blocker.
 
 **Kernel module needs local testing**
 
-- Action: `send_inhouse_ai`
+- Action: `send_to_owner`
+- Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.tarakernel
 - How to fix: Nightly upgrades continue to withhold tarakernel for local testing. An explicit owner-run `sudo tarasec upgrade` selects its reviewed DKMS adapter, which prepares and verifies the currently running and newest installed kernels without replacing the loaded module or rebooting. If DKMS, build tools, or matching headers are missing, resolve that prerequisite and rerun the manual upgrade. The nightly task remains withheld until a separately reviewed release changes its state.
 - Solved when: The manual upgrade receipt reports tarakernel completed, and the reboot readiness inspector no longer reports target-kernel module/DKMS blockers.

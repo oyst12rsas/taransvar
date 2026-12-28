@@ -405,7 +405,12 @@ if [ "$ALLOW_WEB" = "1" ]; then
 fi
 
 IFS=',' read -ra PORTS <<< "$TCP_PORTS"
-for PORT in "${PORTS[@]}"; do [ -n "$PORT" ] && iptables -A INPUT -p tcp --dport "$PORT" -j ACCEPT; done
+for PORT in "${PORTS[@]}"; do
+    PORT="${PORT//[[:space:]]/}"
+    # The general service list must not bypass the separate SSH policy.
+    [[ -z "$PORT" || "$PORT" == "$SSH_PORT" ]] && continue
+    iptables -A INPUT -p tcp --dport "$PORT" -j ACCEPT
+done
 IFS=',' read -ra PORTS <<< "$UDP_PORTS"
 for PORT in "${PORTS[@]}"; do [ -n "$PORT" ] && iptables -A INPUT -p udp --dport "$PORT" -j ACCEPT; done
 
