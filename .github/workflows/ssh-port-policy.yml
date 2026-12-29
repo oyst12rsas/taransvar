@@ -12,6 +12,11 @@ on:
       - 'tests/firewall_node_test.sh'
       - 'tests/node_firewall_install_test.sh'
       - 'misc/install_node_firewall.sh'
+      - 'misc/install_gateway_firewall.sh'
+      - 'misc/firewall_interfaces.sh'
+      - 'misc/tarasec-vpn-input-guard.sh'
+      - 'tests/gateway_nat_test.sh'
+      - 'tests/gateway_firewall_install_test.sh'
       - 'misc/rsyslog/30-tarasec-forward.conf.example'
       - 'tests/honeypot_auth_policy_test.py'
       - '.github/workflows/ssh-port-policy.yml'
@@ -28,5 +33,8 @@ jobs:
       - run: bash -n misc/setup_ssh_honeypot.sh misc/firewall.sh misc/install_agent_approvals.sh
       - run: bash tests/firewall_node_test.sh
       - run: sudo bash tests/node_firewall_install_test.sh
+      - run: bash tests/gateway_nat_test.sh
+      - run: sudo bash tests/gateway_firewall_install_test.sh
+      - run: bash -n misc/install_gateway_firewall.sh misc/firewall_interfaces.sh misc/tarasec-vpn-input-guard.sh
       - run: python3 -m unittest tests/firewall_ipv6_test.py
       - run: sudo unshare --net python3 -B tests/ssh_port_kernel_test.py

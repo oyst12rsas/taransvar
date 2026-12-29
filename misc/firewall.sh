@@ -274,8 +274,12 @@ if [ "$IS_GATEWAY" = "1" ]; then
     # A FORWARD policy and forwarding rules are ineffective while the kernel
     # forwarding switch is disabled. Enable it immediately for this gateway.
     sysctl -w net.ipv4.ip_forward=1 >/dev/null
-    iptables -t nat -C POSTROUTING -o "$WAN_INTERFACE" -j MASQUERADE 2>/dev/null ||
-        iptables -t nat -A POSTROUTING -o "$WAN_INTERFACE" -j MASQUERADE
+    # Internet NAT, and NAT to the control network for LAN_CONTROL_SOURCES, in
+    # TARASEC_GATEWAY_NAT (firewall_interfaces.sh). The VPN input guard keeps it.
+    while iptables -t nat -D POSTROUTING -o "$WAN_INTERFACE" -j MASQUERADE 2>/dev/null; do :; done
+    nat_status=0
+    tarasec_apply_gateway_nat || nat_status=$?
+    (( nat_status == 0 || nat_status == 10 )) || exit 1
     iptables -A FORWARD -i "$LAN_INTERFACE" -o "$WAN_INTERFACE" -j ACCEPT
     iptables -A FORWARD -i "$WAN_INTERFACE" -o "$LAN_INTERFACE" \
         -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT

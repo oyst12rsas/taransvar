@@ -11,6 +11,9 @@
 # /script/unitGatewayLink.php); anything more needs the account service's
 # Google sign-in and a Gatekeeper administrator's approval.
 set -euo pipefail
+# Exit codes name the failed step; managed_upgrade.py reports them by name:
+#   2 no address for this machine, 3 phone-app account setup failed,
+#   4 discovery page does not answer, 5 link schema update failed.
 [[ ${EUID:-$(id -u)} -eq 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
 repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
 config=/etc/tarasec/unit-link.php
@@ -44,7 +47,7 @@ if [[ -f $config ]]; then
     fi
     origin=$(php -r '$c=require $argv[1]; echo $c["base_url"];' "$config")
 else
-    origin=$(default_origin) || { echo 'App linking needs an HTTPS certificate name or a NetBird address.' >&2; exit 1; }
+    origin=$(default_origin) || { echo 'App linking needs an HTTPS certificate name or a NetBird address.' >&2; exit 2; }
     install -d -m 0750 -o root -g www-data /etc/tarasec
     umask 0027
     php -r 'require $argv[2];
@@ -65,12 +68,17 @@ cmp -s "$repo_dir/misc/gateway_app_poll.php" /usr/local/share/tarasec/gateway-ap
 [[ -f /var/lib/tarasec-node/public-node.json ]] || current=0
 systemctl is-enabled --quiet tarasec-gateway-app.timer 2>/dev/null || current=0
 if [[ $current == 1 ]]; then
-    mysql taransvar < "$repo_dir/misc/gateway_app_link.sql"
+    mysql taransvar < "$repo_dir/misc/gateway_app_link.sql" || { echo 'App-link schema update failed.' >&2; exit 5; }
     echo 'App linking is current.'
 else
-    bash "$repo_dir/misc/setup_gateway_app_account.sh" "$origin"
+    bash "$repo_dir/misc/setup_gateway_app_account.sh" "$origin" || { echo 'Phone-app account setup failed.' >&2; exit 3; }
 fi
 
 # Discovery must answer without sign-in, or the app cannot connect at all.
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1/script/unitGatewayLink.php || true)
-[[ $code == 200 ]] || { echo "App-link discovery answers HTTP $code, expected 200." >&2; exit 1; }
+# The web server may still be reloading after this upgrade's Gatekeeper step: retry briefly.
+for attempt in 1 2 3 4 5 6; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1/script/unitGatewayLink.php || true)
+    [[ $code == 200 ]] && break
+    (( attempt < 6 )) && sleep "${TARASEC_APP_LINK_RETRY_SECONDS:-5}"
+done
+[[ $code == 200 ]] || { echo "App-link discovery answers HTTP $code, expected 200." >&2; exit 4; }
