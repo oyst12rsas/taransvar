@@ -14,6 +14,9 @@ CONF = Path('/etc/tarasec/gateway-hotspot.json')
 TOOL = '/usr/local/sbin/tarasec-gateway-hotspot'
 UNIT = 'tarasec-gateway-hotspot'
 DEADMAN = UNIT + '-rollback'
+DNS = 'tarasec-hotspot-dns'
+SERVICE_FILE = Path('/etc/systemd/system/' + UNIT + '.service')
+TRIAL_SECONDS = 900  # installation plus the five-minute trial, with margin
 TABLE = 'inet tarasec_guest'
 READY = Path('/run/tarasec-guest-trial')
 BLOCKED = ('0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, '
@@ -141,6 +144,60 @@ def health(c):
         raise RuntimeError('openNDS forwarding hook missing')
 
 
+def survive_reboot():
+    # A hotspot that runs outside a trial is in use: it must come back after a reboot.
+    # Only rollback, or the owner disabling the service, switches it off for good.
+    if READY.exists() or run('systemctl', 'is-active', '--quiet', DEADMAN + '.timer', check=False).returncode == 0:
+        return
+    if run('systemctl', 'is-enabled', '--quiet', UNIT, check=False).returncode:
+        done = run('systemctl', 'enable', UNIT, DNS, check=False).returncode == 0
+        print('This hotspot now starts at boot. To switch it off: sudo ' + TOOL + ' rollback' if done
+              else 'Could NOT set this hotspot to start at boot.', flush=True)
+
+
+def used_after_trial(c):
+    # NetworkManager records when the profile was last up. Later than the trial
+    # could last means that someone started the hotspot to use it.
+    stamp = run('nmcli', '-g', 'connection.timestamp', 'connection', 'show', 'id', profile(c), check=False)
+    value = stamp.stdout.strip()
+    return stamp.returncode == 0 and value.isdigit() and int(value) > CONF.stat().st_mtime + TRIAL_SECONDS
+
+
+def refresh():
+    """The upgrade's runtime step: update the installed tool on an existing hotspot.
+
+    Tools without survive_reboot left a hotspot off after a reboot unless the trial was
+    confirmed within five minutes. When such a tool is replaced, a hotspot that was in
+    use is switched on again, once. After that the owner's choice stands.
+    """
+    tool = Path(TOOL)
+    if not CONF.exists() or not tool.exists():
+        return
+    if READY.exists():
+        print('A hotspot trial is running; its tool is updated by the next upgrade.')
+        return
+    c = json.loads(CONF.read_text())
+    validate(c)
+    start = False
+    if 'def survive_reboot' not in tool.read_text() and \
+            run('systemctl', 'is-enabled', '--quiet', UNIT, check=False).returncode:
+        if used_after_trial(c):
+            run('systemctl', 'enable', UNIT, DNS)
+            start = run('systemctl', 'is-active', '--quiet', UNIT, check=False).returncode != 0
+        else:
+            # Never used after its trial: nothing needs its DNS service, which can only fail.
+            run('systemctl', 'disable', '--now', DNS, check=False)
+            run('systemctl', 'reset-failed', DNS, check=False)
+    if not SERVICE_FILE.exists() or SERVICE_FILE.read_text() != SERVICE:
+        SERVICE_FILE.write_text(SERVICE)
+        run('systemctl', 'daemon-reload')
+    run('install', '-m', '0755', str(Path(__file__).resolve()), TOOL)
+    if start:
+        # Not waited for: a hotspot that cannot start is reported as a failed service.
+        run('systemctl', 'start', '--no-block', UNIT)
+        print('The hotspot was in use before a reboot switched it off. It is starting, and now starts at boot.')
+
+
 def monitor(c):
     for attempt in range(31):
         try:
@@ -150,6 +207,7 @@ def monitor(c):
             if attempt == 30:
                 raise
             time.sleep(2)
+    survive_reboot()
     while True:
         if not READY.exists():
             c.pop('peer', None)
@@ -204,7 +262,7 @@ def preflight(c):
 SERVICE = f"""[Unit]
 Description=TaraSec guarded gateway hotspot
 After=NetworkManager.service netfilter-persistent.service nftables.service mercusys-wifi.service
-Wants=NetworkManager.service
+Wants=NetworkManager.service tarasec-hotspot-dns.service
 Before=opennds.service tarasec-hotspot-dns.service
 
 [Service]
@@ -223,7 +281,7 @@ def trial(c, ssid):
     preflight(c)
     run('install', '-m', '0755', str(Path(__file__).resolve()), TOOL)
     CONF.write_text(json.dumps(c))
-    Path('/etc/systemd/system/' + UNIT + '.service').write_text(SERVICE)
+    SERVICE_FILE.write_text(SERVICE)
     run('systemctl', 'daemon-reload')
     try:
         guard(c)
@@ -252,7 +310,7 @@ def trial(c, ssid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['plan', 'trial', 'confirm', 'rollback', 'boot', 'monitor', 'stop'])
+    parser.add_argument('action', choices=['plan', 'trial', 'confirm', 'rollback', 'boot', 'monitor', 'stop', 'refresh'])
     parser.add_argument('--wifi')
     parser.add_argument('--wan')
     parser.add_argument('--control', default='wt0')
@@ -275,6 +333,9 @@ def main():
             parser.error('Already staged. Inspect the existing installation before replacing it.')
         trial(c, args.ssid)
         return
+    if args.action == 'refresh':
+        refresh()
+        return
     c = json.loads(CONF.read_text())
     validate(c)
     if args.action == 'boot':
@@ -288,13 +349,15 @@ def main():
     elif args.action == 'rollback':
         run('systemctl', 'disable', '--now', UNIT)
         stop(c)
+        # Without the hotspot its DNS service can only fail at boot. Starting UNIT starts it too.
+        run('systemctl', 'disable', '--now', DNS, check=False)
     elif args.action == 'confirm':
         if not READY.exists():
             parser.error('No pending trial')
         health(c)
         run('systemctl', 'is-active', '--quiet', UNIT)
         run('systemctl', 'is-active', '--quiet', DEADMAN + '.timer')
-        run('systemctl', 'enable', UNIT)
+        run('systemctl', 'enable', UNIT, DNS)
         run('systemctl', 'stop', DEADMAN + '.timer')
         READY.unlink(missing_ok=True)
         print('Hotspot confirmed. The guard will start the AP at boot.')

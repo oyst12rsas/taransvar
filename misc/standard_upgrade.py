@@ -1317,6 +1317,12 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         # Managed upgrades apply features without passing the mode step, so the
         # old migration timer is retired here as well.
         retire_migration_timer()
+        # Hotspots added to a gateway must come back after a reboot (no-op elsewhere).
+        if Path('/etc/tarasec/gateway-hotspot.json').exists():
+            hotspot = subprocess.run(['python3', str(REPO / 'misc/gateway_hotspot.py'), 'refresh'])
+            if hotspot.returncode:
+                print('The gateway hotspot was NOT updated. Retry: sudo python3 '
+                      f"{REPO / 'misc/gateway_hotspot.py'} refresh")
         # Nodes with the two-minute node firewall timer run a root-owned copy of
         # firewall.sh; refresh it so firewall fixes reach the timer (no-op elsewhere).
         if Path('/etc/systemd/system/tarasec-node-firewall.service').exists():
