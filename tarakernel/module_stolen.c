@@ -140,6 +140,10 @@ static int send_udp_json(__be32 daddr, __be16 dport, const char *json)
     return ret;
 }
 
+/* Module-owned queue for retransmit jobs, so unload can drain it before the
+ * module text is freed (jobs on the system workqueue could run after exit). */
+static struct workqueue_struct *tk_fwd_wq;
+
 struct delayed_fwd_job {
     struct work_struct work;
     struct sk_buff *skb;
@@ -179,7 +183,7 @@ static unsigned int sendUdpThreatPackage(__be32 destIp, __be32 sourceIp, __be16 
     //Exchanging threat info happens several places. Search for THREAT_INFO_EXCHANGE
     //Here is about sending extended threat info to new connections (altert is sent by tagging the packet header. The rest in UDP message)
 
-    sprintf(cUdpTagString, "%s %08X:%d^%d^%d^%d^%d^%d^%d^%s", 
+    snprintf(cUdpTagString, sizeof(cUdpTagString), "%s %08X:%d^%d^%d^%d^%d^%d^%d^%s",
             "ELABORATED_THREAT_INFO",       //THREAT_INFO_SEPARATE_MSG
             ntohl(sourceIp), ntohs(sourcePort), 
             pInfection->cTag.version_no, 
@@ -221,6 +225,9 @@ static unsigned int queueRetransmit(struct sk_buff *skb, const struct nf_hook_st
     if (!tcph)
         return NF_ACCEPT;
 
+    if (!tk_fwd_wq)
+        return NF_ACCEPT;   /* fail open */
+
     /* hold original packet */
     job = kzalloc(sizeof(*job), GFP_ATOMIC);
     if (!job)
@@ -235,7 +242,7 @@ static unsigned int queueRetransmit(struct sk_buff *skb, const struct nf_hook_st
     if (job->outdev)
         dev_hold(job->outdev);
 
-    schedule_work(&job->work);
+    queue_work(tk_fwd_wq, &job->work);
     pr_info("tarakernel SENDING: Job for sending original packet scheduled\n");
     return NF_STOLEN;
 }

@@ -126,16 +126,23 @@ static unsigned int module_forwarding_handler(void *priv, struct sk_buff *skb, c
 	//initPacket(pPacket, skb, state);
 	struct _PacketInspection *pPacket = getPacketInfo(priv, skb, state);
 
+	if (!pPacket)
+		return NF_ACCEPT;	//Out of memory or malformed headers: leave it to the IP/TCP stack
+
 	testing("FW", pPacket);
 
 	if (pPacket->ip_header->protocol != IPPROTO_TCP)
-		return NF_ACCEPT;	//260320 - not sure about this......
+	{
+		checkFree(pPacket, false);	//Was leaked on every forwarded non-TCP packet
+		return NF_ACCEPT;
+	}
 
 	struct _InfectionSpecification *pInfected = isInfected(pPacket->ip_header->saddr);	//Check if packet is from infected unit in my subnet
 
 	if (pPacket->dPort == pSetup->nAdminSshPort && pInfected && pInfected->nSeverity > pSetup->nBlockSshThreshold)
 	{
 		pr_info("tarakernel: FW: Dropping traffic from infected unit to protected SSH port %u %s:%d -> %s:%d (severity/threshold: %d/%d)\n", pSetup->nAdminSshPort, pPacket->cSourceIp, pPacket->sPort, pPacket->cDestIp, pPacket->dPort, pInfected->nSeverity, pSetup->nBlockSshThreshold);
+		checkFree(pPacket, false);
 		return NF_DROP;
 	}
 
@@ -187,13 +194,20 @@ static unsigned int module_forwarding_handler(void *priv, struct sk_buff *skb, c
 
 		#endif
 
-		checkFree(pPacket, nRetval != NF_ACCEPT /*bLeavingPostRouting*/);
+		/* After NF_STOLEN the skb belongs to the retransmit worker and may
+		 * already be freed: read nothing from it (the header pointers in
+		 * pPacket point into the skb), and don't let checkFree() touch it. */
+		if (nRetval != NF_STOLEN)
+		{
+			//ØT - need to check why unable to get the tag...
+			union _TagUnion cUnion;
+			cUnion.nTag = pPacket->tcp_header->urg_ptr;
+			tk_debug(3, "FW: outbound tag %pI4:%d -> %pI4:%d tag=%u severity=%u packet_tag=%u\n",
+				&pPacket->ip_header->saddr, pPacket->sPort, &pPacket->ip_header->daddr, pPacket->dPort, cUnion.nTag, cUnion.cTag.presumed_infected, pPacket->nTag);
+		}
 
-		//ØT - need to check why unable to get the tag...
-		union _TagUnion cUnion;
-		cUnion.nTag = pPacket->tcp_header->urg_ptr;
-		tk_debug(3, "FW: outbound tag %pI4:%d -> %pI4:%d tag=%u severity=%u packet_tag=%u\n", 
-			&pPacket->ip_header->saddr, pPacket->sPort, &pPacket->ip_header->daddr, pPacket->dPort, cUnion.nTag, cUnion.cTag.presumed_infected, pPacket->nTag);
+		//Freed after the last use of pPacket (was freed before the debug output above)
+		checkFree(pPacket, nRetval != NF_ACCEPT && nRetval != NF_STOLEN /*bLeavingPostRouting*/);
 
 		return nRetval;
 	}
@@ -221,11 +235,11 @@ static unsigned int module_forwarding_handler(void *priv, struct sk_buff *skb, c
 			pPacket->tcp_header->urg_ptr = 0;  //Remove the tag when forwarded to subnet.. This is confidential information..
 			pPacket->tcp_header->urg = 0;		//260318 This may have been forgotten elsewhere....
 	    	//recalcChecksum(pPacket);	//ØT 260318 - Seems like lots of packets get lost with this enabled...
-			checkFree(pPacket, false /*bLeavingPostRouting*/);
 		}
-		else	
+		else
 			pr_info("tarakernel: Keeping tag!\n");
 
+		checkFree(pPacket, false /*bLeavingPostRouting*/);	//Was only freed when the tag was cleared
 		return NF_ACCEPT;
 	}	    
 
@@ -259,6 +273,7 @@ static unsigned int module_forwarding_handler(void *priv, struct sk_buff *skb, c
 		if (!bPortForwarded && pSetup->cShowInstructions.bits.showForwardNonPartner)
 			if (!dropFromLogging(pPacket))
 				pr_info("tarakernel: FW Forward (to or from non-partner) %s:%d->%s:%d\n", pPacket->cSourceIp, pPacket->sPort, pPacket->cDestIp, pPacket->dPort);///%s\n", ipFrom, ipTo);
+		checkFree(pPacket, false);	//Was leaked on every forwarded non-partner packet
 		return NF_ACCEPT;
 	}
 
@@ -281,7 +296,8 @@ static unsigned int module_forwarding_handler(void *priv, struct sk_buff *skb, c
 		if (!dropFromLogging(pPacket))
 			pr_info("tarakernel: ********* Shouldn't get here (forwarding between two unknown addresses?) - most likely wrong IP or partner setup) - (%s -> %s while I'm %s)\n", pPacket->cSourceIp, pPacket->cDestIp, pSetup->c100);
     }
-        
+
+	checkFree(pPacket, false);
 	return NF_ACCEPT;
 }
 

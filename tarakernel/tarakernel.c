@@ -86,7 +86,7 @@ MODULE_PARM_DESC(demo5_pause_until, "Demo 5 tagging pause UTC expiry; root only,
 void warn(char *lpMsg);
 int isprintable(char ch);
 //int packetInterpreter(void *priv, struct sk_buff *skb, const struct nf_hook_state *state);
-void initPacket(struct _PacketInspection *pPacket, struct sk_buff *skb, const struct nf_hook_state *state, bool bSetupOwned);
+int initPacket(struct _PacketInspection *pPacket, struct sk_buff *skb, const struct nf_hook_state *state, bool bSetupOwned);
 struct _PacketInspection *getPacketInfo(void *priv, struct sk_buff *skb, const struct nf_hook_state *state);
 void checkFree(struct _PacketInspection *pPacket, bool bLeavingPostRouting);
 int isRequestForThreatElaboration(char *lpPayload,  struct iphdr *iph, struct udphdr *udph);
@@ -94,7 +94,6 @@ struct _Remote_infection *initElaboratedThreatInfo(struct _PacketInspection *pPa
 __be32 hexstr_to_ip(const char *str);
 
 
-void getTcpPayload(struct sk_buff *skb, char *lpBuffer, u32 nBufSize);
 void sendMessage(int pid, char *msg);
 void sendMessage2(int pid, char *lpReply);
 void checkRequestForStatus(int pid, char *lpPayload);  //module_status.c
@@ -206,11 +205,9 @@ MODULE_PARM_DESC(debug_level,
 #define NETLINK_USER 31
 
 void warn(char *lpMsg){
-	char* lpBuff = NULL;
-	lpBuff = kmalloc(255 * sizeof(char), GFP_KERNEL);
-	sprintf(lpBuff, "tarakernel (ver %d): %s", DEBUG_VERSION, lpMsg);
-	printk(KERN_DEBUG "%s", lpBuff); 
-	kfree(lpBuff);
+	/* Previously sprintf'd an unbounded message into an unchecked 255-byte
+	 * kmalloc; printk can format it directly. */
+	printk(KERN_DEBUG "tarakernel (ver %d): %s", DEBUG_VERSION, lpMsg);
 }
 
 void sendMessage(int pid, char *msg)
@@ -227,8 +224,13 @@ void sendMessage(int pid, char *msg)
 		return;
   	} 
 	nlh=nlmsg_put(skb_out,0,0,NLMSG_DONE,msg_size,0);  
+	if (!nlh)
+	{
+		kfree_skb(skb_out);
+		return;
+	}
 	NETLINK_CB(skb_out).dst_group = 0; /* not in mcast group */
-  	strncpy(nlmsg_data(nlh),msg,msg_size);
+	memcpy(nlmsg_data(nlh),msg,msg_size);
 
 	res=nlmsg_unicast(pSetup->nl_sk,skb_out,pid);
 
@@ -331,14 +333,62 @@ int udpMsgFromSender(char *lpPayload)
 	return 0;
 }
 
+/* Largest netlink payload accepted from taralink. Configuration batches are
+ * well below this; anything larger is rejected rather than parsed. */
+#define TK_NL_MAX_PAYLOAD (64 * 1024)
+
+static void handle_nl_payload(struct nlmsghdr *nlhead, char *lpPayload);
+
 static void hello_nl_recv_msg(struct sk_buff *skb)
 {
-        //The idea here is that taralink manages the traffic by directing tarakernel on what to do. (lpPayload will hold the instructions)
+	/*
+	 * Netlink unicast to a kernel socket is permitted for any local process,
+	 * so the sender must be authorised here: only a process with
+	 * CAP_NET_ADMIN (taralink runs as root) may reconfigure the firewall.
+	 * The message length is validated against the skb, and the payload is
+	 * parsed from a private NUL-terminated copy: taralink does not always
+	 * send a terminating NUL (no padding when strlen is a multiple of 4),
+	 * and the configuration parser modifies the string in place.
+	 */
 	struct nlmsghdr *nlhead;
-	char cReply[100], *lpPayload, *lpConfigPrefix;
-		
-	nlhead = (struct nlmsghdr*)skb->data;    //nlhead message comes from skb's data... (sk_buff: unsigned char *data)
-	lpPayload = (char*)nlmsg_data(nlhead);    
+	int payload_len;
+	char *lpPayload;
+
+	if (!pSetup)
+		return;
+
+	if (!netlink_capable(skb, CAP_NET_ADMIN)) {
+		pr_warn_ratelimited("tarakernel: rejected netlink message from unprivileged sender\n");
+		return;
+	}
+
+	if (skb->len < NLMSG_HDRLEN)
+		return;
+
+	nlhead = nlmsg_hdr(skb);
+	if (nlhead->nlmsg_len < NLMSG_HDRLEN || nlhead->nlmsg_len > skb->len)
+		return;
+
+	payload_len = nlmsg_len(nlhead);
+	if (payload_len <= 0 || payload_len > TK_NL_MAX_PAYLOAD) {
+		pr_warn_ratelimited("tarakernel: rejected netlink message with payload length %d\n", payload_len);
+		return;
+	}
+
+	lpPayload = kmalloc(payload_len + 1, GFP_KERNEL);
+	if (!lpPayload)
+		return;
+	memcpy(lpPayload, nlmsg_data(nlhead), payload_len);
+	lpPayload[payload_len] = '\0';
+
+	handle_nl_payload(nlhead, lpPayload);
+	kfree(lpPayload);
+}
+
+static void handle_nl_payload(struct nlmsghdr *nlhead, char *lpPayload)
+{
+        //The idea here is that taralink manages the traffic by directing tarakernel on what to do. (lpPayload will hold the instructions)
+	char cReply[100], *lpConfigPrefix;
 
 	if (!pSetup->taralink_pid)
 		pSetup->taralink_pid = nlhead->nlmsg_pid;
@@ -463,131 +513,152 @@ static void my_timer_cb(struct timer_list *t)
 }
 
 
-static int __init tarakernel_init(void) 
+/* Allocate, fill in and register one IPv4 netfilter hook. On failure *ppOps
+ * is left NULL so tk_unregister_hooks() skips it. */
+static int tk_register_hook(struct nf_hook_ops **ppOps, nf_hookfn *fn,
+			    unsigned int hooknum, int priority)
 {
-    //doPointerTest();  //See module_pointer_list.c
-    //return 0;
+	struct nf_hook_ops *ops;
+	int ret;
+
+	ops = kzalloc(sizeof(*ops), GFP_KERNEL);
+	if (!ops)
+		return -ENOMEM;
+
+	ops->hook = fn;
+	ops->hooknum = hooknum;
+	ops->pf = NFPROTO_IPV4;
+	ops->priority = priority;
+
+	ret = nf_register_net_hook(&init_net, ops);
+	if (ret) {
+		kfree(ops);
+		return ret;
+	}
+	*ppOps = ops;
+	return 0;
+}
+
+static void tk_unregister_hook(struct nf_hook_ops **ppOps)
+{
+	if (*ppOps) {
+		nf_unregister_net_hook(&init_net, *ppOps);
+		kfree(*ppOps);
+		*ppOps = NULL;
+	}
+}
+
+/* nf_unregister_net_hook() waits for in-flight hook calls, so after this no
+ * hook can run (or re-arm the timer through scheduleImmediateTrafficReport). */
+static void tk_unregister_hooks(void)
+{
+	tk_unregister_hook(&pSetup->nf_FORWARDING_hook_ops);
+	tk_unregister_hook(&pSetup->nf_POST_ROUTING_hook_ops);
+	tk_unregister_hook(&pSetup->nf_PRE_ROUTING_hook_ops);
+}
+
+static int __init tarakernel_init(void)
+{
+	struct netlink_kernel_cfg cfg = {
+		.input = hello_nl_recv_msg,
+	};
+	int ret;
 
     pr_info("tarakernel: Started (version %d). Start taralink to send configuration.\n", C_VERSION);
-	
-	if (!configuration_init())		//defined in module_configuration.c;
-		pr_info("tarakernel: ****** ERROR ***** configuration_init() returned false\n");
-		//return -1;
-	
-	if (1) 	//Do testing here after pSetup is initialized
-	{
-		//pr_info("tarakernel: ******** DEBUGGING (not initializing) **************");
-		//Set up a timer
-		timer_setup(&my_timer, my_timer_cb, 0);
-    	mod_timer(&my_timer, jiffies + msecs_to_jiffies(5 * 1000));	// fire once after 1 second 
 
-    	printk(KERN_INFO "tarakernel: timer armed\n");
-		//return 0;
+	if (!configuration_init() || !pSetup)		//defined in module_configuration.c;
+	{
+		pr_err("tarakernel: configuration_init() failed\n");
+		ret = -ENOMEM;
+		goto err_setup;
 	}
+
+	tk_fwd_wq = alloc_workqueue("tarakernel_fwd", WQ_UNBOUND, 0);	//module_stolen.c
+	if (!tk_fwd_wq)
+	{
+		ret = -ENOMEM;
+		goto err_setup;
+	}
+
+	/* Timer is set up (not armed) before anything that can call mod_timer:
+	 * the netlink handler and the hooks may schedule an immediate report. */
+	timer_setup(&my_timer, my_timer_cb, 0);
 
 	if (SYSTEM_OPERATION_LEVEL > 1) //Without this there's nothing
 	{
-		struct netlink_kernel_cfg cfg = {
-    			.input = hello_nl_recv_msg,
-		};
-
        	//Create socket and register call back funciton (hello_nl_recv_msg) for receiving messages from user space program (taralink)
-		printk(KERN_INFO "tarakernel: NETLINK_USER=%d\n", NETLINK_USER);		
-		printk(KERN_INFO "tarakernel: calling netlink_kernel_create()\n");
 		pSetup->nl_sk = netlink_kernel_create(&init_net, NETLINK_USER, &cfg);
 
 		if(!pSetup->nl_sk)
 		{
-			printk(KERN_ALERT "tarakernel: ************* Error creating socket.\n");
-			return -10;
+			pr_alert("tarakernel: error creating netlink socket %d\n", NETLINK_USER);
+			ret = -ENOMEM;
+			goto err_wq;
 		}
-		printk(KERN_INFO "tarakernel: netlink_kernel_create() succeeded.\n");
 	}
 
-	//******* Register PRE ROUTING hook ****************
-	if (SYSTEM_OPERATION_LEVEL > 5) //Not really needed
+	if (SYSTEM_OPERATION_LEVEL > 5)
 	{
-		pSetup->nf_PRE_ROUTING_hook_ops = (struct nf_hook_ops*)kcalloc(1, sizeof(struct nf_hook_ops), GFP_KERNEL);
-		if (pSetup->nf_PRE_ROUTING_hook_ops != NULL) 
-		{
-			pSetup->nf_PRE_ROUTING_hook_ops->hook = (nf_hookfn*)module_ip4_pre_routing_handler;//nf_blockipaddr_handler;
-			pSetup->nf_PRE_ROUTING_hook_ops->hooknum = NF_INET_PRE_ROUTING;
-			pSetup->nf_PRE_ROUTING_hook_ops->pf = NFPROTO_IPV4;
-			pSetup->nf_PRE_ROUTING_hook_ops->priority = NF_IP_PRI_CONNTRACK + 1; //NF_IP_PRI_FIRST;	NOTE! Start it after CONNTRACK is attached to the queue
+		//NOTE! PRE_ROUTING runs after CONNTRACK is attached to the packet
+		ret = tk_register_hook(&pSetup->nf_PRE_ROUTING_hook_ops, module_ip4_pre_routing_handler,
+				       NF_INET_PRE_ROUTING, NF_IP_PRI_CONNTRACK + 1);
+		if (ret)
+			goto err_hooks;
 
-			nf_register_net_hook(&init_net, pSetup->nf_PRE_ROUTING_hook_ops);
-		}
+		ret = tk_register_hook(&pSetup->nf_POST_ROUTING_hook_ops, module_ip4_post_routing_handler,
+				       NF_INET_POST_ROUTING, NF_IP_PRI_FIRST);
+		if (ret)
+			goto err_hooks;
 	}
 
-	//******* Register POST ROUTING hook ****************
-	if (SYSTEM_OPERATION_LEVEL > 5) //Not really needed
-	{
-		pSetup->nf_POST_ROUTING_hook_ops = (struct nf_hook_ops*)kcalloc(1, sizeof(struct nf_hook_ops), GFP_KERNEL);
-		if (pSetup->nf_POST_ROUTING_hook_ops != NULL) 
-		{
-			pSetup->nf_POST_ROUTING_hook_ops->hook = (nf_hookfn*)module_ip4_post_routing_handler;//nf_blockipaddr_handler;
-			pSetup->nf_POST_ROUTING_hook_ops->hooknum = NF_INET_POST_ROUTING;
-			pSetup->nf_POST_ROUTING_hook_ops->pf = NFPROTO_IPV4;
-			pSetup->nf_POST_ROUTING_hook_ops->priority = NF_IP_PRI_FIRST;
-
-			nf_register_net_hook(&init_net, pSetup->nf_POST_ROUTING_hook_ops);
-		}
-	}
-
-	//******* Register FORWARDING hook ****************
-	
 	if (SYSTEM_OPERATION_LEVEL > 2) //This is a main function
 	{
-		pSetup->nf_FORWARDING_hook_ops = (struct nf_hook_ops*)kcalloc(1, sizeof(struct nf_hook_ops), GFP_KERNEL);
-		if (pSetup->nf_FORWARDING_hook_ops != NULL) 
-		{
-			pSetup->nf_FORWARDING_hook_ops->hook = (nf_hookfn*)module_forwarding_handler;//nf_blockipaddr_handler;
-			pSetup->nf_FORWARDING_hook_ops->hooknum = NF_INET_FORWARD;
-			pSetup->nf_FORWARDING_hook_ops->pf = NFPROTO_IPV4;
-			pSetup->nf_FORWARDING_hook_ops->priority = NF_IP_PRI_FIRST + 1;
-
-			nf_register_net_hook(&init_net, pSetup->nf_FORWARDING_hook_ops);
-		}
+		ret = tk_register_hook(&pSetup->nf_FORWARDING_hook_ops, module_forwarding_handler,
+				       NF_INET_FORWARD, NF_IP_PRI_FIRST + 1);
+		if (ret)
+			goto err_hooks;
 	}
-	warn("tarakernel: Netfilter hooks registered\n");
+	pr_info("tarakernel: Netfilter hooks registered\n");
 
-	/*
-	//Set up a timer
-	timer_setup(&my_timer, my_timer_cb, 0);
-    mod_timer(&my_timer, jiffies + msecs_to_jiffies(TIMER_SECONDS * 3 * 1000));	// 3 times normal in the start.. (in case debugging)
-    pr_info("tarakernel: timer armed\n");
-	*/
-    pr_info("tarakernel: Timer disabled for now..\n");	//NOTE! Timer is for now handled by timer in taralink requesting.. Better try move it here.
-
+	mod_timer(&my_timer, jiffies + msecs_to_jiffies(5 * 1000));
 	return 0;
+
+err_hooks:
+	pr_err("tarakernel: failed to register netfilter hook: %d\n", ret);
+	tk_unregister_hooks();
+	if (pSetup->nl_sk)
+		netlink_kernel_release(pSetup->nl_sk);
+err_wq:
+	timer_shutdown_sync(&my_timer);
+	destroy_workqueue(tk_fwd_wq);
+	tk_fwd_wq = NULL;
+err_setup:
+	kfree(pSetup);
+	pSetup = NULL;
+	return ret;
 }
 
-static void __exit tarakernel_exit(void) 
+static void __exit tarakernel_exit(void)
 {
     pr_warn("tarakernel: exit start\n");
 
-   	timer_delete_sync(&my_timer);
+	/* Order matters: hooks first (they can re-arm the timer and queue
+	 * retransmits), then the timer (its callback uses the netlink socket),
+	 * then the retransmit queue, then the socket. */
+	tk_unregister_hooks();
+	timer_shutdown_sync(&my_timer);
 
-	if (pSetup->nf_PRE_ROUTING_hook_ops != NULL) {
-		nf_unregister_net_hook(&init_net, pSetup->nf_PRE_ROUTING_hook_ops);
-		kfree(pSetup->nf_PRE_ROUTING_hook_ops);
-	}
-    if (pSetup->nf_POST_ROUTING_hook_ops != NULL) {
-		nf_unregister_net_hook(&init_net, pSetup->nf_POST_ROUTING_hook_ops);
-		kfree(pSetup->nf_POST_ROUTING_hook_ops);
-	}
-	if (pSetup->nf_FORWARDING_hook_ops != NULL) {
-		nf_unregister_net_hook(&init_net, pSetup->nf_FORWARDING_hook_ops);
-		kfree(pSetup->nf_FORWARDING_hook_ops);
-	}
+	if (tk_fwd_wq)
+		destroy_workqueue(tk_fwd_wq);	//Drains pending retransmit jobs
 
 	if (pSetup->nl_sk)
 		netlink_kernel_release(pSetup->nl_sk);
+	pSetup->nl_sk = NULL;
 
-    printk(KERN_INFO "tarakernel: Tarakernel stopped.\n");
-	netlink_kernel_release(pSetup->nl_sk);
+	/* Configuration lists are not freed yet (see releaseConfiguration()). */
+	kfree(pSetup);
+	pSetup = NULL;
 
-    // timer: safe teardown when unloading 
     pr_warn("tarakernel: exit done\n");
 }
 
