@@ -113,5 +113,96 @@ class PortalStatusTest(unittest.TestCase):
         self.assertEqual(self.status(1), (1, 1))
 
 
+
+class RebootTest(unittest.TestCase):
+    """A hotspot in use comes back after a reboot; one that was rolled back stays off."""
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.conf, self.tool, self.ready, self.unit = (root / n for n in ('conf', 'tool', 'ready', 'unit'))
+        self.conf.write_text(g.json.dumps(AUDI))
+        os.utime(self.conf, (1000, 1000))
+        self.tool.write_text('old tool')
+        self.unit.write_text('old unit')
+        self.enabled = self.active = self.trial_timer = False
+        self.last_up, self.calls = '9000', []
+        for name, value in dict(CONF=self.conf, TOOL=str(self.tool), READY=self.ready,
+                                SERVICE_FILE=self.unit, run=self.run_command).items():
+            p = patch.object(g, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_command(self, *args, check=True, **_):
+        code, out = 0, ''
+        if args[1:2] == ('is-enabled',):
+            code = 0 if self.enabled else 1
+        elif args[1:2] == ('is-active',):
+            code = 0 if (self.trial_timer if args[-1].endswith('.timer') else self.active) else 3
+        elif args[0] == 'nmcli':
+            out = self.last_up + '\n'
+        else:
+            self.calls.append(args)
+            if args[0] == 'install':
+                self.tool.write_text(Path(args[-2]).read_text())
+        return subprocess.CompletedProcess(args, code, out)
+
+    def did(self, verb):
+        return [c for c in self.calls if c[:2] == ('systemctl', verb)]
+
+    def test_running_hotspot_enables_itself(self):
+        g.survive_reboot()
+        self.assertEqual(self.did('enable'), [('systemctl', 'enable', g.UNIT, g.DNS)])
+
+    def test_unconfirmed_trial_does_not_enable_itself(self):
+        self.ready.touch()
+        g.survive_reboot()
+        self.ready.unlink()
+        self.trial_timer = True
+        g.survive_reboot()
+        self.assertEqual(self.calls, [])
+
+    def test_upgrade_brings_back_a_hotspot_lost_in_a_reboot(self):
+        g.refresh()
+        self.assertTrue(self.did('enable'))
+        self.assertEqual(self.did('start'), [('systemctl', 'start', '--no-block', g.UNIT)])
+        self.assertIn('def survive_reboot', self.tool.read_text())
+        self.assertEqual(self.unit.read_text(), g.SERVICE)
+
+    def test_upgrade_does_so_only_once(self):
+        g.refresh()
+        self.calls.clear()
+        g.refresh()  # The owner has rolled it back since: enabled is still False.
+        self.assertFalse(self.did('enable') or self.did('start') or self.did('disable'))
+
+    def test_running_hotspot_is_enabled_but_not_restarted(self):
+        self.active = True
+        g.refresh()
+        self.assertTrue(self.did('enable'))
+        self.assertFalse(self.did('start'))
+
+    def test_hotspot_never_used_after_its_trial_stays_off_without_a_fault(self):
+        for self.last_up in ('0', '1500', ''):
+            self.tool.write_text('old tool')
+            self.calls.clear()
+            g.refresh()
+            self.assertFalse(self.did('enable') or self.did('start'))
+            self.assertTrue(self.did('disable') and self.did('reset-failed'))
+
+    def test_enabled_hotspot_only_gets_the_new_tool(self):
+        self.enabled = True
+        g.refresh()
+        self.assertFalse(self.did('enable') or self.did('start') or self.did('disable'))
+        self.assertIn('def survive_reboot', self.tool.read_text())
+
+    def test_nothing_happens_during_a_trial_or_without_a_hotspot(self):
+        self.ready.touch()
+        g.refresh()
+        self.ready.unlink()
+        self.conf.unlink()
+        g.refresh()
+        self.assertEqual(self.calls, [])
+
+
 if __name__ == '__main__':
     unittest.main()

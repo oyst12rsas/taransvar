@@ -34,7 +34,7 @@ Within five minutes of the completion message, verify a second SSH login and con
 sudo tarasec-gateway-hotspot confirm
 ```
 
-Confirmation enables the service for boot. The profile itself never autoconnects. Verify a controlled reboot with console access before relying on it. The guard starts the AP before openNDS. If the adapter is missing or startup fails, troubleshoot from the console.
+Confirmation enables the service for boot. A hotspot started outside a trial (`sudo systemctl start tarasec-gateway-hotspot`) also enables itself once its health check passes, so every hotspot in use survives a reboot. Only `rollback`, or disabling the service, keeps it off. The normal upgrade updates the installed tool. The first time, it also switches a hotspot back on that was in use after its trial and was lost in a reboot. The profile itself never autoconnects. Verify a controlled reboot with console access before relying on it. The guard starts the AP before openNDS. If the adapter is missing or startup fails, troubleshoot from the console.
 
 ## Stop guest access
 
@@ -43,4 +43,4 @@ sudo tarasec-gateway-hotspot rollback
 sudo journalctl -u tarasec-gateway-hotspot -u opennds -n 80 --no-pager
 ```
 
-The stop path closes forwarding, takes down the named Wi-Fi profile and removes the two tagged INPUT exceptions. The closed nftables guard, profile, portal services, database updates, configuration and packages remain for inspection. It does not restore the host firewall or undo Apache or database changes. Do not manually activate the profile. Resolve errors and review retained state before retrying.
+Rollback also keeps the hotspot and its DNS service off after a reboot. The stop path closes forwarding, takes down the named Wi-Fi profile and removes the two tagged INPUT exceptions. The closed nftables guard, profile, portal services, database updates, configuration and packages remain for inspection. It does not restore the host firewall or undo Apache or database changes. Do not manually activate the profile. Resolve errors and review retained state before retrying.
