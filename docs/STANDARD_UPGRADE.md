@@ -529,8 +529,10 @@ need a reviewed typed adapter; unknown IDs are flagged for manual installation.
 `tarakernel` is `ready`: both the daily and the manual upgrade install it, first on
 the test units and on the fleet after promotion. A new module is compiled before the
 old one is replaced, and missing build packages are installed. The loaded module is
-not replaced and the unit is not rebooted: **the new build runs from the next
-reboot**, so reboot a test unit before promoting a module change. A module that
+not replaced by the upgrade: **the new build runs from the next reboot**. After the
+upgrade the operations agent sees that an older module is running and raises the
+normal `reboot-required` request, so Demo and Production units reboot when quiet and
+other units show that a reboot is needed. A module that
 cannot be built fails the unit's upgrade but does not stop the other components.
 To keep a unit's module as it is, exclude `tarakernel` in its upgrade policy.
 An unchanged, verified working component is not reinstalled. The controller uses

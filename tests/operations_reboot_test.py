@@ -1,13 +1,15 @@
+import fcntl
 import json
 import os
 import re
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1] / 'misc'))
-from operations_reboot import inspect, maintain, permission, functional_receipt, boot_evidence
+from operations_reboot import inspect, maintain, permission, functional_receipt, boot_evidence, request_module_reboot, upgrade_running
 from operations_agent import quiet
 
 
@@ -87,6 +89,12 @@ class RebootTests(unittest.TestCase):
         self.assertTrue(self.saved[0]['reboot_pending'])
         self.assertEqual(self.saved[0]['reboots'], [1000])
         self.assertEqual(self.saved[0]['reboot_checkpoint']['target_kernel'], self.kernel)
+
+    def test_running_upgrade_blocks_the_reboot(self):
+        with patch('operations_reboot.upgrade_running', return_value=True):
+            self.assertFalse(self.tick())
+        self.assertIn('upgrade_in_progress', self.state['reboot']['blockers'])
+        self.assertNotIn(['systemctl', 'reboot'], self.calls)
 
     def test_no_marker_never_reboots(self):
         (self.root / 'var/run/reboot-required').unlink()
@@ -351,6 +359,67 @@ class RebootTests(unittest.TestCase):
         self.assertEqual(permission(self.policy, {'command_pending': {'argv': []}}, 1000),
                          'interrupted_command_requires_reconciliation')
         self.assertEqual(permission(dict(self.policy, max_reboots_per_day=True), {}, 1000), 'invalid_reboot_limit')
+
+
+class ModuleRebootTest(unittest.TestCase):
+    """An upgraded tarakernel runs only after a reboot, so its installation requests one."""
+    MODULE = 'lib/modules/k/updates/dkms/tarakernel.ko.zst'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name, text in {'sys/module/tarakernel/srcversion': 'AAA1\n', 'proc/uptime': '1000.0 1.0',
+                           self.MODULE: '', 'var/run/x': '', 'var/lib/tarasec/upgrade/upgrade.lock': ''}.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+        self.installed(age=10)
+        self.source, self.code = 'BBB2', 0
+        self.marker = self.root / 'var/run/reboot-required'
+
+    def installed(self, age):
+        stamp = time.time() - age
+        os.utime(self.root / self.MODULE, (stamp, stamp))
+
+    def run_(self, argv, timeout):
+        return dict(exit_code=self.code, output=('/' + self.MODULE if '-n' in argv else self.source) + '\n')
+
+    def request(self):
+        return request_module_reboot(self.run_, self.root, wait=0)
+
+    def test_newer_installed_module_requests_one_reboot(self):
+        self.assertTrue(self.request())
+        self.assertTrue(self.marker.exists())
+        self.assertEqual((self.root / 'var/run/reboot-required.pkgs').read_text(), 'tarakernel\n')
+        self.assertFalse(self.request())
+
+    def test_running_the_installed_module_requests_nothing(self):
+        self.source = 'AAA1'
+        self.assertFalse(self.request())
+        self.assertFalse(self.marker.exists())
+
+    def test_module_a_reboot_already_failed_to_load_does_not_loop(self):
+        self.installed(age=5000)
+        self.assertFalse(self.request())
+        self.assertFalse(self.marker.exists())
+
+    def test_unknown_or_unloaded_module_requests_nothing(self):
+        self.code = 1
+        self.assertFalse(self.request())
+        self.code, self.source = 0, ''
+        self.assertFalse(self.request())
+        self.source = 'BBB2'
+        (self.root / 'sys/module/tarakernel/srcversion').unlink()
+        self.assertFalse(self.request())
+        self.assertFalse(self.marker.exists())
+
+    def test_waits_for_a_running_upgrade(self):
+        with (self.root / 'var/lib/tarasec/upgrade/upgrade.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertTrue(upgrade_running(self.root, 0))
+            self.assertFalse(self.request())
+            self.assertFalse(self.marker.exists())
+        self.assertTrue(self.request())
 
 
 class ReceiptTest(unittest.TestCase):
