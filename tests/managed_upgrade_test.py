@@ -93,6 +93,28 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(fleet,['runtime']);self.assertIn(dict(component='operations',state='being_tested'),skipped)
         test,_=m.feature_plan(self.policy,self.release,'canary')
         self.assertIn('operations',test);self.assertNotIn('tarakernel',test)
+    def test_the_shipped_release_installs_tarakernel_on_the_fleet(self):
+        release=json.loads((Path(__file__).resolve().parents[1]/'release.json').read_text())
+        for cohort in ('canary','fleet','manual'):
+            self.assertIn('tarakernel',m.feature_plan(self.policy,release,cohort)[0])
+        excluded=dict(self.policy,excluded_features=['tarakernel'])
+        self.assertNotIn('tarakernel',m.feature_plan(excluded,release)[0])
+    def test_kernel_build_prerequisites_are_pending_and_build_errors_are_failures(self):
+        u=types.SimpleNamespace(REPO=self.root)
+        with patch.object(m,'run',side_effect=m.subprocess.CalledProcessError(3,['bash'])), self.assertRaises(m.Prerequisite):
+            m.apply_component('tarakernel',u,self.policy,self.root)
+        with patch.object(m,'run',side_effect=m.subprocess.CalledProcessError(1,['bash'])), self.assertRaises(m.subprocess.CalledProcessError):
+            m.apply_component('tarakernel',u,self.policy,self.root)
+    def test_a_kernel_module_that_does_not_build_does_not_stop_other_updates(self):
+        self.release['managed_tasks']['tarakernel']='ready';self.write_release();u=self.fake_standard()
+        installed=set()
+        def apply(name,*args):
+            if name=='tarakernel': raise m.subprocess.CalledProcessError(1,['bash','install_tarakernel_dkms.sh'])
+            installed.add(name)
+        with patch.dict(sys.modules,standard_upgrade=u),patch.object(m,'STATE',self.root/'state.json'),patch.object(m,'INSTALL',self.root/'not-installed'),patch.object(m,'record'),patch.object(m,'healthy',side_effect=lambda name,*args:name in installed),patch.object(m,'apply_component',side_effect=apply):
+            result=m.converge(self.policy,'a'*40,1,self.root,'fleet')
+        self.assertEqual(installed,{'runtime'})
+        self.assertEqual(([f['component'] for f in result['failed']],result['status']),(['tarakernel'],'failed'))
     def test_a_declined_database_step_is_still_applied(self):
         # A unit enrolled after its owner once said Never to the database step kept
         # getting new Gatekeeper pages without the columns they query (Audi, 2026-12-17).

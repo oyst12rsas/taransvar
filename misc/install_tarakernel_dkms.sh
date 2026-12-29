@@ -33,14 +33,27 @@ fi
 version=1.0
 source_dir="/usr/src/tarakernel-${version}"
 
-command -v dkms >/dev/null || { echo "Install dkms first" >&2; exit 1; }
-command -v make >/dev/null || { echo "Install build-essential first" >&2; exit 1; }
-for target in "$kernel" "$next_kernel"; do
-    test -f "/lib/modules/${target}/build/Makefile" || {
-        echo "Install matching headers for ${target} before continuing" >&2
-        exit 1
-    }
-done
+# Exit code for a missing prerequisite; the managed upgrade reports it as pending, not failed.
+PREREQUISITE=3
+missing_packages() {
+    local target
+    command -v dkms >/dev/null || echo dkms
+    { command -v make && command -v gcc; } >/dev/null || echo build-essential
+    for target in "$kernel" "$next_kernel"; do
+        test -f "/lib/modules/${target}/build/Makefile" || echo "linux-headers-${target}"
+    done | sort -u
+}
+missing="$(missing_packages)"
+if [[ -n "$missing" ]] && (( managed_upgrade )) && command -v apt-get >/dev/null; then
+    echo "Installing what the module build needs: ${missing//$'\n'/ }"
+    # shellcheck disable=SC2086
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends $missing || true
+    missing="$(missing_packages)"
+fi
+if [[ -n "$missing" ]]; then
+    echo "Install first: ${missing//$'\n'/ }" >&2
+    exit "$PREREQUISITE"
+fi
 
 # Build output left in the source tree (by an in-place make) is not a different source.
 source_differs() {
@@ -51,7 +64,32 @@ source_differs() {
     return 0
 }
 
+# Compile the release source in a scratch directory first, so that a module that
+# does not build never replaces one that works.
+verify_build() {
+    local target scratch
+    for target in "$kernel" "$next_kernel"; do
+        scratch="$(mktemp -d)"
+        cp -a "$repo_root/tarakernel/." "$scratch/"
+        if ! make -C "$scratch" KVER="$target" clean all >"$scratch/build.log" 2>&1; then
+            tail -n 20 "$scratch/build.log" >&2
+            rm -rf "$scratch"
+            echo "tarakernel does not build for $target; the installed module was not changed." >&2
+            return 1
+        fi
+        rm -rf "$scratch"
+    done
+}
+
+# Kernels that have a tarakernel DKMS module now ("tarakernel/V, K, arch: installed").
+kernels_with_module() {
+    local listing
+    listing="$(dkms status -m tarakernel -v "$version" 2>/dev/null || true)"
+    sed -n 's|^tarakernel/[^,]*, \([^,]*\), [^:]*: installed.*|\1|p' <<<"$listing"
+}
+
 old_source_backup=""
+previous_kernels=()
 restore_old_source() {
     # Called only on failure after replacing a stale source: put the previous
     # registered source and its modules back, so a reboot still finds a module.
@@ -62,8 +100,10 @@ restore_old_source() {
         rm -rf "$source_dir"
         cp -a "$old_source_backup" "$source_dir"
         dkms add -m tarakernel -v "$version" >/dev/null 2>&1 || true
-        dkms install -m tarakernel -v "$version" -k "$kernel" >/dev/null 2>&1 || \
-            echo "Previous module could not be reinstalled; the loaded module keeps running until reboot." >&2
+        for target in "${previous_kernels[@]}"; do
+            dkms install --force -m tarakernel -v "$version" -k "$target" >/dev/null 2>&1 || \
+                echo "Previous module could not be reinstalled for $target; the loaded module keeps running until reboot." >&2
+        done
     fi
     exit "$status"
 }
@@ -76,6 +116,8 @@ install_source() {
 
 if test -e "$source_dir"; then
     if source_differs; then
+        verify_build
+        mapfile -t previous_kernels < <(kernels_with_module)
         # Same DKMS version, different source (an older checkout registered it).
         # Keep a copy, re-register the release source, and roll back on failure.
         old_source_backup="/var/lib/tarasec/upgrade/backups/dkms-source-$(date -u +%Y%m%dT%H%M%SZ)/tarakernel-${version}"
@@ -149,6 +191,14 @@ done
 
 # The module is verified: later steps must not roll the DKMS source back.
 trap - EXIT
+
+# Replacing the source removed the module from fallback kernels too. Rebuild it
+# there, so that booting one still finds a module; failure here is not fatal.
+for target in "${previous_kernels[@]}"; do
+    [[ "$target" == "$kernel" || "$target" == "$next_kernel" || ! -d "/lib/modules/$target" ]] && continue
+    dkms install -m tarakernel -v "$version" -k "$target" >/dev/null 2>&1 && depmod -a "$target" || \
+        echo "tarakernel was not rebuilt for fallback kernel $target." >&2
+done
 
 if (( ! managed_upgrade )); then
     # The check is diagnostic: a remote DB outage or schema mismatch cannot
