@@ -7,6 +7,7 @@ on:
       - 'tarakernel/**'
       - 'tests/taralink_static_partners_test.py'
       - 'tests/tarakernel_logging_test.py'
+      - 'tests/protected_ports_config_test.py'
       - '.github/workflows/taralink-build.yml'
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - 'tarakernel/**'
       - 'tests/taralink_static_partners_test.py'
       - 'tests/tarakernel_logging_test.py'
+      - 'tests/protected_ports_config_test.py'
       - '.github/workflows/taralink-build.yml'
 
 jobs:
@@ -31,7 +33,7 @@ jobs:
           cd taralink
           gcc -g taralink.c -o taralink $(mariadb_config --cflags --libs) -lcurl -lcjson
       - name: Taralink and tarakernel unit checks
-        run: python3 -m unittest tests/taralink_static_partners_test.py tests/tarakernel_logging_test.py
+        run: python3 -m unittest tests/taralink_static_partners_test.py tests/tarakernel_logging_test.py tests/protected_ports_config_test.py
       - name: Build tarakernel against the runner kernel
         run: |
           sudo apt-get install -y "linux-headers-$(uname -r)"
