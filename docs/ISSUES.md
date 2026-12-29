@@ -157,13 +157,13 @@ an operator with the evidence and the remaining blocker.
 
 ### `upgrade_task:tarakernel`
 
-**Kernel module needs local testing**
+**Kernel module could not be prepared by the daily upgrade**
 
 - Action: `send_to_owner`
 - Severity: `info`
 - Raised by: managed_upgrade.py: release.json managed_tasks.tarakernel
-- How to fix: Nightly upgrades continue to withhold tarakernel for local testing. An explicit owner-run `sudo tarasec upgrade` selects its reviewed DKMS adapter, which prepares and verifies the currently running and newest installed kernels without replacing the loaded module or rebooting. If DKMS, build tools, or matching headers are missing, resolve that prerequisite and rerun the manual upgrade. The nightly task remains withheld until a separately reviewed release changes its state.
-- Solved when: The manual upgrade receipt reports tarakernel completed, and the reboot readiness inspector no longer reports target-kernel module/DKMS blockers.
+- How to fix: The daily upgrade builds and verifies tarakernel for the running and newest installed kernels, and installs dkms, build-essential and matching headers when they are missing. It does not replace the loaded module or reboot: a new build is used from the next reboot. The task is withheld when a prerequisite could not be installed. Read the daily upgrade's pending reason, make the packages installable (apt sources, disk space, headers for a custom kernel), then wait for the next daily run or run `sudo tarasec upgrade`. See docs/TARAKERNEL_DKMS.md.
+- Solved when: The next daily upgrade run no longer withholds tarakernel, and the reboot readiness inspector no longer reports target-kernel module/DKMS blockers.
 
 ### `upgrade_task:operations`
 

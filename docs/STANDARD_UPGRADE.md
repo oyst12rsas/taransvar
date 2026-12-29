@@ -526,11 +526,13 @@ Release task states live in `release.json.managed_tasks`:
 
 An absent or unsupported task is never converted into a command. New task IDs
 need a reviewed typed adapter; unknown IDs are flagged for manual installation.
-An owner-requested manual upgrade may run the reviewed `tarakernel` DKMS adapter
-even while its nightly state is `requires_local_testing`. It builds/verifies the
-running and newest installed kernels without replacing the loaded module or
-rebooting; the task remains withheld from nightly fleet upgrades until its
-release state is separately promoted.
+`tarakernel` is `ready`: both the daily and the manual upgrade install it, first on
+the test units and on the fleet after promotion. A new module is compiled before the
+old one is replaced, and missing build packages are installed. The loaded module is
+not replaced and the unit is not rebooted: **the new build runs from the next
+reboot**, so reboot a test unit before promoting a module change. A module that
+cannot be built fails the unit's upgrade but does not stop the other components.
+To keep a unit's module as it is, exclude `tarakernel` in its upgrade policy.
 An unchanged, verified working component is not reinstalled. The controller uses
 component content fingerprints, recorded source revisions and effective checks;
 a downloaded source revision alone does not count as an installed release.

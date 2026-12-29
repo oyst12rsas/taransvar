@@ -44,7 +44,7 @@
     "google": "ready",
     "honeypot": "ready",
     "operations": "being_tested",
-    "tarakernel": "requires_local_testing",
+    "tarakernel": "ready",
     "ssh-key": "requires_manual_installation",
     "ssh-auth": "requires_local_testing",
     "ssh-window": "requires_local_testing"

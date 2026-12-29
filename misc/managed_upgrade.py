@@ -433,12 +433,27 @@ def healthy(name, u, policy):
 class Prerequisite(Exception): pass
 
 
+KERNEL_PREREQUISITE = 3  # exit code of install_tarakernel_dkms.sh
+
+
+def installed_module_running():
+    """False while the loaded tarakernel is older than the installed one: a reboot activates it."""
+    try:
+        loaded = Path('/sys/module/tarakernel/srcversion').read_text().strip()
+        installed = run(['modinfo', '-F', 'srcversion', 'tarakernel'], capture_output=True, timeout=20).stdout.strip()
+        return bool(loaded) and loaded == installed
+    except (OSError, subprocess.SubprocessError): return False
+
+
 def apply_component(name, u, policy, backup):
     # All adapters are noninteractive. A missing real prerequisite is an issue, not an input prompt.
     if name == 'tarakernel':
-        run(['bash', u.REPO/'misc/install_tarakernel_dkms.sh', '--managed-upgrade'])
+        try: run(['bash', u.REPO/'misc/install_tarakernel_dkms.sh', '--managed-upgrade'])
+        except subprocess.CalledProcessError as error:
+            if error.returncode != KERNEL_PREREQUISITE: raise
+            raise Prerequisite('dkms, build-essential or matching kernel headers could not be installed') from None
         return {'dkms': 'installed_for_running_and_next_kernel', 'running_module_reloaded': False,
-                'reboot_requested': False}
+                'reboot_requested': False, 'installed_module_running': installed_module_running()}
     if name == 'telemetry':
         run(['python3', u.REPO/'misc/install_telemetry_workers.py'])
         return {'collectors': 'installed_and_active'}
@@ -541,7 +556,7 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 u.save(state)
             except Prerequisite as error:
                 result['pending'].append({'component':name, 'reason':str(error)})
-                result['withheld_tasks'].append({'component':name,'state':'requires_local_testing' if name in ('tarakernel','ssh-auth','ssh-window') else 'requires_manual_installation'})
+                result['withheld_tasks'].append({'component':name,'state':'requires_local_testing' if name in ('ssh-auth','ssh-window') else 'requires_manual_installation'})
                 # Stop dependents after a missing core dependency; never run against a guessed schema.
                 if name in ('database', 'runtime', 'google'): break
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -549,7 +564,9 @@ def converge(policy, revision, generation, repo, cohort='fleet'):
                 failed_step=failed_command(error)
                 if failed_step: entry['detail']=failed_step
                 result['failed'].append(entry)
-                break
+                # The loaded module keeps running until a reboot anyway, so the rest must work with
+                # it: a module that cannot be built here must not hold back the other updates.
+                if name != 'tarakernel': break
         # Withheld tasks are judged after the installers: a task that is already in place
         # (ssh-window) checks files the runtime installs, and before it has run they are
         # still the previous release's, so the task looked withheld after every change.

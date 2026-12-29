@@ -2,11 +2,10 @@
 
 DKMS compiles tarakernel for newly installed kernels using their matching
 headers. Fresh Ubuntu installations install DKMS and generic headers and
-register the current source automatically. Existing nodes can prepare a pending
-kernel with the owner-requested `sudo tarasec upgrade`; the managed adapter
-builds/verifies the current and newest installed kernels without loading the new
-module or rebooting. The task remains held from nightly fleet upgrades pending
-local testing. The installer does not start taralink or run `compile.pl`; it
+register the current source automatically. On existing nodes the standard upgrade
+(daily, or `sudo tarasec upgrade`) installs a changed module: it builds and
+verifies the current and newest installed kernels without loading the new module
+or rebooting. The new build runs from the next reboot. The installer does not start taralink or run `compile.pl`; it
 also runs reviewed local database migrations. Ubuntu recommends
 DKMS for modules maintained outside the kernel tree.
 
