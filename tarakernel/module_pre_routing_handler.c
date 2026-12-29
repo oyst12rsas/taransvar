@@ -414,6 +414,29 @@ void testing(char *lpCalledFrom, struct _PacketInspection *pPacket)
 }
 
 
+/*
+ * True if the packet goes from a unit with severity above the SSH threshold to
+ * the administrative SSH port or one of PROTECTED_PORTS. PRE_ROUTING sees the
+ * port the sender used; FORWARD sees the port after a port forward (DNAT). So a
+ * forwarded service is protected by listing either its outside or inside port.
+ */
+bool dropInfectedToProtectedPort(struct _PacketInspection *pPacket, struct _InfectionSpecification *pInfected, const char *lpHook)
+{
+	bool bSsh = pPacket->dPort == pSetup->nAdminSshPort;
+	bool bProtected = bSsh;
+
+	if (!pInfected || pInfected->nSeverity <= pSetup->nBlockSshThreshold)
+		return false;
+
+	for (unsigned int n = 0; !bProtected && n < READ_ONCE(pSetup->nProtectedPorts); n++)
+		bProtected = pPacket->dPort >= pSetup->cProtectedPorts[n].nFirst && pPacket->dPort <= pSetup->cProtectedPorts[n].nLast;
+
+	if (bProtected)
+		pr_info_ratelimited("tarakernel: %s: Dropping traffic from infected unit to protected %sport %s:%d -> %s:%d (severity/threshold: %d/%d)\n", lpHook, bSsh ? "SSH " : "", pPacket->cSourceIp, pPacket->sPort, pPacket->cDestIp, pPacket->dPort, pInfected->nSeverity, pSetup->nBlockSshThreshold);
+
+	return bProtected;
+}
+
 static unsigned int module_ip4_pre_routing_handler(void *priv, struct sk_buff *skb, const struct nf_hook_state *state)
 {
     int bToOrFromMe = 0;
@@ -490,6 +513,13 @@ static unsigned int module_ip4_pre_routing_handler(void *priv, struct sk_buff *s
 
 	struct _InfectionSpecification *pInfected = isInfected(pPacket->ip_header->saddr);
 
+	//Before the subnet exception below: also protects this gateway's own LAN address
+	if (dropInfectedToProtectedPort(pPacket, pInfected, "PR"))
+	{
+		checkFree(pPacket, false /*bLeavingPostRouting*/);
+		return NF_DROP;
+	}
+
     //if (pPacket->ip_header->saddr == pSetup->nInternalIp || pPacket->ip_header->daddr == pSetup->nInternalIp)
     if (isSubNet(pPacket->ip_header->saddr) && isSubNet(pPacket->ip_header->daddr))
 	{
@@ -507,12 +537,6 @@ static unsigned int module_ip4_pre_routing_handler(void *priv, struct sk_buff *s
 
 		checkFree(pPacket, false /*bLeavingPostRouting*/);
 		return NF_ACCEPT;
-	}
-
-	if (pPacket->dPort == pSetup->nAdminSshPort && pInfected && pInfected->nSeverity > pSetup->nBlockSshThreshold)
-	{
-		pr_info("tarakernel: PR: Dropping traffic from infected unit to protected SSH port %u %s:%d -> %s:%d (severity/threshold: %d/%d)\n", pSetup->nAdminSshPort, pPacket->cSourceIp, pPacket->sPort, pPacket->cDestIp, pPacket->dPort, pInfected->nSeverity, pSetup->nBlockSshThreshold);
-		return NF_DROP;
 	}
 
 	int bFromMeOrMine = isMeOrMine(pPacket->ip_header->saddr);

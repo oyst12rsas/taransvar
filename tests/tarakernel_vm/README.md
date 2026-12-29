@@ -35,6 +35,7 @@ Two network namespaces (`10.1.0.2`, `10.2.0.2`) are routed through the VM, so th
 | T3 malformed packets | ~9,900 truncated, inconsistent and fuzzed TCP/UDP/ICMP packets (`fuzz.py`), to the VM and through it, leave no kernel errors |
 | T4 memory | during 15 s TCP, UDP and ICMP floods, unreclaimable slab grows less than 8 bytes per forwarded packet |
 | T5 traffic | with a partner and tagging/reporting enabled: ping without loss, TCP throughput with iperf3 |
+| T7 protected ports (before T6) | an infected LAN unit cannot reach `SSH_PORT` or `PROTECTED_PORTS` on the gateway's LAN address, through the gateway or through a port forward; other ports, clean units and severities at the threshold are unaffected; changed ports apply without a reload |
 | T6 unload | unload, then 20 load/unload cycles without kernel errors |
 
 After each step the kernel log is checked for `BUG:`, `Oops`, `WARNING:`, `Call Trace` and similar.
@@ -50,6 +51,7 @@ After each step the kernel log is checked for `BUG:`, `Oops`, `WARNING:`, `Call 
 | File | Runs on | Purpose |
 |---|---|---|
 | `compare.sh` | workstation | creates the VM, builds two git refs, runs both, prints a summary |
-| `vm_test.sh` | VM, as root | builds one source tree and runs T1–T6 |
+| `vm_test.sh` | VM, as root | builds one source tree and runs T1–T7 |
 | `nlsend.py` | VM | sends one netlink message framed like taralink's `send_to_kernel()` |
+| `protected_ports.sh` | VM | T7, run by `vm_test.sh` |
 | `fuzz.py` | VM | sends malformed and fuzzed packets |

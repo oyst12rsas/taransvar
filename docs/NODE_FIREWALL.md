@@ -43,6 +43,34 @@ their own ports: the central syslog receiver
 hotspot registration listener (`apache2/conf-enabled/tarasec-hotspot-registration.conf`)
 TCP 8091. Everything else from the control path is dropped.
 
+### Ports closed to infected units
+
+tarakernel drops TCP packets from a unit in `internalInfections` whose severity is
+above **SSH threshold** (Gatekeeper setup page) when they go to `SSH_PORT`, or to a
+port in `PROTECTED_PORTS` in `/etc/tarasecfw.conf`:
+
+```sh
+SSH_PORT=5822
+PROTECTED_PORTS="22,3389,8000-8010"   # optional; single ports and ranges, at most 32
+```
+
+- `SSH_PORT` is always included. When it is missing, 22 is used, as in `firewall.sh`.
+- It applies to the gateway itself, its LAN address included, and to traffic the
+  gateway routes. It does not see traffic switched directly between two LAN units.
+- taralink reads the file on every timer tick and resends changed ports; no restart.
+- A port forward is matched on both sides: list either the outside or the inside port.
+- Only units in the local infection list are matched. Internet and partner senders are
+  not; tagged partner traffic is governed by **Tagging threshold**.
+- Infected units can then no longer reach an SSH honeypot through this gateway if its
+  port is listed. Leave 22 out on gateways used for the SSH demos.
+- Do not list ports from 32768 up in wide ranges: replies to clients use those ports.
+- The rule ignores `SSH_ALLOWED_SOURCES` and `SSH_RECOVERY_SOURCES`: an administrator's
+  computer that is marked infected is shut out too. Keep console access or another
+  machine, or raise the threshold. With threshold 0, a unit whose infection was
+  deactivated stays shut out, because tarakernel keeps it at severity 1.
+
+To see drops: `sudo dmesg -w | grep 'to protected'`.
+
 ### Automatic firewall fixes
 
 **Gateway firewall repair** comes first in every upgrade and always runs, unless

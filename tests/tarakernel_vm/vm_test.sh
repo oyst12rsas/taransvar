@@ -141,6 +141,10 @@ loss=$(ip netns exec tkns1 ping -c 5 -i 0.2 -q 10.1.0.1 | grep -o '[0-9]*% packe
 check $([ "$loss" = "0% packet loss" ] && echo 1 || echo 0) "ping to the host itself: $loss"
 kernel_clean "T5"
 
+echo "== T7 protected ports against an infected LAN unit"
+"$HERE/protected_ports.sh"; FAILS=$((FAILS + $?))
+kernel_clean "T7"
+
 echo "== T6 unload and 20 load/unload cycles"
 rmmod tarakernel && pass "unload" || fail "unload"
 ok=0

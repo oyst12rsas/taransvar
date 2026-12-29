@@ -151,6 +151,32 @@ char *interpretInspection(char *lpBlockDescriptor, char *lpIpList)
 }//interpretInspection()
 
 
+/* "first-last,first-last,...^" as written by taralink's readProtectedPorts(). */
+static void storeProtectedPorts(const char *lpPorts)
+{
+	struct _PortRange cRanges[N_MAX_PROTECTED_PORT_RANGES];
+	unsigned int nCount = 0, nFirst, nLast;
+
+	while (nCount < N_MAX_PROTECTED_PORT_RANGES && sscanf(lpPorts, "%5u-%5u", &nFirst, &nLast) == 2)
+	{
+		if (nFirst >= 1 && nFirst <= nLast && nLast <= 65535)
+		{
+			cRanges[nCount].nFirst = nFirst;
+			cRanges[nCount].nLast = nLast;
+			nCount++;
+		}
+
+		lpPorts += strcspn(lpPorts, ",^");
+		if (*lpPorts != ',')
+			break;
+		lpPorts++;
+	}
+
+	memcpy(pSetup->cProtectedPorts, cRanges, nCount * sizeof(cRanges[0]));
+	WRITE_ONCE(pSetup->nProtectedPorts, nCount);
+	pr_debug("tarakernel: %u protected port range(s) besides SSH\n", nCount);
+}
+
 char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 {
     char *lpFound = strchr(lpIpList, '|'); 
@@ -304,6 +330,10 @@ char *interpretSetup(char *lpBlockDescriptor, char *lpIpList)
 
 		pr_debug("tarakernel: This server is %sdoing NAT\n", (pSetup->cShowInstructions.bits.doingNAT?"":"NOT "));
 		pSetup->bDoingNAT = pSetup->cShowInstructions.bits.doingNAT;
+
+		//Protected ports are the last field, after the dmesg IPs. An older taralink doesn't send it.
+		char *lpProtectedPorts = strchr(lpSep+1, '^');
+		storeProtectedPorts(lpProtectedPorts ? lpProtectedPorts+1 : "");
 
 		//Get list of IP addresses not to log to dmesg (setup->dontDmesgIPs)
         lpIpList = lpSep+1; 
