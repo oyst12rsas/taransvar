@@ -511,6 +511,11 @@ receipt and helper health before claiming completion.
 ## Required reboot maintenance
 
 The minute worker now inspects `/var/run/reboot-required` before model scheduling.
+It raises that request itself, in every mode, when an upgrade has installed another
+tarakernel build since the last boot than the one running (`srcversion` differs). A
+module that a reboot already failed to load does not raise it again. No reboot is
+dispatched while an upgrade is running (`upgrade_in_progress`).
+
 Owner policy `mode=demo` or `mode=production` enables the dedicated required-reboot
 path. It does not consume model calls. Old task text and obsolete `execute`,
 `allow_reboot`, `allow_experimental_commands` or resource `enabled` flags cannot

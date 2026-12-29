@@ -1,4 +1,5 @@
 """Owner-authorized required-reboot maintenance, independent of model budgets."""
+import fcntl
 import os
 import re
 from pathlib import Path
@@ -226,6 +227,59 @@ def superseded(target, booted, run, root=Path('/')):
             and run(['dpkg', '--compare-versions', booted, 'gt', target], 10)['exit_code'] == 0)
 
 
+def upgrade_running(root=Path('/'), wait=20):
+    """True while an upgrade holds the shared upgrade lock.
+
+    The minute health check takes the same lock for a few seconds, so wait briefly."""
+    deadline = time.monotonic() + wait
+    try:
+        with (root / 'var/lib/tarasec/upgrade/upgrade.lock').open('r') as lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return False
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        return True
+                    time.sleep(0.5)
+    except FileNotFoundError:
+        return False
+
+
+def request_module_reboot(run, root=Path('/'), wait=20):
+    """Raise the normal reboot request when an upgrade installed a newer tarakernel
+    than the one running: only a reboot activates it, fixes for memory leaks included.
+
+    Only for a module installed after this boot. If a reboot already had its chance to
+    load the installed file and did not, another one will not help, so never loop.
+    The request lives in /run and disappears at the reboot. Never reboots by itself."""
+    run = safe_runner(run)
+    marker = root / 'var/run/reboot-required'
+    if marker.exists():
+        return False
+    try:
+        loaded = (root / 'sys/module/tarakernel/srcversion').read_text().strip()
+        version = run(['modinfo', '-F', 'srcversion', 'tarakernel'], 20)
+        installed = version['output'].strip()
+        if (version['exit_code'] != 0 or not re.fullmatch(r'[0-9A-F]+', installed)
+                or not loaded or installed == loaded):
+            return False
+        path = run(['modinfo', '-n', 'tarakernel'], 20)
+        if path['exit_code'] != 0:
+            return False
+        booted = time.time() - float((root / 'proc/uptime').read_text().split()[0])
+        if (root / path['output'].strip().lstrip('/')).stat().st_mtime <= booted:
+            return False
+        if upgrade_running(root, wait):
+            return False
+        with (root / 'var/run/reboot-required.pkgs').open('a') as packages:
+            packages.write('tarakernel\n')
+        marker.write_text('*** System restart required ***\n')
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def inspect(run, root=Path('/')):
     run = safe_runner(run)
     marker = root / 'var/run/reboot-required'
@@ -235,6 +289,8 @@ def inspect(run, root=Path('/')):
         return evidence
     packages = root / 'var/run/reboot-required.pkgs'
     evidence['packages'] = packages.read_text()[:2000].splitlines()[:40] if packages.exists() else []
+    if upgrade_running(root):
+        evidence['blockers'].append('upgrade_in_progress')
     target = newest_kernel(run, root)
     evidence['target_kernel'] = target
     if not target:

@@ -5,7 +5,8 @@ headers. Fresh Ubuntu installations install DKMS and generic headers and
 register the current source automatically. On existing nodes the standard upgrade
 (daily, or `sudo tarasec upgrade`) installs a changed module: it builds and
 verifies the current and newest installed kernels without loading the new module
-or rebooting. The new build runs from the next reboot. The installer does not start taralink or run `compile.pl`; it
+or rebooting. The new build runs from the next reboot, which
+the operations agent requests (docs/AI_OPERATIONS_MANUAL.md, "Required reboot maintenance"). The installer does not start taralink or run `compile.pl`; it
 also runs reviewed local database migrations. Ubuntu recommends
 DKMS for modules maintained outside the kernel tree.
 

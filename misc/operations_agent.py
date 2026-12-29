@@ -32,7 +32,7 @@ import operations_evidence as evidence_flow
 import operations_report_evidence as report_evidence
 from operations_schedule import choose_trigger, reserve_call, choose_issue, activate_issue, mark_issue_assessed, escalation_policy
 from operations_manual import sync as sync_manual_issues
-from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot
+from operations_reboot import inspect as inspect_reboot, maintain as maintain_reboot, request_module_reboot
 from operations_policy import maintenance_enabled, effective_policy, experimental_enabled
 import operations_commands as command_rules
 import operations_command_flow as command_flow
@@ -701,6 +701,8 @@ def main():
         if maintain_upgrade(state, policy, now, run, trusted, quiet, lambda: save(path, state), record):
             return
         state['current_stage'] = 'required_reboot'
+        if request_module_reboot(run):
+            record({'reboot_required_for': 'tarakernel'})
         reboot = inspect_reboot(run)
         if reboot.get('required') is True:
             observe_issues(state, 'reboot', {'required': 'OS requires a reboot'}, now)
