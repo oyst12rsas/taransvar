@@ -43,6 +43,38 @@ their own ports: the central syslog receiver
 hotspot registration listener (`apache2/conf-enabled/tarasec-hotspot-registration.conf`)
 TCP 8091. Everything else from the control path is dropped.
 
+### Gateway NAT and VPN clients on the control network
+
+On a gateway, NAT lives in its own chain, `TARASEC_GATEWAY_NAT`. `firewall.sh`
+writes it, and the one-minute input guard puts it back when something has
+rewritten the nat table after boot. It holds:
+
+- Internet NAT for the LAN through `WAN_INTERFACE`.
+- NAT to the control network (`CONTROL_CIDR`, default `100.68.0.0/16`) through
+  `CONTROL_INTERFACE`, only for the sources listed in `LAN_CONTROL_SOURCES`:
+
+```sh
+LAN_CONTROL_SOURCES="10.100.0.0/16"   # comma-separated IPv4 addresses or CIDRs; empty by default
+```
+
+List the WireGuard/VPN clients that must reach Gatekeeper pages, the DB server or
+other nodes over the control network, for example the owner's phone. Control
+peers only answer their own addresses, so without this entry those connections
+get no reply. Older configs set `WAN_INTERFACE=wt0` and got this NAT for
+everything; `firewall_interfaces.sh` now treats `wt0` as the control interface,
+so such gateways need `LAN_CONTROL_SOURCES` to keep VPN access.
+
+### Retired hand-copied gateway firewall
+
+Older gateways ran `/usr/local/sbin/tarasec-firewall.sh` from
+`tarasec-gateway.service`, with a hand-written
+`/usr/local/sbin/tarasec-ssh-source-guard.sh` that asserted old `SSH_PORT` and
+`SSH_ALLOWED_SOURCES` values. The upgrade (`install_gateway_firewall.sh`, subject to
+`AUTO_FIREWALL_FIXES`) disables that unit, moves the three files to
+`/var/lib/tarasec/gateway-firewall/retired/<time>/` and rebuilds the firewall
+with `firewall.sh`. It also rebuilds it when the live IPv4 INPUT policy is no
+longer DROP. `netfilter-persistent` restores the saved rules at boot.
+
 ### Ports closed to infected units
 
 tarakernel drops TCP packets from a unit in `internalInfections` whose severity is

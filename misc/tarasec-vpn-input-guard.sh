@@ -159,4 +159,13 @@ for family in iptables ip6tables; do
     done
 done
 
+# On a gateway, put the NAT chain back if something rewrote the nat table.
+nat_status=0
+tarasec_apply_gateway_nat || nat_status=$?
+case "$nat_status" in
+    0) ;;
+    10) echo "Gateway NAT (TARASEC_GATEWAY_NAT) was missing or changed and has been restored." ;;
+    *) exit 1 ;;
+esac
+
 echo "Control-path INPUT is limited to established flows and configured local services on $CONTROL_INTERFACE."

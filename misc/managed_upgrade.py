@@ -637,6 +637,12 @@ def install_launcher(repo, source, link=Path('/usr/local/sbin/tarasec')):
     temporary.symlink_to(launcher); temporary.replace(link)
 
 
+# Fixed descriptions for installer exit codes, so the status says which step failed
+# without carrying the installer's output.
+STEP_EXITS = {'install_app_link.sh': {2: 'no address for this machine', 3: 'phone-app account setup failed',
+                                      4: 'discovery page does not answer', 5: 'link schema update failed'}}
+
+
 def failed_command(error):
     """Which installer step failed, e.g. 'install_telemetry_workers.py exit 1'.
 
@@ -651,7 +657,10 @@ def failed_command(error):
     name = os.path.basename(scripts[0] if scripts else parts[0])
     name = re.sub(r'[^A-Za-z0-9._+-]', '', name)[:80]
     if not name: return None
-    return name + (' exit ' + str(error.returncode) if type(error.returncode) is int else '')
+    if type(error.returncode) is not int:
+        return name
+    step = STEP_EXITS.get(name, {}).get(error.returncode)
+    return name + ' exit ' + str(error.returncode) + (': ' + step if step else '')
 
 
 def check_health(policy):

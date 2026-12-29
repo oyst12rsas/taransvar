@@ -734,6 +734,11 @@ class SchedulerDiagnosticTests(unittest.TestCase):
         self.assertEqual(m.failed_command(error),'systemctl exit 2')
         self.assertEqual(m.failed_command(subprocess.CalledProcessError(1,'bash /x/misc/install_retention.sh --automatic')),'install_retention.sh exit 1')
         self.assertIsNone(m.failed_command(ValueError('x')))
+        # Known installer exit codes add a fixed description, never the installer's output.
+        self.assertEqual(m.failed_command(subprocess.CalledProcessError(4,['bash','/x/misc/install_app_link.sh'])),
+                         'install_app_link.sh exit 4: discovery page does not answer')
+        self.assertEqual(m.failed_command(subprocess.CalledProcessError(1,['bash','/x/misc/install_app_link.sh'])),
+                         'install_app_link.sh exit 1')
 
     def test_successful_stage_preserves_result(self):
         self.assertEqual(m.daily_step('Central rollout evidence',lambda:{'allowed':False}),{'allowed':False})
