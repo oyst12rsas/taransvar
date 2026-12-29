@@ -45,6 +45,7 @@ HANDLER_FIELDS = {'argv', 'timeout', 'description'}
 DEFAULT_ESCALATE_AFTER = 3
 MAX_EVIDENCE = 4
 RETRY_SECONDS = 900
+BUSY_RETRY_SECONDS = 60
 
 
 def root_owned(path):
@@ -264,12 +265,14 @@ def annotate(state, catalog, roles):
     for key, item in state.get('issues', {}).items():
         if item.get('status') == 'solved':
             item.pop('local_attempts', None)
+            item.pop('local_started_at', None)
             operations_evidence.forget(item)
             continue
         previous_entry = item.get('catalog_entry')
         result = resolve(catalog, key, roles)
         action = result['action']
-        if action == 'handle_locally' and item.get('local_attempts', 0) >= result['escalate_after']:
+        if (action == 'handle_locally' and item.get('local_attempts', 0) >= result['escalate_after']
+                and not item.get('local_started_at')):
             action = AI
             item['catalog_escalated'] = True
         else:
@@ -313,6 +316,39 @@ def annotate(state, catalog, roles):
 
 NEEDS_PERSON = 4                # handler exit code: only a person can clear what is in the way
 NEEDS_PERSON_RETRY = 3600       # look again by code, so the case clears once the person has acted
+BUSY = 75                       # handler exit code: nothing was tried, ask again next minute
+STARTED = 76                    # handler exit code: a long run was started; its end decides
+
+
+def running_repairs(state, listing):
+    """Service units started by a handler that are still at it, from `systemctl list-units`.
+
+    A oneshot unit is "activating" while it runs: no longer failed, but not repaired either.
+    """
+    active = {}
+    for line in listing.splitlines():
+        fields = line.strip().lstrip('●').split()
+        if len(fields) > 2:
+            active[fields[0]] = fields[2]
+    return [key.partition(':')[2] for key, item in state.get('issues', {}).items()
+            if key.startswith('service:') and item.get('local_started_at')
+            and active.get(key.partition(':')[2]) == 'activating']
+
+
+def finish_started(state, running, now, event):
+    """A run that ended and is still seen as failed was a failed attempt.
+
+    Call after a fresh service check; one that ended well was closed by that check.
+    """
+    for key, item in state.get('issues', {}).items():
+        if not item.get('local_started_at') or key.partition(':')[2] in running:
+            continue
+        started = item.pop('local_started_at')
+        if item.get('status') != 'verification_pending':
+            continue
+        item.update(status='blocked', next_action_at=now + RETRY_SECONDS,
+                    blocker='The run started by the local handler failed')
+        event(item, 'local_run_failed', now, {'started_at': started, 'attempt': item.get('local_attempts')})
 
 
 def run_local_handler(state, catalog, roles, now, run, trust, record, event):
@@ -329,6 +365,7 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
             event(item, 'local_handler_available', now, 'This can now be repaired without the owner.')
     due = [item for key, item in state.get('issues', {}).items()
            if item.get('status') not in ('solved', 'with_owner', 'settled') and item.get('action') == 'handle_locally'
+           and not item.get('local_started_at')
            and isinstance(item.get('next_action_at'), (int, float))
            and not isinstance(item['next_action_at'], bool) and item['next_action_at'] <= now]
     # Waiting for a person: try again quietly, without reopening the case or a new alert.
@@ -355,12 +392,18 @@ def run_local_handler(state, catalog, roles, now, run, trust, record, event):
         code = answer.get('exit_code')
     except (OSError, ValueError) as error:
         code, answer = None, {'error': str(error)[:200]}
-    ok = code == 0
+    ok = code in (0, STARTED)
+    if code == BUSY and not waiting:
+        item['local_attempts'] -= 1
+        item['next_action_at'] = now + BUSY_RETRY_SECONDS
+        return {'handler': name, 'exit_code': code, 'attempt': item['local_attempts']}
     if waiting and not ok:
         item['local_attempts'], item['next_action_at'] = 0, None
         return {'handler': name, 'exit_code': code, 'attempt': 0}
     item.pop('local_needs_person', None)
     item['status'] = 'verification_pending' if ok else 'blocked'
+    if code == STARTED:
+        item['local_started_at'] = now
     # The handler's last line says why it could not repair the fault.
     said = [line.strip() for line in str(answer.get('output') or '').splitlines() if line.strip()]
     item['blocker'] = None if ok else ('Local handler ' + str(name) + ' failed (exit ' + str(code) + ')'
@@ -431,7 +474,8 @@ def markdown(catalog):
              'A handler is a fixed command run as root. It must be owned by root and not',
              'writable by group or others. It gets the issue key as its last argument. Exit 0',
              'only means the fix was attempted: the issue closes when the original check no',
-             'longer finds it. After `escalate_after` attempts (default ' + str(DEFAULT_ESCALATE_AFTER) + ')',
+             'longer finds it. Exit 75 means nothing was tried because something else is busy: it',
+             'does not count as an attempt. After `escalate_after` attempts (default ' + str(DEFAULT_ESCALATE_AFTER) + ')',
              'the issue goes to the AI. Handlers do not run in inspection mode.', '',
              '`evidence` lists read-only diagnostics (at most ' + str(MAX_EVIDENCE) + ') that the worker runs',
              'itself when it selects the issue, before it asks the model for the next step.',
