@@ -32,11 +32,19 @@
       ]
     },
     "resource:pressure": {
-      "title": "Disk or memory over the configured threshold",
+      "title": "Disk or load over the configured threshold",
       "action": "send_inhouse_ai",
       "source": "operations_agent.py: resource_protection thresholds",
-      "handling": "The agent first rotates explicitly disposable logs and runs any configured automatic_actions. If pressure remains, find what grew (du -xh / | sort -h | tail, or ps for memory) and free space only from paths the owner has marked as disposable. Never delete database files.",
+      "handling": "The agent first rotates explicitly disposable logs and runs any configured automatic_actions. If pressure remains, find what grew (du -xh / | sort -h | tail) and free space only from paths the owner has marked as disposable. Never delete database files.",
       "verification": "A new measurement is below the configured thresholds."
+    },
+    "resource:memory": {
+      "title": "Too little memory available",
+      "action": "send_inhouse_ai",
+      "evidence": ["memory_usage"],
+      "source": "operations_agent.py: resource_protection.memory_available_percent",
+      "handling": "memory_usage lists the programs that hold the memory. If a TaraSec worker holds far more than its usual size, propose restarting that service. If the database is largest, compare its buffer settings with the total memory. No swap on a machine under 2 GiB means a short peak kills a program: say so. Otherwise report the program, its memory and the choice the owner has: more memory, or running less. Never stop the database, SSH or the gateway. Disk and log checks do not explain memory use.",
+      "verification": "Available memory is back above the configured threshold plus its margin."
     },
     "reboot:required": {
       "title": "The operating system needs a reboot",

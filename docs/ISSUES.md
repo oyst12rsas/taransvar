@@ -120,12 +120,22 @@ an operator with the evidence and the remaining blocker.
 
 ### `resource:pressure`
 
-**Disk or memory over the configured threshold**
+**Disk or load over the configured threshold**
 
 - Action: `send_inhouse_ai`
 - Raised by: operations_agent.py: resource_protection thresholds
-- How to fix: The agent first rotates explicitly disposable logs and runs any configured automatic_actions. If pressure remains, find what grew (du -xh / | sort -h | tail, or ps for memory) and free space only from paths the owner has marked as disposable. Never delete database files.
+- How to fix: The agent first rotates explicitly disposable logs and runs any configured automatic_actions. If pressure remains, find what grew (du -xh / | sort -h | tail) and free space only from paths the owner has marked as disposable. Never delete database files.
 - Solved when: A new measurement is below the configured thresholds.
+
+### `resource:memory`
+
+**Too little memory available**
+
+- Action: `send_inhouse_ai`
+- Raised by: operations_agent.py: resource_protection.memory_available_percent
+- Evidence collected first: `memory_usage` (escalates after 3 assessments without progress)
+- How to fix: memory_usage lists the programs that hold the memory. If a TaraSec worker holds far more than its usual size, propose restarting that service. If the database is largest, compare its buffer settings with the total memory. No swap on a machine under 2 GiB means a short peak kills a program: say so. Otherwise report the program, its memory and the choice the owner has: more memory, or running less. Never stop the database, SSH or the gateway. Disk and log checks do not explain memory use.
+- Solved when: Available memory is back above the configured threshold plus its margin.
 
 ### `reboot:required`
 

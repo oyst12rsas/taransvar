@@ -26,7 +26,7 @@ from operations_issues import (observe as observe_issues, progress as issue_prog
                                report as issue_report, event as issue_event,
                                security_check_findings, shadowed_loopback_findings,
                                firmware_update_findings, node_status_findings, account_service_findings,
-                               stopped_services, close_orphans)
+                               stopped_services, close_orphans, resource_findings)
 import operations_issue_catalog as issue_catalog
 import operations_evidence as evidence_flow
 import operations_report_evidence as report_evidence
@@ -333,7 +333,8 @@ DISK_DIAGNOSTICS = frozenset({'storage_summary', 'large_logs', 'logging_policy'}
 
 def disk_relevant(focus_key, snapshot):
     pressure = (snapshot or {}).get('resource_pressure') or {}
-    return (not focus_key or str(focus_key).startswith('resource:') or bool(pressure.get('triggered'))
+    return (not focus_key or str(focus_key) == 'resource:pressure'
+            or bool(pressure.get('disk_or_load_pressure', pressure.get('triggered')))
             or 'disk' in str(focus_key) or 'log' in str(focus_key))
 
 
@@ -637,8 +638,7 @@ def main():
         account_service = account_service_findings(now)
         if account_service is not None:
             observe_issues(state, 'account_service', account_service, now)
-        observe_issues(state, 'resource', {'pressure': 'Configured resource threshold exceeded'}
-                       if snapshot['resource_pressure']['triggered'] else {}, now)
+        observe_issues(state, 'resource', resource_findings(snapshot['resource_pressure']), now)
         # Server manager findings (e.g. broad VPN INPUT acceptance) become tracked issues.
         # A missing or stale assessment is no evidence either way, so nothing is observed.
         security = security_check_findings(now)

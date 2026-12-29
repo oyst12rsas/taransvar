@@ -15,6 +15,7 @@ CATALOG = {
     'gateway_app_service': 'Inspect the hosted account-link poller service, timer and executable metadata without reading credentials or logs.',
     'ssh_access': 'Read SSH listening/authentication settings, TCP listeners, IPv4/IPv6 filter rules and the app SSH window set. No changes, credentials or command execution from report text.',
     'top_processes': 'List the 15 processes using the most CPU, with user, CPU and memory share, run time and program name. No command lines or arguments.',
+    'memory_usage': 'List the programs using the most memory, swap, database memory settings and programs killed for lack of memory in 7 days. No arguments.',
     'sql_connections': 'Count local database connections by user, database, command and state, with the longest idle time, against max_connections and wait_timeout. No query text or credentials.',
     'firewall_input': 'Read IPv4/IPv6 INPUT rules with packet counters, TCP/UDP listeners and the configured VPN interface, to plan a narrower VPN allow-list. No changes.',
     'package_updates': 'Read the package manager simulation and package cache freshness to identify pending updates and safe upgrade effects. No packages are changed.',
@@ -309,6 +310,54 @@ def sql_connections(run):
                      'connections and does not close them; wait_timeout closes idle ones after that many seconds.')}
 
 
+MEMORY_FIELDS = {'MemTotal': 'total_mb', 'MemAvailable': 'available_mb', 'SwapTotal': 'swap_total_mb',
+                 'SwapFree': 'swap_free_mb', 'Shmem': 'shared_mb', 'SUnreclaim': 'kernel_unreclaimable_mb'}
+DATABASE_MEMORY = ('innodb_buffer_pool_size', 'key_buffer_size', 'performance_schema', 'max_connections')
+
+
+def memory_usage(run, meminfo=Path('/proc/meminfo')):
+    """What holds the memory. Program names only: arguments can hold secrets."""
+    import shutil
+    memory = {}
+    try:
+        for line in meminfo.read_text().splitlines():
+            name, _, value = line.partition(':')
+            if name in MEMORY_FIELDS:
+                memory[MEMORY_FIELDS[name]] = int(value.split()[0]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    # One line per program: a web server or database worker is many small processes.
+    # Only the largest 200 processes: the worker keeps a bounded part of the output.
+    listed = run(['/usr/bin/ps', '-eo', 'rss=,comm=', '--sort=-rss'], 10)
+    programs = {}
+    for line in listed.get('output', '').splitlines()[:200]:
+        cells = line.split(None, 1)
+        if len(cells) == 2 and cells[0].isdigit() and int(cells[0]):
+            entry = programs.setdefault(cells[1][:32], [0, 0])
+            entry[0] += int(cells[0])
+            entry[1] += 1
+    largest = sorted(programs.items(), key=lambda item: -item[1][0])[:10]
+    # The journal, not only this boot: a kill may be why the machine was restarted.
+    killed = run(['/usr/bin/journalctl', '_TRANSPORT=kernel', '--since=-7d', '--no-pager', '-n', '20',
+                  '-o', 'short-iso', '--grep=Killed process'], 15)
+    kills = [dict(at=line.split()[0][:32], program=match.group(1)) for line in killed.get('output', '').splitlines()
+             for match in [re.search(r'Killed process \d+ \(([^)]{1,32})\)', line)] if match]
+    database = {}
+    client = shutil.which('mariadb') or shutil.which('mysql')
+    if client:
+        answer = run([client, '--batch', '--skip-column-names', '-e',
+                      'SELECT ' + ', '.join('@@' + name for name in DATABASE_MEMORY)], 15)
+        cells = answer.get('output', '').strip().split('\t')
+        if answer.get('exit_code') == 0 and len(cells) == len(DATABASE_MEMORY):
+            database = dict(zip(DATABASE_MEMORY, (cell[:20] for cell in cells)))
+    return {'exit_code': listed.get('exit_code'), 'memory': memory,
+            'programs': [dict(program=name, memory_mb=kilobytes // 1024, processes=count)
+                         for name, (kilobytes, count) in largest],
+            'killed_for_memory': kills[-10:], 'database': database,
+            'note': ('memory_mb counts memory that processes of a program share more than once. swap_total_mb 0 '
+                     'means there is no swap: a short peak then kills a program.')}
+
+
 def top_processes(run):
     """What keeps the CPU busy. Program names only: arguments can hold secrets."""
     result = run(['/usr/bin/ps', '-eo', 'pid=,user=,pcpu=,pmem=,etimes=,stat=,comm=', '--sort=-pcpu'], 10)
@@ -410,6 +459,8 @@ def diagnose(name, run):
         return firewall_config(run)
     if name == 'top_processes':
         return top_processes(run)
+    if name == 'memory_usage':
+        return memory_usage(run)
     if name == 'sql_connections':
         return sql_connections(run)
     if name == 'package_updates':

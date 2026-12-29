@@ -513,6 +513,16 @@ def observe(state, category, findings, now=None, complete=True):
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
 
 
+def resource_findings(pressure):
+    """Memory pressure is its own issue: disk and log evidence says nothing about it."""
+    findings = {}
+    if pressure.get('disk_or_load_pressure'):
+        findings['pressure'] = 'Configured disk or load threshold exceeded'
+    if pressure.get('memory_pressure'):
+        findings['memory'] = 'Available memory is below the configured threshold'
+    return findings
+
+
 SSH_DECOY_CHOICE = 'ssh_policy:closed_honeypot'
 
 
