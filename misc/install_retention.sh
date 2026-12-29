@@ -36,6 +36,9 @@ install -d -m 0750 /usr/local/lib/tarasec-retention /var/lib/tarasec-retention
 install -m 0644 "$repo_root/misc/"{db_retention.pl,lib_retention.pm,func.pm} /usr/local/lib/tarasec-retention/
 if [[ ! -e /etc/tarasec-retention.conf ]]; then
     install -m 0600 "$repo_root/misc/retention.conf.example" /etc/tarasec-retention.conf
+else
+    . "$repo_root/misc/archive_job_lib.sh"
+    lower_old_default /etc/tarasec-retention.conf STATUS_LOG_DAYS 7 3 status-log-default-3-days
 fi
 install -m 0644 "$repo_root/misc/retention.logrotate" /etc/tarasec-retention.logrotate
 logrotate --debug /etc/tarasec-retention.logrotate

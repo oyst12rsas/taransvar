@@ -1,0 +1,13 @@
+[Unit]
+Description=Restrict direct inbound services on the NetBird interface
+After=network-online.target netbird.service
+Wants=network-online.target
+ConditionPathExists=/etc/tarasecfw.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tarasec-vpn-input-guard
+NoNewPrivileges=true
+ProtectHome=read-only
+ProtectSystem=full
+PrivateTmp=true

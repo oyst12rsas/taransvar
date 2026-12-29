@@ -2,10 +2,10 @@
 # Sourced by firewall.sh for gateways. Own only the IPv6 INPUT policy/chain;
 # preserve NetBird, source/timed SSH gates, NAT and forwarding rules.
 tarasec_ipv6_prepare() {
-    local interface="${WAN_INTERFACE:-wt0}" port source entry
+    local interface="${CONTROL_INTERFACE:-wt0}" port source entry
     local chain=TARASEC_IPV6_INPUT
     local -a tcp_ports=() udp_ports=() ssh_sources=() transport_ports=()
-    [[ "$interface" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo 'Invalid IPv6 overlay interface' >&2; return 1; }
+    [[ "$interface" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo 'Invalid IPv6 control interface' >&2; return 1; }
     command -v ip6tables-restore >/dev/null || { echo 'ip6tables-restore is required' >&2; return 1; }
     command -v python3 >/dev/null || { echo 'python3 is required to validate IPv6 sources' >&2; return 1; }
     IFS=',' read -ra tcp_ports <<< "${TCP_PORTS:-}"

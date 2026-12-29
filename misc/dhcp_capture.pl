@@ -141,7 +141,7 @@ sub register_unit_for_event {
         $unit_id = int($unit->{unitId});
         my $update = $conn->prepare(q{
             UPDATE unit
-               SET ipAddress=?,
+               SET unitType='dhcp_client', ipAddress=?,
                    hostname=CASE
                        WHEN (hostname IS NULL OR hostname='') AND ?<>'' THEN ?
                        ELSE hostname
@@ -154,8 +154,8 @@ sub register_unit_for_event {
         $update->finish();
     } else {
         my $insert = $conn->prepare(q{
-            INSERT INTO unit (mac,ipAddress,hostname,lastSeen,dhcpClientId)
-            VALUES (UNHEX(?),?,?,NOW(),b'0000000')
+            INSERT INTO unit (unitType,mac,ipAddress,hostname,lastSeen,dhcpClientId)
+            VALUES ('dhcp_client',UNHEX(?),?,?,NOW(),b'0000000')
         });
         $insert->execute(
             $mac_hex,

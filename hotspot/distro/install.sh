@@ -73,8 +73,9 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
     network-manager iw rfkill iproute2 \
     apache2 "$DB_SERVER_PKG" "$DB_CLIENT_PKG" \
     php libapache2-mod-php php-mysql php-curl \
+    rsyslog \
     cron \
-    libdbi-perl libdbd-mysql-perl \
+    libdbi-perl libdbd-mysql-perl tshark \
     freeradius freeradius-mysql
 
 if apt-cache show ipfm >/dev/null 2>&1; then
@@ -84,7 +85,7 @@ else
     echo "IPFM is not available on this OS; legacy IPFM accounting will be skipped."
 fi
 
-required_commands=(curl git perl python3 nmcli iw rfkill ip systemctl apache2 mysql)
+required_commands=(curl git perl python3 nmcli iw rfkill ip systemctl apache2 mysql tshark)
 missing=0
 for cmd in "${required_commands[@]}"; do
     if command -v "$cmd" >/dev/null 2>&1; then
@@ -225,6 +226,9 @@ if ! mysql -uscriptUsrAces3f3 -prErte8Oi98e-2_# -N -s taransvar -e "SELECT 1;" >
 fi
 echo "TaraSec database/application account: OK"
 
+# The owner selected the hotspot installer; ordinary node setup defaults to off.
+mysql taransvar -e "UPDATE setup SET hotspot = b'1' WHERE isGlobalDbServer = b'0';"
+
 ( cd perl && perl install.pl )
 service cron reload
 
@@ -259,10 +263,6 @@ else
 fi
 
 echo
-echo "Installing and verifying openNDS captive portal..."
-bash "$REPO_ROOT/misc/install_opennds.sh"
-
-echo
 echo "Installing and enrolling TaraSec NetBird management..."
 bash "$REPO_ROOT/misc/install_netbird_management.sh"
 
@@ -278,8 +278,9 @@ if [ ! -e /etc/tarasecfw.conf ] || ! grep -Evq '^[[:space:]]*(#|$|AGENT_PUBLIC_N
 # TaraSec local firewall and demo policy
 DBSERVER="100.68.126.0"
 IS_GATEWAY=1
-WAN_INTERFACE="wt0"
-NETBIRD_CIDR="100.68.0.0/16"
+WAN_INTERFACE="$WAN_IF"
+CONTROL_INTERFACE="wt0"
+CONTROL_CIDR="100.68.0.0/16"
 
 # Set to 1 only on nodes that explicitly accept short-lived demo sessions.
 # This is a capability flag; it does not classify ordinary evidence as demo.
@@ -290,7 +291,7 @@ DEMO_NODE=0
 # permanent production partner records. Keep names in the same order.
 DEMO_NODES=""
 DEMO_NODE_NAMES=""
-HOTSPOT_ALLOWED_NETBIRD_TCP_PORTS="80,443"
+HOTSPOT_ALLOWED_CONTROL_TCP_PORTS="80,443"
 
 ALLOW_WEB=1
 ALLOW_SSH=1
@@ -303,11 +304,53 @@ EOF
     chmod 0644 /etc/tarasecfw.conf
 fi
 
+# Forward TaraSec firewall and honeypot records to the configured central DB.
+# The helper owns only /etc/rsyslog.d/30-tarasec-forward.conf and validates the
+# complete rsyslog configuration before restarting the service.
+DB_SERVER="$(bash -c 'source /etc/tarasecfw.conf; printf "%s" "${DBSERVER:-}"')"
+IS_GLOBAL_DB_SERVER="$(mysql -N -s taransvar -e "SELECT CAST(isGlobalDbServer AS UNSIGNED) FROM setup LIMIT 1;")"
+if [ "$IS_GLOBAL_DB_SERVER" != "1" ]; then
+    if ! python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$DB_SERVER" 2>/dev/null; then
+        echo "ERROR: /etc/tarasecfw.conf must set DBSERVER to the central DB server IPv4 address." >&2
+        exit 1
+    fi
+    echo "Configuring rsyslog forwarding to the central DB server..."
+    bash "$REPO_ROOT/misc/setup_backoffice_ai.sh" sensor "$DB_SERVER"
+else
+    echo "This unit is the central DB server; skipping outbound rsyslog forwarding."
+fi
+
 if [[ -f /etc/tarasec/agent-enrollment.json ]]; then
     bash "$REPO_ROOT/misc/install_agent_approvals.sh" --sync
 else
-    echo 'To enable Google-controlled management later, run sudo bash misc/install_agent_approvals.sh --install-secret from the repository checkout.'
+    echo
+    echo "A hotspot needs an owner account before its captive portal is installed."
+    echo "Enroll the server with Google now; this does not create a local admin password."
+    bash "$REPO_ROOT/misc/install_agent_approvals.sh" --install-secret
 fi
+
+if [[ ! -s /etc/tarasec/agent-enrollment.json || ! -s /etc/tarasec/gatekeeper-google.php ]]; then
+    echo "ERROR: Google manager enrollment is incomplete; hotspot installation stopped before openNDS setup." >&2
+    exit 1
+fi
+
+if [[ ! -s /etc/tarasec/hotspot-manager-auth-ready ]]; then
+    echo
+    echo "Complete Google sign-in and authenticator setup for this manager at the approval site before continuing."
+    echo "The enrollment output above shows the sign-in address."
+    read -r -p "Have you completed authenticator setup for the enrolled Google account? [y/N]: " AUTHENTICATOR_READY
+    case "$AUTHENTICATOR_READY" in
+        [yY]|[yY][eE][sS])
+            printf 'Confirmed by installer operator at %s\n' "$(date -u +%FT%TZ)" > /etc/tarasec/hotspot-manager-auth-ready
+            chmod 0600 /etc/tarasec/hotspot-manager-auth-ready
+            ;;
+        *) echo "Hotspot setup paused. Re-run this installer after completing Google and authenticator setup."; exit 1 ;;
+    esac
+fi
+
+echo
+echo "Installing and verifying openNDS captive portal..."
+bash "$REPO_ROOT/misc/install_opennds.sh"
 
 if ! bash "$REPO_ROOT/misc/register_hotspot_gateway.sh"; then
     echo 'Hotspot Wi-Fi setup will continue. After central setup, retry gateway self-registration with:'
@@ -371,6 +414,7 @@ if [ -f /etc/tarasecfw.conf ]; then
     echo
     echo "Reapplying TaraSec firewall with hotspot client allowances..."
     bash "$REPO_ROOT/misc/firewall.sh"
+    bash "$REPO_ROOT/misc/install_gateway_firewall.sh"
     systemctl stop opennds || true
     for _ in $(seq 1 30); do
         if ! pgrep -x opennds >/dev/null 2>&1; then
@@ -404,6 +448,23 @@ if [ -f /etc/tarasecfw.conf ]; then
     iptables -C INPUT -i "$HOTSPOT_IF" -p tcp --dport 8080 -j ACCEPT
     echo "TaraSec firewall permits hotspot DHCP, DNS and captive-portal traffic on $HOTSPOT_IF."
 fi
+
+# The firewall reload above restarts openNDS. Confirm the accounting watcher
+# survived the full install and will also start after a future reboot.
+if [ ! -x /usr/local/sbin/tarasec-hotspot-accounting ] || \
+   ! systemctl is-active --quiet tarasec-wifi-session-watch.service || \
+   ! systemctl is-enabled --quiet tarasec-wifi-session-watch.service; then
+    echo "ERROR: hotspot accounting worker is not installed, active, and enabled." >&2
+    systemctl status tarasec-wifi-session-watch.service --no-pager >&2 || true
+    journalctl -u tarasec-wifi-session-watch.service -n 50 --no-pager >&2 || true
+    exit 1
+fi
+echo "Hotspot traffic accounting is installed, active, and enabled at boot."
+
+# Install the node inventory workers after the local database and hotspot are
+# ready. The watcher discovers openNDS's actual interface and starts DHCP
+# capture, so endpoint identities enter the canonical unit table on fresh hosts.
+bash "$REPO_ROOT/misc/setup_node_app_services.sh"
 
 if [ "$CREATE_TEST_ACCOUNT" -eq 1 ]; then
     TEST_USERNAME="hotspot-test"

@@ -35,7 +35,7 @@ if (!$conn)
 
 //First check if connected to me...
 
-$szSQL = "select adminIP, nettmask from setup";
+$szSQL = "select internalIP, nettmask from setup";
 $stmt = $conn->prepare($szSQL);
 $stmt->execute();
 $result = $stmt->get_result();
@@ -43,7 +43,7 @@ $rec = $result->fetch_assoc();
 
 if ($rec) 
 {
-    if (($numIp & $rec["nettmask"]) == ($rec["adminIP"] & $rec["nettmask"]))
+    if (($numIp & $rec["nettmask"]) == (($rec["internalIP"] ?? 0) & $rec["nettmask"]))
     {
         echo json_encode([
             "status" => "fail",

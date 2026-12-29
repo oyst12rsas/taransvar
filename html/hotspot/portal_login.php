@@ -39,10 +39,8 @@ if ($username === '' || $password === '' || filter_var($clientIp, FILTER_VALIDAT
 if ($postedClientIp !== '' && (!filter_var($postedClientIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || !hash_equals($clientIp, $postedClientIp))) portalReply('Login failed', 'The hotspot client address did not match this connection. Please reconnect and try again.');
 
 $db = new CDb();
-$setup = $db->fetch('select inet_ntoa(internalIP) as internalIP from setup limit 1', array());
-$gatewayIp = ($setup && !empty($setup['internalIP'])) ? (string)$setup['internalIP'] : '192.168.50.1';
-$gatewayParts = explode('.', $gatewayIp); $clientParts = explode('.', $clientIp);
-if (count($gatewayParts) !== 4 || count($clientParts) !== 4 || array_slice($gatewayParts,0,3) !== array_slice($clientParts,0,3)) portalReply('Login failed', 'This login request did not originate from a TaraSec hotspot client address.');
+require_once __DIR__ . '/portal_network.php';
+if (!taraPortalClient(taraPortalGateway($db), $clientIp)) portalReply('Login failed', 'This login request did not originate from a TaraSec hotspot client address.');
 
 // Administrator identities are never hotspot identities. This explicit guard also
 // gives a clear error if somebody tries an administrator username.
@@ -63,9 +61,43 @@ if (empty($user['confirmedTime'])) portalReply('Account not confirmed', 'This ho
 
 // Authentication ends here. Access policy is owned by tarasec-access-refresh,
 // the same producer used by tarasec-access.service. The portal creates the
-// connection-scoped session and asks that authority to reconcile access.
+// subscriber session and asks that authority to reconcile access. A client
+// disconnect does not revoke this login unless local policy enables it.
 $db->execute('update session set active=0, logouttime=NOW() where ip=:ip and active=1 and logouttime is null',array(':ip'=>$clientIp));
 $db->execute('insert into session (ip,username,logintime,lastrequest,active) values (:ip,:username,NOW(),NOW(),1)',array(':ip'=>$clientIp,':username'=>$username));
+
+// Remember this password-authenticated device by its hotspot-side MAC. Phones
+// use a stable per-SSID private address, so this survives DHCP address changes
+// without exposing the subscriber password to the device or portal JavaScript.
+if (isset($_POST['remember_device']) && $_POST['remember_device'] === '1') {
+    $hotspotIf = '';
+    $hotspotConfig = '/etc/tarasec/hotspot-dns.conf';
+    if (is_readable($hotspotConfig)) {
+        foreach (file($hotspotConfig, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: array() as $line) {
+            if (preg_match('/^HOTSPOT_IF=([A-Za-z0-9_.:-]+)$/', $line, $match)) {
+                $hotspotIf = $match[1];
+                break;
+            }
+        }
+    }
+    $neighborCommand = '/usr/sbin/ip neigh show to ' . escapeshellarg($clientIp);
+    if ($hotspotIf !== '') $neighborCommand .= ' dev ' . escapeshellarg($hotspotIf);
+    $neighborOutput = array();
+    $neighborStatus = 1;
+    exec($neighborCommand . ' 2>/dev/null', $neighborOutput, $neighborStatus);
+    $neighborText = implode("\n", $neighborOutput);
+    if ($neighborStatus === 0 && preg_match('/\blladdr\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\b/i', $neighborText, $macMatch)) {
+        $mac = strtolower($macMatch[1]);
+        try {
+            $deviceSessionId = (int)$db->getString('select max(sessionid) from session where ip=:ip and username=:username and active=1 and logouttime is null', array(':ip'=>$clientIp, ':username'=>$username));
+            if ($deviceSessionId > 0) {
+                $db->execute('insert into hotspotSubscriberDevice(deviceKey,sessionId,boundTime,lastSeen) values(:mac,:session,NOW(),NOW()) on duplicate key update sessionId=values(sessionId),boundTime=NOW(),lastSeen=NOW()', array(':mac'=>$mac, ':session'=>$deviceSessionId));
+            }
+        } catch (Throwable $e) {
+            error_log('Unable to remember authenticated hotspot device: ' . $e->getMessage());
+        }
+    }
+}
 
 $output=[];
 $status=1;

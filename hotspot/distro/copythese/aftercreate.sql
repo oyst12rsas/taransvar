@@ -15,10 +15,8 @@ PREPARE add_is_admin_stmt FROM @add_is_admin;
 EXECUTE add_is_admin_stmt;
 DEALLOCATE PREPARE add_is_admin_stmt;
 
-INSERT INTO `user` (username, password, isAdmin, verified)
-SELECT 'admin', SUBSTRING(REPLACE(UUID(),'-',''),1,16), b'1', b'1'
-WHERE NOT EXISTS (SELECT 1 FROM `user` WHERE username='admin');
-
+-- Do not create a local back-office administrator for a hotspot. Managers
+-- authenticate through the enrolled Google account and authenticator.
 -- Remove obsolete dual-use legacy records if an older install created them.
 DELETE FROM radcheck WHERE username='admin';
 DELETE FROM radusergroup WHERE username='admin';

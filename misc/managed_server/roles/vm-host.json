@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "name": "vm-host",
+  "title": "VM host",
+  "description": "Read-only inventory of local libvirt system guests",
+  "checks": [
+    {"id": "guests", "title": "Virtual machines", "kind": "libvirt", "always": true},
+    {"id": "images", "title": "VM storage", "kind": "disk", "path": "/var/lib/libvirt/images", "always": true}
+  ]
+}

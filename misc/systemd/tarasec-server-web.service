@@ -1,0 +1,30 @@
+[Unit]
+Description=TaraSec managed server status for paired phones
+Wants=network-online.target
+After=network-online.target netbird.service
+# The management address can appear late after a boot, so never give up.
+StartLimitIntervalSec=0
+
+[Service]
+User=tarasec-server
+Group=tarasec-server
+ExecStart=/usr/bin/python3 -I /usr/local/lib/tarasec-server/managed_server.py serve
+Restart=always
+RestartSec=10
+StateDirectory=tarasec-server-web
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

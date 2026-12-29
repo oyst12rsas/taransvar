@@ -41,7 +41,7 @@ class UnitStatement {
 }
 class mysqli {
     public function __construct(public array $units) {}
-    public function query(string $sql): UnitResult { return new UnitResult([['adminIP'=>ip2long('192.168.50.1'),'nettmask'=>ip2long('255.255.255.0')]]); }
+    public function query(string $sql): UnitResult { return new UnitResult([['internalIP'=>ip2long('192.168.50.1'),'nettmask'=>ip2long('255.255.255.0')]]); }
     public function prepare(string $sql): UnitStatement { return new UnitStatement($this->units); }
 }
 define('MYSQLI_ASSOC',1);

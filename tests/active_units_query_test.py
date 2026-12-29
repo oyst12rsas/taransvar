@@ -17,7 +17,7 @@ class ActiveUnitsQueryTest(unittest.TestCase):
         self.db.create_function('INET_NTOA', 1, lambda value: value)
         self.db.executescript('''
             CREATE TABLE unit (unitId INTEGER PRIMARY KEY, description TEXT,
-                lastSeen INTEGER, mac BLOB, vci TEXT, ipAddress TEXT,
+                lastSeen INTEGER, unitType TEXT DEFAULT 'network_unit', mac BLOB, vci TEXT, ipAddress TEXT,
                 hostname TEXT, dhcpClientId BLOB);
             CREATE TABLE traffic (ipFrom TEXT, lastSeen INTEGER, created INTEGER);
             CREATE TABLE unitPort (unitId INTEGER, created INTEGER);

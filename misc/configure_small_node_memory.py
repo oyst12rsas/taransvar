@@ -79,13 +79,14 @@ def swap_plan(memory, swap_on, fstab_has, disk_used, disk_available, disk_limit,
 def db_profile(flavor, memory):
     pool = '64M' if memory < 1280 * MiB else '128M'
     lines = ['# Written by TaraSec misc/configure_small_node_memory.py for nodes under 2 GiB RAM.',
-             '# Delete this file, or set your own values in a later file, to change them.',
+             '# To change them, edit this file or set your own values in a later file; upgrades',
+             '# then leave both alone. Empty this file to go back to the server defaults.',
              '[mysqld]',
              'innodb_buffer_pool_size = ' + pool,
-             'innodb_log_buffer_size = 8M',
-             'key_buffer_size = 8M']
+             'innodb_log_buffer_size = 8M']
     if flavor == 'mariadb':
-        lines.append('aria_pagecache_buffer_size = 16M')
+        # Ubuntu's MySQL package sets its own small key_buffer_size, in a file read after this one.
+        lines += ['key_buffer_size = 8M', 'aria_pagecache_buffer_size = 16M']
     lines += ['tmp_table_size = 16M', 'max_heap_table_size = 16M', 'performance_schema = OFF']
     return '\n'.join(lines) + '\n'
 
@@ -100,6 +101,20 @@ def owner_db_settings(print_defaults_text):
     return sorted(found)
 
 
+def effective(print_defaults_text):
+    """The value each profile option ends up with: the last file that sets it wins."""
+    values = {}
+    for line in print_defaults_text.splitlines():
+        name, _, value = line.strip().lstrip('-').partition('=')
+        if name.replace('-', '_') in DB_KEYS:
+            values[name.replace('-', '_')] = value.strip()
+    return values
+
+
+def profile_values(profile_text):
+    return dict(line.split(' = ', 1) for line in profile_text.splitlines() if ' = ' in line)
+
+
 def size_bytes(text):
     text = str(text).strip().upper()
     factor = {'K': KiB, 'M': MiB, 'G': GiB}.get(text[-1:], 1)
@@ -108,7 +123,7 @@ def size_bytes(text):
 
 def lowered(profile_text, current):
     """SET GLOBAL statements that only ever lower a running value."""
-    wanted = dict(line.split(' = ', 1) for line in profile_text.splitlines() if ' = ' in line)
+    wanted = profile_values(profile_text)
     result = []
     for name in DYNAMIC:
         if name in wanted and name in current and int(current[name]) > size_bytes(wanted[name]):
@@ -190,7 +205,20 @@ def make_zram(size):
         raise RuntimeError('tarasec-zram-swap.service failed: ' + (result.stderr or result.stdout).strip()[-300:])
 
 
+def swap_not_ours():
+    """Why swap must be left alone, or None."""
+    if run(['systemd-detect-virt', '--container', '--quiet']).returncode == 0:
+        return 'a container uses the swap of its host'
+    if SYSCTL.exists() and not ZRAM_UNIT.exists() and not swap_active(Path('/proc/swaps').read_text()):
+        return 'the swap added earlier was removed since; leaving it off'
+    return None
+
+
 def configure_swap(memory, report_only):
+    reason = swap_not_ours() if memory < SMALL_RAM else None
+    if reason:
+        print('Swap: no change (' + reason + ')')
+        return
     stat = os.statvfs('/')
     plan, reason = swap_plan(memory, swap_active(Path('/proc/swaps').read_text()),
                              fstab_swap(Path('/etc/fstab').read_text()) or ZRAM_UNIT.exists(),
@@ -211,25 +239,34 @@ def configure_database(memory, report_only):
         return
     target = directory / DB_NAME
     profile = db_profile(flavor, memory)
-    if not target.exists():
-        defaults = run(['my_print_defaults', '--mysqld'])
-        owner = owner_db_settings(defaults.stdout) if defaults.returncode == 0 else None
-        if owner is None or owner:
-            print('Database: no change (' + ('owner already sets ' + ', '.join(owner) if owner
-                  else 'could not read the effective configuration') + ')')
+    # Only MariaDB's tool knows --mysqld; MySQL's wants the group names the server reads.
+    defaults = run(['my_print_defaults'] + (['--mysqld'] if flavor == 'mariadb' else ['mysqld', 'server']))
+    if defaults.returncode:
+        print('Database: no change (could not read the effective configuration)')
+        return
+    if target.exists():
+        if target.read_text() != profile:
+            print('Database: no change (' + str(target) + ' was edited)')
             return
+        wanted, now = profile_values(profile), effective(defaults.stdout)
+        owner = sorted(name for name in wanted if now.get(name) != wanted[name])
+    else:
+        owner = [name for name in owner_db_settings(defaults.stdout) if name in profile_values(profile)]
+    if owner:
+        print('Database: no change (owner sets ' + ', '.join(owner) + ')')
+        return
     print('Database: ' + flavor + ' small-RAM profile in ' + str(target))
     if report_only:
         return
-    previous = target.read_text() if target.exists() else None
+    existed = target.exists()
     write(target, profile)
     # The server rejects unknown or invalid options here; never leave a file
     # that would stop the database at its next restart.
-    if Path(server).exists() and run([server, '--help', '--verbose'], timeout=60).returncode:
-        if previous is None:
+    # MySQL's --help accepts unknown options, so it needs its own check.
+    check = ['--help', '--verbose'] if flavor == 'mariadb' else ['--validate-config', '--user=mysql']
+    if Path(server).exists() and run([server, *check], timeout=60).returncode:
+        if not existed:
             target.unlink()
-        else:
-            write(target, previous)
         print('Database: profile rejected by ' + str(server) + '; left unchanged')
         return
     if client:

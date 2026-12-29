@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS aiGatewayAssessment (
     UNIQUE KEY uq_ai_gateway_external (gatewayIp,gatewayAssessmentId)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- dailyCallLimit: assessment calls per gateway per day; 0 (the default) = no limit.
+-- Set one when the model has a per-call cost (a paid provider); the internal
+-- Flowise/Ollama service needs none. A reached limit is a skip on the gateway.
 -- Example: sponsor gateway 100.68.10.7 for up to 12 calls/day:
 -- INSERT INTO aiGatewayPolicy (gatewayIp,taraSecFundedTest,dailyCallLimit,comment)
 -- VALUES (INET_ATON('100.68.10.7'),b'1',12,'TaraSec AI test')

@@ -85,9 +85,9 @@ sub sync_commands {
                        flag=>$_->{flag}, source=>$_->{source}} }
         @{ $db->selectall_arrayref('SELECT ruleKey,argvTemplate,params,flag,source FROM operationsCommand LIMIT 20000', {Slice=>{}}) };
     my @asks = map { {ask_id=>$_->{askId}, argv=>$decode->($_->{argv}), argv_sha256=>$_->{argvSha256},
-                      approver=>$_->{approverRole}, decision=>$_->{decision}, decided_by=>$_->{decidedBy},
+                      approver=>$_->{approverRole}, decision=>$_->{decision}, outcome=>$_->{outcome}, decided_by=>$_->{decidedBy},
                       decided_via=>$_->{decidedVia}, decided_at=>$_->{decidedAt}} }
-        @{ $db->selectall_arrayref('SELECT askId,argv,argvSha256,approverRole,decision,decidedBy,decidedVia,decidedAt FROM operationsCommandAsk WHERE consumedAt IS NULL ORDER BY createdAt LIMIT 500', {Slice=>{}}) };
+        @{ $db->selectall_arrayref('SELECT askId,argv,argvSha256,approverRole,decision,outcome,decidedBy,decidedVia,decidedAt FROM operationsCommandAsk WHERE consumedAt IS NULL ORDER BY createdAt LIMIT 500', {Slice=>{}}) };
     return {rules=>\@rules, asks=>\@asks};
 }
 

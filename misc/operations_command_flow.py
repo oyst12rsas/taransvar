@@ -123,6 +123,23 @@ class Registry:
             self.record['always_run'].pop(key)
         if tightened:
             self.save()
+        declined = self.record.setdefault('declined', {})
+        changed = False
+        for ask in self.db_asks:
+            ask_id = ask['ask_id']
+            entry = declined.get(ask_id)
+            if (entry and ask.get('outcome') == 'reopened'
+                    and ask.get('argv') == entry['argv']
+                    and ask.get('argv_sha256') == entry['argv_sha256']
+                    and ask.get('approver') == entry['approver']):
+                self.record['pending'][ask_id] = dict(declined.pop(ask_id), manual_review=True)
+                changed = True
+        for ask_id, entry in list(declined.items()):
+            if self.now() >= entry['deadline']:
+                declined.pop(ask_id)
+                changed = True
+        if changed:
+            self.save()
         findings += oc.tripwire(db_rules, self.db_asks, self.record)
         for ask in self.db_asks:
             if ask['ask_id'] not in self.record['pending'] and ask['ask_id'] not in self.record.get('approved', {}):
@@ -176,7 +193,11 @@ def collect_decisions(registry, record_event):
         if choice in ('run', 'always_ask', 'always_run'):
             record['approved'][ask_id] = dict(entry, choice=choice, approved_at=now)
         else:
-            finish.append({'ask_id': ask_id, 'outcome': 'declined' if choice == 'no' else 'blocked_never', 'at': now})
+            outcome = 'declined' if choice == 'no' else 'blocked_never'
+            if choice == 'no' and 'run' in entry.get('choices', {}).get('gatekeeper', []):
+                record.setdefault('declined', {})[ask_id] = entry
+                outcome = 'declined_reopenable'
+            finish.append({'ask_id': ask_id, 'outcome': outcome, 'at': now})
     for ask_id, entry in list(record['approved'].items()):
         if now > entry['approved_at'] + registry.authority['ask']['expires_seconds']:
             record['approved'].pop(ask_id)
@@ -219,7 +240,8 @@ def ai_decisions(registry, state, paid_policy, ask_model, reserve, record_event)
     now = registry.now()
     decide = []
     for entry in registry.record['pending'].values():
-        if entry['approver'] != 'ai' or entry.get('ai_verdict') or (entry.get('ai_after') or 0) > now:
+        if (entry['approver'] != 'ai' or entry.get('manual_review') or entry.get('ai_verdict')
+                or (entry.get('ai_after') or 0) > now):
             continue
         if paid_policy is None:
             if not entry.get('ai_unavailable'):

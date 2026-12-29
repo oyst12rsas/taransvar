@@ -70,7 +70,7 @@ denied_page() {
 <a class=\"btn btn2\" href=\"tarasec://identity\">Open the TaraSec app</a>"
 
     if [ "$test_setup" = "1" ]; then
-        echo "<div class=\"note\"><b>Hotspot test setup</b><br>This hotspot is currently configured with a local test account. Its username and password are intentionally not displayed on the captive portal.<br><br><b>Hotspot operator:</b> on the hotspot computer, create or reset the back-office administrator password with:<br><code>sudo tarasec-users --set-admin-password</code><br><br>Then open the hotspot administration system and sign in with that administrator account.</div>
+        echo "<div class=\"note\"><b>Hotspot test setup</b><br>This hotspot is currently configured with a local test account. Its username and password are intentionally not displayed on the captive portal.<br><br><b>Hotspot operator:</b> use the enrolled Google manager account and its authenticator to sign in to the administration system. No local hotspot administrator is created automatically.</div>
 <a class=\"btn btn2\" href=\"$loginbase/index.php?f=main_login\">Hotspot administration</a>"
     fi
 
@@ -83,6 +83,7 @@ $custom_inputs
 <label for=\"tsuser\"><b>Username</b></label><input id=\"tsuser\" class=\"field\" name=\"name\" autocomplete=\"username\" required>
 <label for=\"tspass\"><b>Password</b></label><input id=\"tspass\" class=\"field\" name=\"pass\" type=\"password\" autocomplete=\"current-password\" required>
 <label class=\"small\" style=\"display:block;margin:0 0 12px\"><input id=\"tsremember\" type=\"checkbox\" checked> Remember username on this device</label>
+<label class=\"small\" style=\"display:block;margin:0 0 12px\"><input type=\"checkbox\" name=\"remember_device\" value=\"1\" checked> Keep me logged in on this device</label>
 <input class=\"btn\" type=\"submit\" value=\"Log in\"></form>
 <script>(function(){try{var f=document.getElementById('tslogin'),u=document.getElementById('tsuser'),r=document.getElementById('tsremember'),k='tarasec_hotspot_username';var v=localStorage.getItem(k);if(v){u.value=v;}f.addEventListener('submit',function(){if(r.checked){localStorage.setItem(k,u.value);}else{localStorage.removeItem(k);}});}catch(e){}})();</script>
 <div class=\"note\"><b>Need access?</b><br>Available plans and payment options are shown below when online payment is configured. You can also ask the hotspot operator for access.</div>"

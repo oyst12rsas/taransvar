@@ -181,8 +181,21 @@ def require_quiet(port):
     if not 30 <= quiet <= 600 or not 2 <= threshold <= 100:
         raise ValueError('Invalid SSH attack threshold or quiet interval')
     run('systemctl', 'is-active', '--quiet', 'tarasec-ssh-honeypot.service')
+    # Match the existing JSON messages before journalctl applies its line limit.
+    # Keep decoding below so a text match alone never counts as attack evidence.
+    pattern = (
+        rf'^\{{(?=.*"dst_port"\s*:\s*{port}\s*[,}}])'
+        r'(?=.*"sensor"\s*:\s*"tarasec-ssh-lite")'
+        r'(?=.*"event"\s*:\s*"ssh_(?:session_connect|login_failed|login_success)")'
+    )
     result = run('journalctl', '-u', 'tarasec-ssh-honeypot.service', '--since', f'-{quiet} seconds',
-                 '-n', '2001', '-o', 'json', '--no-pager')
+                 '--grep', pattern, '--case-sensitive=yes', '-n', '2001',
+                 '-o', 'json', '--no-pager', '--quiet', check=False)
+    # journalctl --grep returns 1 without output when there are no matches.
+    if result.returncode == 1 and not result.stdout and not result.stderr:
+        return
+    if result.returncode or result.stderr:
+        raise DecoyCommandError('journalctl', result)
     records = result.stdout.splitlines()
     if len(records) > 2000:
         raise RuntimeError('SSH opening refused: honeypot evidence is overloaded; retry after a quiet period')

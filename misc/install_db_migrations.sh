@@ -15,6 +15,14 @@ fi
 test -f "$repo_root/misc/install.sql"
 test -f "$repo_root/misc/upgrade_db.pl"
 
+# Machines on the standard upgrade get their migrations from it, from the
+# release being installed. A timer bound to this checkout would fail as soon
+# as the checkout is behind the database.
+if [[ -e /var/lib/tarasec/upgrade/state.json ]]; then
+    echo 'Database migrations are applied by the standard upgrade on this machine: sudo tarasec upgrade'
+    exit 0
+fi
+
 cat > /etc/systemd/system/tarasec-db-migrate.service <<EOF
 [Unit]
 Description=Apply reviewed TaraSec local database migrations

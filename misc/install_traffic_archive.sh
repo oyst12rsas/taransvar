@@ -1,16 +1,36 @@
 #!/usr/bin/env bash
 # Install or update the optional traffic archive job. Set up /etc/tarasec-traffic-archive.conf first.
+# --automatic (install and upgrade): do nothing on machines without an archive job, and
+# bring a job installed before the repo had it up to date, keeping its archive server.
 set -euo pipefail
 (( EUID == 0 )) || { echo 'Run as root: sudo bash misc/install_traffic_archive.sh' >&2; exit 1; }
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-conf=/etc/tarasec-traffic-archive.conf
+. "$repo_root/misc/archive_job_lib.sh"
+conf_dir=${TARASEC_CONF_DIR:-/etc}
+unit_dir=${TARASEC_UNIT_DIR:-/etc/systemd/system}
+bin_dir=${TARASEC_BIN_DIR:-/usr/local/sbin}
+conf=$conf_dir/tarasec-traffic-archive.conf
+automatic=0
+case "${1:-}" in
+    '') ;;
+    --automatic) automatic=1 ;;
+    *) echo 'Usage: install_traffic_archive.sh [--automatic]' >&2; exit 2 ;;
+esac
+if (( automatic )); then
+    [[ -e $conf ]] || exit 0
+    if grep -qE '^ENABLED=0[[:space:]]*$' "$conf"; then
+        echo 'Traffic archive stays off: ENABLED=0.'; exit 0
+    fi
+    adopt_archive_conf "$conf" "$bin_dir/tarasec-traffic-archive" 7 1 \
+        "$conf_dir/tarasec-statuslog-archive.conf"
+fi
 if [[ ! -e $conf ]] || ! grep -qE '^ARCHIVE_TARGET=[^[:space:]]+@[^[:space:]]+' "$conf"; then
     echo "Nothing changed. Set ARCHIVE_TARGET=user@host in $conf first; see misc/traffic-archive.conf.example." >&2
     exit 1
 fi
 bash -n "$repo_root/misc/tarasec-traffic-archive"
-install -m 0755 "$repo_root/misc/tarasec-traffic-archive" /usr/local/sbin/tarasec-traffic-archive
-cat > /etc/systemd/system/tarasec-traffic-archive.service <<'EOF'
+install -m 0755 "$repo_root/misc/tarasec-traffic-archive" "$bin_dir/tarasec-traffic-archive"
+cat > "$unit_dir/tarasec-traffic-archive.service" <<UNIT
 [Unit]
 Description=Archive and prune old TaraSec traffic
 Wants=network-online.target
@@ -18,14 +38,14 @@ After=network-online.target mariadb.service
 
 [Service]
 Type=oneshot
-EnvironmentFile=/etc/tarasec-traffic-archive.conf
-ExecStart=/usr/local/sbin/tarasec-traffic-archive
+EnvironmentFile=$conf
+ExecStart=$bin_dir/tarasec-traffic-archive
 TimeoutStartSec=10min
 Nice=10
 IOSchedulingClass=idle
 UMask=0077
-EOF
-cat > /etc/systemd/system/tarasec-traffic-archive.timer <<'EOF'
+UNIT
+cat > "$unit_dir/tarasec-traffic-archive.timer" <<'UNIT'
 [Unit]
 Description=Run TaraSec traffic archival every 15 minutes
 
@@ -37,7 +57,8 @@ Unit=tarasec-traffic-archive.service
 
 [Install]
 WantedBy=timers.target
-EOF
+UNIT
+[[ -n ${TARASEC_UNIT_DIR:-} ]] && exit 0
 systemctl daemon-reload
 systemctl enable --now tarasec-traffic-archive.timer
 echo 'Traffic archive installed. Inspect: journalctl -u tarasec-traffic-archive.service -n 50 --no-pager'

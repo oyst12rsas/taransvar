@@ -152,6 +152,14 @@ Relevant maintained files:
 - invokes `misc/install_opennds.sh` with the actual interface, client address and SSID;
 - verifies `ndsctl status`, TaraSec ThemeSpec selection and Apache port 8080.
 
+The database `unit` table is the canonical client inventory used by tagging.
+DHCP capture and authenticated openNDS sessions record hotspot clients there.
+VPN routers remain in `partnerRouter`; they are a different entity. Gatekeeper
+labels client rows by discovery type.
+The hotspot installer and managed Gatekeeper upgrade install the hotspot/DHCP
+watcher so interface discovery and capture do not depend on a hard-coded
+`wlan0` name or a manually run setup command.
+
 A successful `ndsctl status` with the default openNDS page is **not** a successful TaraSec hotspot installation.
 
 ## Important captive portal port behavior

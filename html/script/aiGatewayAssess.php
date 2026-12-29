@@ -59,6 +59,7 @@ function callsToday(mysqli $conn, string $ip): int
     return (int)($row['c'] ?? 0);
 }
 
+$requestId = '';
 try {
     if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
         replyJson(405, ['ok'=>false,'error'=>'post_required']);
@@ -75,6 +76,8 @@ try {
     }
     $input = json_decode($body, true);
     if (!is_array($input)) replyJson(400, ['ok'=>false,'error'=>'invalid_json']);
+    $requestId = (string)($input['request_id'] ?? '');
+    if (!preg_match('/^[a-f0-9]{32}$/D', $requestId)) $requestId = bin2hex(random_bytes(16));
     $question = trim((string)($input['question'] ?? ''));
     if ($question === '') replyJson(400, ['ok'=>false,'error'=>'question_required']);
 
@@ -102,7 +105,12 @@ try {
     }
 
     $question .= gatewayAiIdentityConstraint($question);
-    $payload = json_encode(['question'=>$question], JSON_UNESCAPED_SLASHES);
+    $payload = json_encode([
+        'question'=>$question,
+        'request_id'=>$requestId,
+        'source_ip'=>$ip,
+        'chatId'=>$requestId,
+    ], JSON_UNESCAPED_SLASHES);
     $ch = curl_init($flowiseUrl);
     curl_setopt_array($ch, [
         CURLOPT_POST => true,
@@ -110,6 +118,7 @@ try {
         CURLOPT_HTTPHEADER => [
             'Content-Type: application/json',
             'Authorization: Bearer ' . $flowiseKey,
+            'X-Request-ID: ' . $requestId,
         ],
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 5,
@@ -122,13 +131,15 @@ try {
 
     if ($raw === false || $http < 200 || $http >= 300) {
         $failure = taraSecModelProviderFailure($http, is_string($raw) ? $raw : '');
-        error_log('aiGatewayAssess: '.$failure['error'].'; '.$failure['message']);
+        error_log('aiGatewayAssess request_id='.$requestId.' source_ip='.$ip.': '.$failure['error'].'; '.$failure['message']);
         $conn->close();
         replyJson(502, ['ok'=>false]+$failure);
     }
 
     $outer = json_decode($raw, true);
     $text = is_array($outer) ? (string)($outer['text'] ?? '') : '';
+    $flowiseChatId = is_array($outer) ? (string)($outer['chatId'] ?? '') : '';
+    $flowiseMessageId = is_array($outer) ? (string)($outer['chatMessageId'] ?? '') : '';
     if ($text === '') {
         $conn->close();
         replyJson(502, ['ok'=>false,'error'=>'invalid_ai_response']);
@@ -163,6 +174,7 @@ try {
     $stmt->execute();
     $assessmentId = (int)$stmt->insert_id;
     $stmt->close();
+    error_log('aiGatewayAssess request_id='.$requestId.' source_ip='.$ip.' flowise_chat_id='.$flowiseChatId.' flowise_message_id='.$flowiseMessageId.' assessment_id='.$assessmentId.' completed');
 
     $gatewayAssessmentId = 'central:' . $assessmentId;
     $stmt = $conn->prepare(
@@ -177,6 +189,10 @@ try {
         'ok'=>true,
         'assessmentId'=>$assessmentId,
         'gatewayAssessmentId'=>$gatewayAssessmentId,
+        'request_id'=>$requestId,
+        'source_ip'=>$ip,
+        'flowise_chat_id'=>$flowiseChatId,
+        'flowise_message_id'=>$flowiseMessageId,
         'fundingMode'=>'tarasec_test',
         'quota'=>['used'=>$used+1,'limit'=>$limit],
         'assessment'=>$assessment

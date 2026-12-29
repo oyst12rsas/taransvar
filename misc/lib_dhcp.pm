@@ -100,7 +100,7 @@ sub storeNewClient {
 	my ($szHexID, $szMac, $szVendorClass, $szHostname, $szIP, $dbh) = @_;
         
         #my $szSQL = "insert into dhcpClient (dhcpClientId, mac, vci, hostname) values (X'$szHexID', X'$szMac', '$szVendorClass', '$szHostname')";
-        my $szSQL = "insert into unit (dhcpClientId, mac, vci, hostname, ipAddress, lastSeen) values (X'$szHexID', X'$szMac', '$szVendorClass', '$szHostname', inet_aton('$szIP'), now())";
+        my $szSQL = "insert into unit (unitType, dhcpClientId, mac, vci, hostname, ipAddress, lastSeen) values ('dhcp_client', X'$szHexID', X'$szMac', '$szVendorClass', '$szHostname', inet_aton('$szIP'), now())";
         print "Storing unit: $szSQL\n";
         my $sth = $dbh->prepare($szSQL) or die "prepare statement failed: $dbh->errstr()";
         $sth->execute() or die "execution failed: $sth->errstr()";

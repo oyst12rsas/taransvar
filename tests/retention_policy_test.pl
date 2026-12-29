@@ -10,7 +10,7 @@ my $cfg = read_policy(undef);
 is($cfg->{TELEMETRY_DAYS}, 30, 'recent telemetry retained');
 is($cfg->{THREAT_DAYS}, 90, 'longer threat history');
 is($cfg->{TRAFFIC_DAYS}, 1, 'traffic kept 1 day');
-is($cfg->{STATUS_LOG_DAYS}, 7, 'status logs kept 7 days');
+is($cfg->{STATUS_LOG_DAYS}, 3, 'status logs kept 3 days');
 {
     my ($fh, $path) = tempfile();
     print $fh "TELEMETRY_DAYS=60\n"; close $fh;

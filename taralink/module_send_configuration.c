@@ -3,6 +3,7 @@
 #define MAX_SETUP_RECORDS 100
 #define PACKET_LEN_SAFETY_BUFFER	100
 
+#include <time.h>
 #include "../tarakernel/module_globals.h" 
 
 /*	READ HERE!
@@ -309,50 +310,143 @@ static int appendRegisteredDbPartners(MYSQL *conn, char *reply, size_t replySize
     return added;
 }
 
-static unsigned int readAdminSshPortFromConfig(void)
+#define STATIC_PARTNER_REFRESH_SECONDS 600
+
+/*
+ * Returns 1 when the static partner text differs from what was last sent, or
+ * when the last send is older than STATIC_PARTNER_REFRESH_SECONDS, and then
+ * remembers it as sent. Text that does not fit the remembered buffer is
+ * always reported as due, so an oversized list is never suppressed.
+ */
+static int staticPartnersDue(const char *lpStatic, time_t now)
 {
-    FILE *config = fopen("/etc/tarasecfw.conf", "r");
-    char line[512];
-    unsigned int port = 48222;
+    static char cLastSent[4096];
+    static time_t tLastSent = 0;
+    size_t nLength = strlen(lpStatic);
+
+    if (nLength >= sizeof(cLastSent))
+        return 1;
+    if (tLastSent != 0 && now - tLastSent < STATIC_PARTNER_REFRESH_SECONDS
+            && strcmp(cLastSent, lpStatic) == 0)
+        return 0;
+    memcpy(cLastSent, lpStatic, nLength + 1);
+    tLastSent = now;
+    return 1;
+}
+
+#define TARASEC_FW_CONFIG "/etc/tarasecfw.conf"
+#define DEFAULT_ADMIN_SSH_PORT 22	//Same default as misc/firewall.sh
+#define MAX_PROTECTED_PORT_RANGES 32	//Must match N_MAX_PROTECTED_PORT_RANGES in tarakernel.h
+
+/* Read NAME=value from tarasecfw.conf the way the shell scripts that source it
+ * do: optional "export", optional quotes, trailing comment allowed, and the
+ * last assignment wins. Returns 1 if the name is set. */
+static int readFwConfigValue(const char *lpFile, const char *lpName, char *lpValue, size_t nSize)
+{
+    FILE *config = fopen(lpFile, "r");
+    char line[1024];
+    int bFound = 0;
 
     if (!config)
-        return port;
+        return 0;
 
     while (fgets(line, sizeof(line), config)) {
-        char *p = line;
-        unsigned int configuredPort;
-        char extra;
+        char *p = line + strspn(line, " \t");
+        size_t nLength;
 
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (strncmp(p, "SSH_PORT", strlen("SSH_PORT")) != 0)
+        if (strncmp(p, "export", 6) == 0 && (p[6] == ' ' || p[6] == '\t'))
+            p += 6 + strspn(p + 6, " \t");
+        if (strncmp(p, lpName, strlen(lpName)) != 0)
             continue;
-
-        p += strlen("SSH_PORT");
-        while (*p == ' ' || *p == '\t')
-            p++;
+        p += strlen(lpName);
+        p += strspn(p, " \t");
         if (*p++ != '=')
             continue;
-        while (*p == ' ' || *p == '\t')
-            p++;
+        p += strspn(p, " \t");
 
-        int parsed;
-        if (*p == '"')
-            parsed = sscanf(p, "\"%u\" %c", &configuredPort, &extra);
-        else if (*p == '\'')
-            parsed = sscanf(p, "'%u' %c", &configuredPort, &extra);
+        if (*p == '"' || *p == '\'') {
+            char szQuote[2] = { *p++, 0 };
+            nLength = strcspn(p, szQuote);
+        }
         else
-            parsed = sscanf(p, "%u %c", &configuredPort, &extra);
-
-        if (parsed == 1 &&
-            configuredPort >= 1 && configuredPort <= 65535)
-            port = configuredPort;
-        else
-            fprintf(stderr, "Ignoring invalid SSH_PORT in /etc/tarasecfw.conf\n");
-        break;
+            nLength = strcspn(p, " \t\r\n#");
+        snprintf(lpValue, nSize, "%.*s", (int)nLength, p);
+        bFound = 1;
     }
     fclose(config);
-    return port;
+    return bFound;
+}
+
+/* Parse "N" or "N-M" (ports 1..65535) from the start to the end of lpText. */
+static int parsePortRange(const char *lpText, unsigned int *lpFirst, unsigned int *lpLast)
+{
+    char extra;
+
+    if (!*lpText || strspn(lpText, "0123456789-") != strlen(lpText) || strlen(lpText) > 11)
+        return 0;
+    if (sscanf(lpText, "%5u-%5u%c", lpFirst, lpLast, &extra) != 2) {
+        if (sscanf(lpText, "%5u%c", lpFirst, &extra) != 1)
+            return 0;
+        *lpLast = *lpFirst;
+    }
+    return *lpFirst >= 1 && *lpFirst <= *lpLast && *lpLast <= 65535;
+}
+
+static unsigned int readAdminSshPort(const char *lpFile, int bReport)
+{
+    char szValue[64];
+    unsigned int nFirst, nLast;
+
+    if (!readFwConfigValue(lpFile, "SSH_PORT", szValue, sizeof(szValue)) || !*szValue)
+        return DEFAULT_ADMIN_SSH_PORT;
+    if (parsePortRange(szValue, &nFirst, &nLast) && nFirst == nLast)
+        return nFirst;
+    if (bReport)
+        fprintf(stderr, "Ignoring invalid SSH_PORT in %s; protecting port %u\n", lpFile, DEFAULT_ADMIN_SSH_PORT);
+    return DEFAULT_ADMIN_SSH_PORT;
+}
+
+/* PROTECTED_PORTS: more TCP ports, besides SSH_PORT, that infected units above
+ * the SSH threshold may not reach. Comma/space separated, ranges allowed. */
+static void readProtectedPorts(const char *lpFile, char *lpPorts, size_t nSize, int bReport)
+{
+    char szValue[900];
+    char *lpSave = NULL;
+    int nCount = 0;
+
+    *lpPorts = 0;
+    if (!readFwConfigValue(lpFile, "PROTECTED_PORTS", szValue, sizeof(szValue)))
+        return;
+
+    for (char *lpItem = strtok_r(szValue, ", \t", &lpSave); lpItem; lpItem = strtok_r(NULL, ", \t", &lpSave)) {
+        unsigned int nFirst, nLast;
+        size_t nUsed = strlen(lpPorts);
+
+        if (!parsePortRange(lpItem, &nFirst, &nLast)) {
+            if (bReport)
+                fprintf(stderr, "Ignoring invalid PROTECTED_PORTS entry in %s: %s\n", lpFile, lpItem);
+            continue;
+        }
+        if (nCount >= MAX_PROTECTED_PORT_RANGES || nSize - nUsed < 13) {
+            if (bReport)
+                fprintf(stderr, "PROTECTED_PORTS in %s has more than %d entries; ignoring the rest\n", lpFile, MAX_PROTECTED_PORT_RANGES);
+            break;
+        }
+        snprintf(lpPorts + nUsed, nSize - nUsed, "%s%u-%u", nCount ? "," : "", nFirst, nLast);
+        nCount++;
+    }
+}
+
+/* The ports live in a file, so setup.handled does not show when they change.
+ * Remember what tarakernel was last sent and resend the setup on a difference. */
+static char cLastSentPorts[500];
+
+static void describeProtectedPorts(const char *lpFile, char *lpText, size_t nSize)
+{
+    char szPorts[450];
+
+    readProtectedPorts(lpFile, szPorts, sizeof(szPorts), 0);
+    snprintf(lpText, nSize, "%u^%s", readAdminSshPort(lpFile, 0), szPorts);
 }
 
 bool getSetupStringNewOk(MYSQL *conn, MYSQL *updateConn, char *cSetupString, int nBuffSize, bool bReadChangesOnly)
@@ -558,6 +652,8 @@ int sentConfiguration(int nSequenceNumber, int bIsInbound, int bReadChangesOnly)
 		if (bReadSetup)
 		{
 			char cSetupString[1000];
+			char cCurrentPorts[sizeof(cLastSentPorts)];
+			describeProtectedPorts(TARASEC_FW_CONFIG, cCurrentPorts, sizeof(cCurrentPorts));
 			//20k memory leak per minute before due to long mysql query.. Old method saved in getSetupStringOk() function...
 			//char cSetupStringNew[1000];
 			//if (//!getSetupStringOk(conn, updateConn, cSetupString, sizeof(cSetupString), bReadChangesOnly) ||
@@ -568,7 +664,7 @@ int sentConfiguration(int nSequenceNumber, int bIsInbound, int bReadChangesOnly)
 
 
 			//printf("Found setup row...\n");
-			if (!bReadChangesOnly || !nSetupHandled)
+			if (!bReadChangesOnly || !nSetupHandled || strcmp(cCurrentPorts, cLastSentPorts) != 0)
 			{
 				//printf("processing it...\n");
 				union _showStatusBitsUnion cShowStatusBits;
@@ -634,9 +730,11 @@ int sentConfiguration(int nSequenceNumber, int bIsInbound, int bReadChangesOnly)
 
 				unsigned int  nBlockingThreshold = atoi(setupRow[4]);
 				unsigned int  nBlockSshThreshold = atoi(setupRow[5]);
-				unsigned int  nAdminSshPort = readAdminSshPortFromConfig();
+				unsigned int  nAdminSshPort = readAdminSshPort(TARASEC_FW_CONFIG, 1);
+				char szProtectedPorts[450];
+				readProtectedPorts(TARASEC_FW_CONFIG, szProtectedPorts, sizeof(szProtectedPorts), 1);
 
-				snprintf(cSetupString, sizeof(cSetupString), "SETUP|%08X^%08X^%08X^%01X^%01X^%04X^%02X^%s^", adminIP, internalIP, nettmask, nBlockingThreshold, nBlockSshThreshold, nAdminSshPort, cShowStatusBits.nValues, szDontDmesgIPs);
+				snprintf(cSetupString, sizeof(cSetupString), "SETUP|%08X^%08X^%08X^%01X^%01X^%04X^%02X^%s^%s^", adminIP, internalIP, nettmask, nBlockingThreshold, nBlockSshThreshold, nAdminSshPort, cShowStatusBits.nValues, szDontDmesgIPs, szProtectedPorts);
 					//strcpy(cReply+strlen(cReply), "SETUP|");
 					//strcpy(cReply+strlen(cReply), row[0]);
 					//strcpy(cReply+strlen(cReply), "|");
@@ -664,7 +762,10 @@ int sentConfiguration(int nSequenceNumber, int bIsInbound, int bReadChangesOnly)
 					*/
 				int nPosLeft = sizeof(cReply)-strlen(cReply)-1;
 				if (nPosLeft > 0)
+				{
 					snprintf(cReply+strlen(cReply), nPosLeft, "%s|", cSetupString);	//ØT added "|"" 
+					snprintf(cLastSentPorts, sizeof(cLastSentPorts), "%u^%s", nAdminSshPort, szProtectedPorts);
+				}
 				else
 					nCharsTruncated += strlen(cSetupString);
 
@@ -884,6 +985,25 @@ int sentConfiguration(int nSequenceNumber, int bIsInbound, int bReadChangesOnly)
 
 				printf("****** Active: %d (%s), info: %s, severity: %s. After: %s/%s\n", nActive, row[5], row[6], row[8], lpSendInfectionInfo, lpSendSeverity);
 
+				/* Carry the infected unit in the info text, which tarakernel copies
+				 * unchanged into ELABORATED_THREAT_INFO and which the partner
+				 * notification sends too. Receivers use it to keep one hack report
+				 * per infected unit; older kernels and receivers just see longer
+				 * info. Appended (not prefixed) so DEMO: prefix checks still work,
+				 * and the info is shortened if needed so the suffix always fits the
+				 * 254 characters a receiver reads. */
+				char szInfoWithUnit[THREAT_INFO_TEXT_MAX + 1];
+				unsigned long nUnitId = row[7] ? strtoul(row[7], NULL, 10) : 0;
+				if (nUnitId)
+				{
+					char szUnitSuffix[32];
+					snprintf(szUnitSuffix, sizeof(szUnitSuffix), THREAT_INFO_UNIT_TAG "%lu", nUnitId);
+					int nRoom = THREAT_INFO_TEXT_MAX - (int)strlen(szUnitSuffix);
+					snprintf(szInfoWithUnit, sizeof(szInfoWithUnit), "%.*s%s", nRoom,
+					         lpSendInfectionInfo ? lpSendInfectionInfo : "NULL", szUnitSuffix);
+					lpSendInfectionInfo = szInfoWithUnit;
+				}
+
 				//printf("taralink: Infection found : %s-%s-%s-%s\n", row[0], row[1], row[5], row[2]);
 				//															ip		nett	active status  infID   severity botnetId info
 				int nPosLeft = sizeof(cReply)-strlen(cReply)-1;
@@ -986,16 +1106,24 @@ int sentConfiguration(int nSequenceNumber, int bIsInbound, int bReadChangesOnly)
 	        bFoundData = 1;
         }
 
+		/* Static partner lists are rebuilt on every run, unlike the rows above
+		 * that are marked handled once sent. Counting them as new data sent
+		 * the whole configuration to the kernel every second (and the module
+		 * logged each parse). Send them when they change, and refresh them
+		 * every STATIC_PARTNER_REFRESH_SECONDS so a reloaded module gets them back. */
+		size_t nStaticStart = strlen(cReply);
+		int nStaticPartners = 0;
+
 		/* Add registered TaraSec DB servers as kernel-only /32 partners. */
-		if (appendRegisteredDbPartners(conn, cReply, sizeof(cReply)) > 0)
-			bFoundData = 1;
+		nStaticPartners += appendRegisteredDbPartners(conn, cReply, sizeof(cReply));
 
 		/* Add explicitly configured demo destinations without persisting trust. */
-		if (appendDemoPartnersFromConfig(cReply, sizeof(cReply)) > 0)
-			bFoundData = 1;
+		nStaticPartners += appendDemoPartnersFromConfig(cReply, sizeof(cReply));
 
 		/* Scope Demo 4 tagging to the operator's configured /32 only. */
-		if (appendDemo4DestinationFromConfig(cReply, sizeof(cReply)) > 0)
+		nStaticPartners += appendDemo4DestinationFromConfig(cReply, sizeof(cReply));
+
+		if (nStaticPartners > 0 && staticPartnersDue(cReply + nStaticStart, time(NULL)))
 			bFoundData = 1;
 		//else
 		//	printf("No routers updated\n", nFound);

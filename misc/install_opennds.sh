@@ -175,10 +175,18 @@ else
     HOTSPOT_CIDR="192.168.50.0/24"
 fi
 
+# Do not expose the gateway's other web applications through the portal vhost.
+PORTAL_LOCATION=""
+if [[ "${TARASEC_GUARDED_GATEWAY:-}" = 1 ]]; then
+    PORTAL_LOCATION='<LocationMatch "^/(?!hotspot/(portal_login|portal_status|portal_global_bind|tarasec_identity|tarasec_hotspot_info)\.php$)">
+        Require all denied
+    </LocationMatch>'
+fi
 cat > /etc/apache2/conf-available/tarasec-captive-login.conf <<EOF
 Listen 8080
 <VirtualHost *:8080>
     DocumentRoot /var/www/html
+    $PORTAL_LOCATION
     <Directory /var/www/html/hotspot>
         Require ip $HOTSPOT_CIDR
         Options -Indexes
@@ -274,6 +282,14 @@ FirewallRuleSet users-to-router {
 walledgarden_fqdn_list tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com accounts.googleusercontent.com
 walledgarden_port_list 443
 EOF
+
+    # openNDS 10.x compares version parts separately and so rejects the newer
+    # libmicrohttpd 1.0.0 as older than 0.9.71. Override that only for 1.x.
+    MHD_VERSION="$(python3 -c 'import ctypes; m = ctypes.CDLL("libmicrohttpd.so.12"); m.MHD_get_version.restype = ctypes.c_char_p; print(m.MHD_get_version().decode())' 2>/dev/null || true)"
+    if [[ "$MHD_VERSION" =~ ^[1-9][0-9]*\. ]]; then
+        echo "    option use_outdated_mhd '1'" >> /etc/config/opennds
+        echo "use_outdated_mhd 1" >> /etc/opennds/opennds.conf
+    fi
 
     # dnsmasq reads nftset directives only when its process starts. Cycle only
     # the hotspot connection, and only when the generated mapping changed.
@@ -588,7 +604,13 @@ EOF
     # Capture the complete status before matching it. With `set -o pipefail`,
     # `grep -q` can close a live ndsctl pipe after the first match, causing
     # ndsctl to receive SIGPIPE and making a valid status check fail.
-    NDS_STATUS="$(ndsctl status 2>/dev/null || true)"
+    # Exit status 4 means another ndsctl call holds the lock, so ask again.
+    for _ in $(seq 1 32); do
+        NDS_RC=0
+        NDS_STATUS="$(ndsctl status 2>/dev/null)" || NDS_RC=$?
+        [ "$NDS_RC" -eq 4 ] || break
+        sleep 0.25
+    done
     if ! grep -q "$HOTSPOT_IF" <<<"$NDS_STATUS"; then
         echo "ERROR: openNDS is running but its status does not reference hotspot interface $HOTSPOT_IF." >&2
         printf '%s\n' "$NDS_STATUS" >&2

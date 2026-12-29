@@ -81,6 +81,7 @@ for my $client_key (keys %{$data->{clients}}) {
         eval {
             $roaming->execute($device_key);
             my ($is_roaming) = $roaming->fetchrow_array;
+            $roaming->finish;
             if ($is_roaming) {
                 my $access_body = curl_form(
                     $access_url,
@@ -159,6 +160,7 @@ for my $client_key (keys %{$data->{clients}}) {
         $dbh->begin_work;
         $find->execute($ip);
         my ($session_id,$username) = $find->fetchrow_array;
+        $find->finish;
         if (!$session_id || !defined $username) {
             $dbh->rollback;
             next;
@@ -166,6 +168,7 @@ for my $client_key (keys %{$data->{clients}}) {
 
         $checkpoint->execute($session_id);
         my ($old_up,$old_down) = $checkpoint->fetchrow_array;
+        $checkpoint->finish;
         $old_up = 0 unless defined $old_up;
         $old_down = 0 unless defined $old_down;
 
@@ -180,9 +183,11 @@ for my $client_key (keys %{$data->{clients}}) {
             if ($device_key ne '') {
                 $roaming->execute($device_key);
                 my ($is_roaming,$customer_id) = $roaming->fetchrow_array;
+                $roaming->finish;
                 if ($is_roaming) {
                     $earning_config->execute();
                     my ($rate,$fee_percent,$currency,$is_demo) = $earning_config->fetchrow_array;
+                    $earning_config->finish;
                     if (defined $rate && $rate >= 0) {
                         my $usage_mib = $delta_kib / 1024.0;
                         my $gross = $usage_mib * $rate;
@@ -200,6 +205,7 @@ for my $client_key (keys %{$data->{clients}}) {
         $touch->execute($session_id);
         $remaining->execute($username);
         my ($type,$quota,$usage) = $remaining->fetchrow_array;
+        $remaining->finish;
         $dbh->commit;
 
         if (($type // '') eq 'quota' && ($quota // 0) > 0 && ($usage // 0) >= $quota) {
@@ -208,8 +214,9 @@ for my $client_key (keys %{$data->{clients}}) {
         }
     };
     if ($@) {
+        my $error = $@;
         eval { $dbh->rollback };
-        logger("accounting failed for $ip: $@");
+        logger("accounting failed for $ip: $error");
     }
 }
 $dbh->disconnect;

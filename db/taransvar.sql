@@ -644,7 +644,7 @@ CREATE TABLE `setup` (
   iptablesAllowPing bit(1) not null default b'1',
   `requestReboot` bit(1) NOT NULL DEFAULT b'0',
   `requestShutdown` bit(1) NOT NULL DEFAULT b'0',
-  `hotspot` bit(1) NOT NULL DEFAULT b'1',
+  `hotspot` bit(1) NOT NULL DEFAULT b'0',
   requireRegistration bit(1) not null default b'0',
   selfRegistration bit(1) not null default b'1',
   `ssid` varchar(150) NOT NULL DEFAULT '',
@@ -719,6 +719,7 @@ CREATE TABLE `unit` (
   `vci` varchar(100) DEFAULT NULL,
   `hostname` varchar(200) DEFAULT NULL,
   `lastSeen` timestamp NULL DEFAULT NULL,
+  `unitType` varchar(24) NOT NULL DEFAULT 'network_unit',
   `created` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`unitId`)
 ) ENGINE=InnoDB AUTO_INCREMENT=18 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

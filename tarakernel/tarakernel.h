@@ -199,6 +199,12 @@ struct _Remote_infection {
 #define N_MAX_SYN_SEEN 50
 #define N_MAX_REMOTE_INFECTION_INFOS 100
 #define N_MAX_IPs_NOT_TO_LOG_TO_DMESG 10
+#define N_MAX_PROTECTED_PORT_RANGES 32
+
+struct _PortRange {
+	u16 nFirst;
+	u16 nLast;
+};
 
 struct _Setup {
 	bool bTrafficReportsBeingHandled;
@@ -236,6 +242,8 @@ struct _Setup {
 	unsigned char nBlockIncomingTaggedTrafficLevel;
 	unsigned char nBlockSshThreshold;
 	unsigned short nAdminSshPort;
+	struct _PortRange cProtectedPorts[N_MAX_PROTECTED_PORT_RANGES];	//PROTECTED_PORTS in tarasecfw.conf, besides nAdminSshPort
+	unsigned int nProtectedPorts;
 	
 	struct _CheckIp cCheckThese[C_CHECK_ARRAY_SIZE];
 
@@ -262,6 +270,7 @@ struct _Node {
 void getMeAndMine(char *lpBuf, int nBufSize);
 int isMeOrMine(unsigned int nIp);
 int isSubNet(unsigned int nIp);
+bool dropInfectedToProtectedPort(struct _PacketInspection *pPacket, struct _InfectionSpecification *pInfected, const char *lpHook);	//module_pre_routing_handler.c
 void debugRoutine(void);  //Defined in module_timing_operations.c, called in tarakernel.c when receiving request for status from taralink.
 int checkFixTagging(struct _PacketInspection *pPacket, bool bForwarding, const struct nf_hook_state *state);   //module_forwarding.c
 void *memAlloc(size_t nSize);  //Defined in module_pointer_list.c

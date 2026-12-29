@@ -4,11 +4,15 @@ These tests never change host firewall rules. The packet checks interpret the
 generated allow/drop list; live Netfilter enforcement remains a deployment check.
 """
 import ipaddress
+import io
 import json
 import os
+from contextlib import redirect_stdout
+from unittest.mock import patch
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -38,7 +42,7 @@ elif name=='ip6tables-restore':
             for name in ['wg', 'ip6tables', 'ip6tables-restore']:
                 (folder / name).symlink_to(command)
             env = os.environ | dict(PATH=str(folder)+':'+os.environ['PATH'],
-                CAPTURE=str(folder/'capture'), WAN_INTERFACE='wt0', SSH_PORT='5822',
+                CAPTURE=str(folder/'capture'), CONTROL_INTERFACE='wt0', SSH_PORT='5822',
                 ALLOW_WEB='1', ALLOW_PING='0', TCP_PORTS='514', UDP_PORTS='5551,5552',
                 SSH_ALLOWED_SOURCES='100.68.10.7', SSH_ALLOWED_IPV6_SOURCES='',
                 IPV6_TRANSPORT_UDP_PORTS='',
@@ -132,7 +136,7 @@ tarasec_ipv6_apply
 
     def test_invalid_config_and_failed_validation_never_apply(self):
         for values in [dict(TCP_PORTS='99999'),dict(UDP_PORTS='bad'),
-                dict(SSH_ALLOWED_IPV6_SOURCES='100.68.10.7'),dict(WAN_INTERFACE='wt0 injected')]:
+                dict(SSH_ALLOWED_IPV6_SOURCES='100.68.10.7'),dict(CONTROL_INTERFACE='wt0 injected')]:
             result,captured=self.generate(**values)
             self.assertNotEqual(result.returncode,0)
             self.assertEqual(captured,[])
@@ -145,12 +149,129 @@ tarasec_ipv6_apply
         script=(ROOT/'misc/firewall.sh').read_text()
         self.assertLess(script.index('tarasec_ipv6_prepare'),script.index('iptables -F'))
         self.assertLess(script.index('tarasec_ipv6_apply'),script.index('netfilter-persistent save'))
-        self.assertLess(script.index('Node firewall logging installed'),script.index('source "$(dirname'))
+        self.assertLess(script.index('SSH_GOOGLE_REOPEN_ENABLED'),script.index('iptables -F'))
+        self.assertLess(script.index('flock -x 9'),script.index('iptables -F'))
+        self.assertLess(script.index('ssh_google_window.reconcile()'),script.index('netfilter-persistent save'))
+        self.assertLess(script.index('Node firewall: scoped control-route guard installed'),script.index('source "$(dirname -- "${BASH_SOURCE[0]}")/firewall_ipv6.sh"'))
         self.assertLess(script.index('if [[ "$IPV6_ONLY" == 1 ]]'),script.index('iptables -F'))
         isolated=script.split('if [[ "$IPV6_ONLY" == 1 ]]',1)[1].split('fi',1)[0]
         self.assertIn('tarasec_ipv6_apply',isolated)
         self.assertIn('exit 0',isolated)
         self.assertNotIn('netfilter-persistent',isolated)
+
+
+
+class GatewayDriftRepairTests(unittest.TestCase):
+    """misc/gateway_firewall_drift.py: known drift is repaired by code, not by an AI."""
+    CONFIG = {'IS_GATEWAY': '1', 'SSH_PORT': '5822', 'SSH_ALLOWED_SOURCES': '192.0.2.7, 198.51.100.0/24',
+              'SSH_RECOVERY_SOURCES': '192.0.2.9'}
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / 'misc'))
+        import gateway_firewall_drift
+        self.drift = gateway_firewall_drift
+
+    def test_broad_ssh_rule_is_replaced_in_place(self):
+        broad = self.drift.broad_rule('5822')
+        rules = ['-A INPUT -i lo -j ACCEPT', broad, '-A INPUT -i ap0 -j ACCEPT', broad]
+        states = []
+
+        def run(argv, stdin=None):
+            if argv[1] == '-S':
+                return '-P INPUT DROP\n' + '\n'.join(rules)
+            if argv[1] == '-I':
+                rules.insert(int(argv[3]) - 1, '-A INPUT ' + ' '.join(argv[4:]))
+            else:
+                rules.remove('-A ' + ' '.join(argv[2:]))
+            states.append(list(rules))
+            return ''
+
+        replacement = self.drift.ssh_replacement(self.CONFIG)
+        self.assertTrue(self.drift.repair_live_ssh(self.CONFIG, replacement, run))
+        self.assertEqual(rules, ['-A INPUT -i lo -j ACCEPT'] + ['-A INPUT ' + ' '.join(r) for r in replacement]
+                         + ['-A INPUT -i ap0 -j ACCEPT'])
+        self.assertEqual([r[3] for r in replacement[:-1]], ['192.0.2.9/32', '192.0.2.7/32', '198.51.100.0/24'])
+        for state in states:  # No moment where an allowed administrator meets the REJECT first.
+            reject = [i for i, rule in enumerate(state) if 'REJECT' in rule]
+            if reject:
+                self.assertEqual(sum('-s ' in rule for rule in state[:reject[0]]), 3)
+
+    def test_nothing_is_replaced_without_a_usable_source_list(self):
+        self.assertIsNone(self.drift.ssh_replacement(dict(self.CONFIG, SSH_ALLOWED_SOURCES='')))
+        self.assertIsNone(self.drift.ssh_replacement(dict(self.CONFIG, ALLOW_SSH='0')))
+        with self.assertRaises(ValueError):
+            self.drift.ssh_replacement(dict(self.CONFIG, SSH_ALLOWED_SOURCES='${ADMINS}'))
+
+    def test_saved_rules_keep_everything_else(self):
+        saved = '*filter\n:INPUT DROP [0:0]\n' + self.drift.broad_rule('5822') + '\n-A INPUT -i ap0 -j ACCEPT\nCOMMIT\n'
+        text = self.drift.saved_with_replacement(saved, '5822', self.drift.ssh_replacement(self.CONFIG))
+        self.assertNotIn(self.drift.broad_rule('5822'), text)
+        self.assertIn('REJECT --reject-with tcp-reset\n-A INPUT -i ap0 -j ACCEPT\nCOMMIT\n', text)
+
+    def test_recent_logins_outside_the_list_are_counted(self):
+        log = ('Accepted publickey for a from 192.0.2.7 port 5 ssh2\nAccepted password for b from 203.0.113.5 port 6 ssh2\n'
+               'Accepted password for b from 127.0.0.1 port 6 ssh2\n')
+        found = self.drift.login_sources(lambda argv, missing_ok=False: log)
+        self.assertEqual(self.drift.shut_out(found, self.drift.allowed_sources(self.CONFIG)), 1)
+        self.assertEqual(self.drift.shut_out(found, ['192.0.2.7', '203.0.113.0/24', '']), 0)
+
+    def main(self, conf, *args, logins=''):
+        """Run the tool against drifted rules; returns exit code and the rules it changed."""
+        calls = []
+
+        def run(argv, stdin=None, missing_ok=False):
+            argv = [str(part) for part in argv]
+            if argv[0].endswith('journalctl'):
+                return logins
+            if argv[1:3] == ['-S', 'INPUT']:
+                return ('-P INPUT ACCEPT' if 'ip6' in argv[0] else '-P INPUT DROP\n' + self.drift.broad_rule('5822')) + '\n'
+            calls.append(argv)
+            return ''
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'fw.conf'
+            path.write_text('IS_GATEWAY=1\nSSH_PORT=5822\nSSH_ALLOWED_SOURCES="192.0.2.7"\n' + conf)
+            with patch.object(self.drift, 'run', run), patch.object(self.drift, 'RULES_V6', Path(tmp) / 'rules.v6'), \
+                    patch.object(self.drift, 'RULES_V4', Path(tmp) / 'rules.v4'), \
+                    patch.object(self.drift, 'WINDOW_LOCK', Path(tmp) / 'lock'), \
+                    patch.object(self.drift, 'login_sources', lambda: login_sources(lambda argv, missing_ok=False: logins)), \
+                    patch.object(self.drift, 'repair_live_ssh', lambda config, replacement: calls.append('ssh')), \
+                    redirect_stdout(io.StringIO()):
+                login_sources = self.drift.__dict__['_original_login_sources']
+                return self.drift.main([*args, str(path)]), calls
+
+    def test_agent_repairs_one_issue_unless_the_conf_says_no(self):
+        self.drift._original_login_sources = self.drift.login_sources
+        ssh, ipv6 = self.drift.ISSUES
+        code, calls = self.main('', '--protect-logins', '--issue', ssh)
+        self.assertEqual((code, calls), (0, ['ssh']))
+        code, calls = self.main('', '--protect-logins', '--issue', ipv6)
+        self.assertEqual(code, 0)
+        self.assertIn('--ipv6-only', calls[0])
+        self.assertNotIn('ssh', calls)
+        self.assertEqual(self.main('AUTO_FIREWALL_FIXES=no\n', '--protect-logins', '--issue', ssh), (5, []))
+        stranger = 'Accepted password for b from 203.0.113.5 port 6 ssh2\n'
+        self.assertEqual(self.main('', '--protect-logins', '--issue', ssh, logins=stranger), (4, []))
+
+    def test_repair_is_first_and_only_the_conf_can_switch_it_off(self):
+        installer = (ROOT / 'misc/install_gateway_firewall.sh').read_text()
+        self.assertNotIn('COHORT', installer)
+        self.assertNotIn('deployment-mode', installer)
+        self.assertIn('--protect-logins "$conf"', installer)
+        upgrade = (ROOT / 'misc/standard_upgrade.py').read_text()
+        runtime = upgrade[upgrade.index("    elif name == 'runtime':"):]
+        self.assertLess(runtime.index('install_gateway_firewall.sh'), runtime.index('install_telemetry_workers.py'))
+        catalog = json.loads((ROOT / 'misc/operations_issue_catalog.json').read_text())
+        for issue in self.drift.ISSUES:
+            self.assertEqual(catalog['entries'][issue]['handler'], 'firewall_repair')
+        agent = (ROOT / 'misc/install_operations_agent.sh').read_text()
+        for name in ('gateway_firewall_drift.py', 'firewall.sh', 'firewall_interfaces.sh', 'firewall_ipv6.sh'):
+            self.assertIn('$source_dir/' + name, agent)
+
+    def test_installer_checks_live_rules_and_general_ports_skip_ssh(self):
+        installer = (ROOT / 'misc/install_gateway_firewall.sh').read_text()
+        self.assertIn('gateway_firewall_drift.py" --check', installer)
+        self.assertIn('"$PORT" == "$SSH_PORT"', (ROOT / 'misc/firewall.sh').read_text())
 
 
 if __name__ == '__main__': unittest.main()

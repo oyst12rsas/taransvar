@@ -6,6 +6,8 @@ on:
       - 'release.json'
       - 'misc/*upgrade*'
       - 'misc/upgrade_status.pm'
+      - 'misc/gateway_hotspot.py'
+      - 'tests/gateway_hotspot_test.py'
       - 'misc/setup_ssh_honeypot.sh'
       - 'tests/honeypot_refresh_test.py'
       - 'tests/cron_systemd_ownership_test.py'
@@ -18,6 +20,8 @@ on:
       - 'html/gatekeeper/ajax/units_partners.php'
       - 'html/gatekeeper/func/unitsMore.php'
       - 'tests/*upgrade*'
+      - 'tests/migration_guard_test.pl'
+      - 'misc/install.sql'
       - '.github/workflows/upgrade-checks.yml'
 jobs:
   checks:
@@ -28,9 +32,10 @@ jobs:
       - run: python3 tests/standard_upgrade_test.py && sudo python3 tests/upgrade_pull_test.py
       - run: python3 -m unittest discover -s tests -p 'operations*_test.py'
       - run: python3 tests/automatic_upgrade_status_test.py
+      - run: python3 tests/gateway_hotspot_test.py
       - run: python3 tests/honeypot_refresh_test.py
       - run: python3 tests/cron_systemd_ownership_test.py
-      - run: perl tests/upgrade_receipt_test.pl && perl tests/upgrade_policy_test.pl
+      - run: perl tests/upgrade_receipt_test.pl && perl tests/upgrade_policy_test.pl && perl tests/migration_guard_test.pl
       - run: |
           php -l html/script/statusReport.php
           php -l html/script/upgradeNotices.php

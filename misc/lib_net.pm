@@ -399,13 +399,11 @@ sub checkNetworkSetup {
 		}
 	}
 
-	my $szExternalIP = $cSetup->{"adminIP"};
-
-	my $szCurrentExternalIp = ipOfDevice($szExternalNic);
-	
-	if ($szCurrentExternalIp ne $szExternalIP) {
-		printAndWarn($conn, "External IP changed from $szExternalIP to $szCurrentExternalIp (NOTE! Should also update routine for sending notification to partners)");  
-		setSetupField($conn, "adminIP", $szCurrentExternalIp);
+	my $szCurrentExternalIp = defaultRouteIPv4();
+	my $szExternalIP = $szCurrentExternalIp // netbirdIPv4();
+	if (defined($szCurrentExternalIp) && (!defined($cSetup->{"publicIP"}) || $szCurrentExternalIp ne $cSetup->{"publicIP"})) {
+		printAndWarn($conn, "Default-route source IP changed from ".($cSetup->{"publicIP"} // "unset")." to $szCurrentExternalIp");
+		setSetupField($conn, "publicIP", $szCurrentExternalIp);
 	        $szExternalIP = $szCurrentExternalIp;
 	}
 	

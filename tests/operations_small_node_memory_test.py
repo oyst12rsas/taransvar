@@ -5,6 +5,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'misc'))
 from configure_small_node_memory import (GiB, MiB, swap_plan, swap_active, fstab_swap, mem_total,
                                          db_profile, owner_db_settings, lowered, size_bytes, zram_unit)
+import configure_small_node_memory as node
+import io
+import subprocess
+import tempfile
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 # Observed on camembert: 961 MiB RAM, no swap, 11 GiB root disk with 8.8 GiB used, 1.9 GiB free.
 CAMEMBERT = dict(memory=961 * MiB, swap_on=False, fstab_has=False,
@@ -72,9 +78,10 @@ class DatabaseProfileTest(unittest.TestCase):
         self.assertIn('innodb_buffer_pool_size = 64M', mariadb)
         self.assertIn('aria_pagecache_buffer_size = 16M', mariadb)
         self.assertIn('innodb_buffer_pool_size = 128M', mysql)
+        self.assertNotIn('key_buffer_size', mysql, 'The Ubuntu package sets it, which is not an owner choice')
         self.assertNotIn('aria', mysql, 'MySQL refuses to start on unknown Aria options')
         for text in (mariadb, mysql):
-            self.assertTrue(text.splitlines()[2] == '[mysqld]')
+            self.assertEqual([line for line in text.splitlines() if not line.startswith('#')][0], '[mysqld]')
             self.assertIn('performance_schema = OFF', text)
             self.assertNotIn('max_connections', text, 'Connection limits stay the owner\'s choice')
 
@@ -94,6 +101,56 @@ class DatabaseProfileTest(unittest.TestCase):
         self.assertEqual(size_bytes('16M'), 16 * MiB)
         self.assertEqual(size_bytes('1G'), GiB)
         self.assertEqual(size_bytes('4096'), 4096)
+
+
+class OwnerChoiceTest(unittest.TestCase):
+    """The script runs again at every upgrade: later owner choices must survive it."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.profile = db_profile('mariadb', 961 * MiB)
+        self.own = ''.join('--%s=%s\n' % item for item in node.profile_values(self.profile).items())
+
+    def database(self, defaults, content=None):
+        target, calls = self.root / node.DB_NAME, []
+        if content is not None:
+            target.write_text(content)
+
+        def run(argv, **_):
+            calls.append(' '.join(str(a) for a in argv))
+            output = defaults if argv[0] == 'my_print_defaults' else '134217728\t8388608\t16777216\t16777216\n'
+            return subprocess.CompletedProcess(argv, 0, output, '')
+        with patch.object(node, 'run', run), redirect_stdout(io.StringIO()), \
+                patch.object(node, 'db_flavor', lambda: ('mariadb', self.root, '/nonexistent', 'mariadb')):
+            node.configure_database(961 * MiB, False)
+        return target, [call for call in calls if 'SET GLOBAL' in call]
+
+    def test_first_run_writes_and_lowers(self):
+        target, live = self.database('--port=3306\n')
+        self.assertEqual(target.read_text(), self.profile)
+        self.assertEqual(live, ['mariadb -e SET GLOBAL innodb_buffer_pool_size = 67108864'])
+
+    def test_a_later_owner_value_is_not_lowered_at_the_next_upgrade(self):
+        self.assertEqual(self.database(self.own + '--innodb-buffer-pool-size=512M\n', self.profile)[1], [])
+
+    def test_an_edited_or_emptied_file_is_kept(self):
+        for text in ('', self.profile.replace('64M', '256M')):
+            target, live = self.database(self.own, text)
+            self.assertEqual((target.read_text(), live), (text, []))
+
+    def test_swap_is_left_alone_in_containers_and_after_the_owner_removed_it(self):
+        def reason(container, configured):
+            sysctl = self.root / 'sysctl'
+            if configured:
+                sysctl.touch()
+            with patch.object(node, 'SYSCTL', sysctl), patch.object(node, 'ZRAM_UNIT', self.root / 'none'), \
+                    patch.object(node, 'swap_active', lambda text: False), \
+                    patch.object(node, 'run', lambda argv: subprocess.CompletedProcess(argv, 0 if container else 1)):
+                return node.swap_not_ours()
+        self.assertIn('container', reason(True, False))
+        self.assertIsNone(reason(False, False))
+        self.assertIn('removed', reason(False, True))
 
 
 if __name__ == '__main__':

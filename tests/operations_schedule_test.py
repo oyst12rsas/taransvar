@@ -7,6 +7,17 @@ from operations_schedule import choose_trigger, reserve_call, escalation_policy
 class ScheduleTests(unittest.TestCase):
     def evidence(self, disk=60, memory=50, used=1000, triggered=False):
         return dict(disk_used_percent=disk, memory_available_percent=memory, disk_used_bytes=used, triggered=triggered)
+    def test_failed_service_wakes_the_model_only_while_its_case_can_be_worked_on(self):
+        def trigger(known=(), **item):
+            state = {'last_model_failed_services': list(known), 'issues': {'service:a.service': item}}
+            return choose_trigger(state, {}, self.evidence(), ['a.service'], 10000)
+        self.assertEqual(trigger(status='open', next_action_at=9000), 'new_service_failure')
+        self.assertIsNone(trigger(status='with_owner', next_action_at=None))
+        self.assertIsNone(trigger(status='with_owner', next_action_at=9000))
+        self.assertIsNone(trigger(status='pending', next_action_at=11000))
+        # An owner case an upgrade gave a new attempt is worked on, with its issue selected.
+        self.assertEqual(trigger(status='with_owner', ai_retry=True, next_action_at=9000), 'new_service_failure')
+        self.assertEqual(trigger(['a.service'], status='open', next_action_at=9000), 'pending_issue')
     def test_idle_tick_never_calls_model_by_default(self):
         self.assertIsNone(choose_trigger({}, {}, self.evidence(), [], 10000))
     def test_request_and_optional_periodic_review(self):
@@ -23,9 +34,25 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(choose_trigger({}, {}, self.evidence(), ['taralink.service'], 10000), 'new_service_failure')
         self.assertIsNone(choose_trigger({'last_model_attempt_at': 9999}, {}, self.evidence(), ['taralink.service'], 10000))
     def test_disk_growth_trigger_and_short_sample_ignored(self):
-        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 1000})
-        self.assertEqual(choose_trigger(state, {}, self.evidence(used=10000000), [], 1060), 'rapid_disk_growth')
-        self.assertIsNone(choose_trigger(state, {}, self.evidence(used=20000000), [], 1061))
+        gib = 1 << 30
+        def disk(used, free=None):
+            return dict(self.evidence(used=used), disk_available_bytes=free, disk_threshold_percent=85.0)
+        # One minute of writes is not growth.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 10 * gib})
+        self.assertIsNone(choose_trigger(state, {}, disk(10 * gib + 50_000_000, 90 * gib), [], 1060))
+        self.assertEqual(state['resource_sample']['at'], 1000, 'the baseline is kept for the longer window')
+        # 1 GiB in 30 minutes with 75 GiB of room left: two days to the threshold, no call.
+        self.assertIsNone(choose_trigger(dict(state), {}, disk(11 * gib, 89 * gib), [], 2800))
+        # 1 GiB in 30 minutes with 20 GiB of room left: under a day, call.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 63 * gib})
+        self.assertEqual(choose_trigger(state, {}, disk(64 * gib, 36 * gib), [], 2800), 'rapid_disk_growth')
+        # Older evidence without the free space still triggers on the rate alone.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 0})
+        self.assertEqual(choose_trigger(state, {}, self.evidence(used=gib), [], 2800), 'rapid_disk_growth')
+        # The baseline moves on after an hour.
+        state = dict(resource_sample={'at': 1000, 'disk_used_bytes': 0})
+        choose_trigger(state, {}, self.evidence(used=5), [], 4700)
+        self.assertEqual(state['resource_sample'], {'at': 4700, 'disk_used_bytes': 5})
     def test_every_call_counts_including_retries(self):
         state = {}
         policy = {'model_provider': 'openai', 'model_schedule': {'max_calls_per_hour': 2}}
@@ -112,7 +139,7 @@ class FairIssueQueueTests(unittest.TestCase):
         activate_issue(state,choose_issue(state,100))
         self.assertEqual(state['active_issue_key'],'reboot:required')
         mark_issue_assessed(state,100)
-        state.update(status='reported',last_model_attempt_at=100)
+        state.update(status='model_stalled',last_model_attempt_at=100)
         progress(state,100)
         ssh=state['issues']['manual:ssh']
         self.assertEqual(ssh['status'],'open')

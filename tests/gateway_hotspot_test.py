@@ -1,0 +1,208 @@
+"""Run with python3 tests/gateway_hotspot_test.py. No live firewall or database."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "misc"))
+import gateway_hotspot as g
+
+AUDI = dict(wifi="wlx088af12de289", wan="enp1s0", control="wt0", address="192.168.50.1/24",
+            demo="100.68.187.10", peer="100.68.67.5", peer_if="wt0", ssid="audi")
+
+
+class Gateway(unittest.TestCase):
+    def test_guest_policy(self):
+        data = g.rules(AUDI)
+        self.assertEqual(data.count('iifname != "wlx088af12de289" return'), 2)
+        self.assertIn('oifname "wt0" ip daddr 100.68.187.10 tcp dport { 80, 443 } return', data)
+        self.assertIn('oifname != "enp1s0" drop', data)
+        for net in ('10.0.0.0/8', '100.64.0.0/10', '192.168.0.0/16'):
+            self.assertIn(net, data)
+        self.assertNotIn('wt0', g.rules(dict(AUDI, demo=None)))
+        self.assertNotIn('flush ruleset', data)
+        self.assertIn('iifname @ready goto outgoing', data)
+        self.assertIn('timeout 15s', data)
+
+    def test_bad_settings(self):
+        for key, value in [('wan', 'wt0'), ('wifi', 'evil";'), ('demo', '1.2.3.4/8'),
+                           ('address', '192.168.50.1/16'), ('address', '1.1.1.1/24')]:
+            with self.assertRaises(ValueError):
+                g.rules(dict(AUDI, **{key: value}))
+
+    @patch.object(g, 'run')
+    def test_paths(self, run):
+        run.return_value.stdout = '1.1.1.1 dev wg0 src 10.100.1.4 '
+        with self.assertRaises(RuntimeError):
+            g.check_path(AUDI)
+        run.return_value.stdout = '1.1.1.1 dev enp1s0 src 192.168.122.10 '
+        with self.assertRaisesRegex(RuntimeError, 'SSH'):
+            g.check_path(AUDI)
+
+    @patch.object(g, 'run')
+    def test_overlap(self, run):
+        run.side_effect = [subprocess.CompletedProcess([], 0, 'default dev enp1s0 src 1'),
+                           subprocess.CompletedProcess([], 0, '[{"dst":"192.168.50.0/24"}]')]
+        with self.assertRaisesRegex(RuntimeError, 'Conflicting'):
+            g.preflight(dict(AUDI, peer=None))
+
+    @patch.object(g, 'run')
+    def test_rollback_scoped(self, run):
+        run.return_value.returncode = 0
+        with patch.object(g, 'READY'):
+            g.stop(AUDI)
+        calls = [x.args for x in run.call_args_list]
+        self.assertEqual(calls[0], ('nft', 'flush', 'set', 'inet', 'tarasec_guest', 'ready'))
+        self.assertEqual(calls[1][-1], 'tarasec-hotspot-wlx088af12de289')
+        for call in calls[2:]:
+            self.assertIn(AUDI['wifi'], call)
+            self.assertNotIn('-F', call)
+
+    def test_reconciler_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = (ROOT / 'hotspot/opennds/tarasec-access-refresh').read_text()
+            source = source.replace('/etc/tarasec/gateway-hotspot.json', str(path / 'config'))
+            source = source.replace('/run/', tmp + '/').replace('/tmp/dhcp.leases', tmp + '/leases')
+            (path / 'mysql').write_text('#!/bin/sh\ncat > "$SQL_FILE"\necho 0\n')
+            (path / 'mysql').chmod(0o755)
+            env = dict(os.environ, PATH=tmp + ':' + os.environ['PATH'], SQL_FILE=tmp + '/sql',
+                       TARASEC_ACCESS_CHECKER='/nonexistent', TARASEC_SESSION_CONFIG='/nonexistent')
+            subprocess.run(['bash', '-c', source], env=env, check=True)
+            self.assertIn('DELETE FROM access;', (path / 'sql').read_text())
+            (path / 'config').write_text(g.json.dumps(AUDI))
+            subprocess.run(['bash', '-c', source], env=env, check=True)
+            sql = (path / 'sql').read_text()
+            self.assertIn("DELETE FROM access WHERE ip LIKE '192.168.50.%';", sql)
+            self.assertIn("AND s.ip LIKE '192.168.50.%'", sql)
+            self.assertNotIn('DELETE FROM access;', sql)
+
+    def test_logout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = (ROOT / 'hotspot/opennds/tarasec-subscriber-logout').read_text()
+            script = source.replace('/etc/tarasec/hotspot-dns.conf', str(path / 'config'))
+            script = script[:script.index('run_mysql "DELETE')] + 'exit 0\n'
+            for name in ['logger', 'mysql']:
+                (path / name).write_text('#!/bin/sh\nexit 0\n')
+                (path / name).chmod(0o755)
+            (path / 'config').write_text('HOTSPOT_IP=192.168.50.1\n')
+            for ip, code in [('192.168.50.130', 0), ('10.100.1.5', 2), ('192.168.50.1', 2)]:
+                r = subprocess.run(['bash', '-c', script, 'logout', ip],
+                                   env=dict(os.environ, PATH=tmp+':'+os.environ['PATH']))
+                self.assertEqual(r.returncode, code)
+
+
+class PortalStatusTest(unittest.TestCase):
+    def status(self, *codes):
+        results = [subprocess.CompletedProcess(['ndsctl'], c, stdout='wlan-test') for c in codes]
+        with patch.object(g, 'run', side_effect=results) as run, patch.object(g.time, 'sleep'), \
+                patch.object(g.time, 'monotonic', side_effect=range(10)):
+            try:
+                return g.portal_status(wait=3), run.call_count
+            except subprocess.CalledProcessError as error:
+                return error.returncode, run.call_count
+
+    def test_busy_is_retried_but_failures_are_not(self):
+        self.assertEqual(self.status(4, 4, 0), ('wlan-test', 3))
+        self.assertEqual(self.status(4, 4, 4), (4, 3))
+        self.assertEqual(self.status(1), (1, 1))
+
+
+
+class RebootTest(unittest.TestCase):
+    """A hotspot in use comes back after a reboot; one that was rolled back stays off."""
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.conf, self.tool, self.ready, self.unit = (root / n for n in ('conf', 'tool', 'ready', 'unit'))
+        self.conf.write_text(g.json.dumps(AUDI))
+        os.utime(self.conf, (1000, 1000))
+        self.tool.write_text('old tool')
+        self.unit.write_text('old unit')
+        self.enabled = self.active = self.trial_timer = False
+        self.last_up, self.calls = '9000', []
+        for name, value in dict(CONF=self.conf, TOOL=str(self.tool), READY=self.ready,
+                                SERVICE_FILE=self.unit, run=self.run_command).items():
+            p = patch.object(g, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_command(self, *args, check=True, **_):
+        code, out = 0, ''
+        if args[1:2] == ('is-enabled',):
+            code = 0 if self.enabled else 1
+        elif args[1:2] == ('is-active',):
+            code = 0 if (self.trial_timer if args[-1].endswith('.timer') else self.active) else 3
+        elif args[0] == 'nmcli':
+            out = self.last_up + '\n'
+        else:
+            self.calls.append(args)
+            if args[0] == 'install':
+                self.tool.write_text(Path(args[-2]).read_text())
+        return subprocess.CompletedProcess(args, code, out)
+
+    def did(self, verb):
+        return [c for c in self.calls if c[:2] == ('systemctl', verb)]
+
+    def test_running_hotspot_enables_itself(self):
+        g.survive_reboot()
+        self.assertEqual(self.did('enable'), [('systemctl', 'enable', g.UNIT, g.DNS)])
+
+    def test_unconfirmed_trial_does_not_enable_itself(self):
+        self.ready.touch()
+        g.survive_reboot()
+        self.ready.unlink()
+        self.trial_timer = True
+        g.survive_reboot()
+        self.assertEqual(self.calls, [])
+
+    def test_upgrade_brings_back_a_hotspot_lost_in_a_reboot(self):
+        g.refresh()
+        self.assertTrue(self.did('enable'))
+        self.assertEqual(self.did('start'), [('systemctl', 'start', '--no-block', g.UNIT)])
+        self.assertIn('def survive_reboot', self.tool.read_text())
+        self.assertEqual(self.unit.read_text(), g.SERVICE)
+
+    def test_upgrade_does_so_only_once(self):
+        g.refresh()
+        self.calls.clear()
+        g.refresh()  # The owner has rolled it back since: enabled is still False.
+        self.assertFalse(self.did('enable') or self.did('start') or self.did('disable'))
+
+    def test_running_hotspot_is_enabled_but_not_restarted(self):
+        self.active = True
+        g.refresh()
+        self.assertTrue(self.did('enable'))
+        self.assertFalse(self.did('start'))
+
+    def test_hotspot_never_used_after_its_trial_stays_off_without_a_fault(self):
+        for self.last_up in ('0', '1500', ''):
+            self.tool.write_text('old tool')
+            self.calls.clear()
+            g.refresh()
+            self.assertFalse(self.did('enable') or self.did('start'))
+            self.assertTrue(self.did('disable') and self.did('reset-failed'))
+
+    def test_enabled_hotspot_only_gets_the_new_tool(self):
+        self.enabled = True
+        g.refresh()
+        self.assertFalse(self.did('enable') or self.did('start') or self.did('disable'))
+        self.assertIn('def survive_reboot', self.tool.read_text())
+
+    def test_nothing_happens_during_a_trial_or_without_a_hotspot(self):
+        self.ready.touch()
+        g.refresh()
+        self.ready.unlink()
+        self.conf.unlink()
+        g.refresh()
+        self.assertEqual(self.calls, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

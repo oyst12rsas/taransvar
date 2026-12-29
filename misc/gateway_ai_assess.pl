@@ -7,6 +7,7 @@ use HTTP::Tiny;
 use JSON::PP qw(encode_json decode_json);
 use Time::HiRes qw(time);
 use func;
+use request_trace qw(new_request_trace);
 
 sub read_tarasec_config {
     my %cfg;
@@ -36,8 +37,11 @@ sub response_detail {
 
 sub post_json {
     my ($http,$url,$data) = @_;
+    my $headers = {'content-type'=>'application/json'};
+    $headers->{'X-Request-ID'} = $data->{request_id}
+        if ref($data) eq 'HASH' && ($data->{request_id} // '') =~ /^[a-f0-9]{32}$/;
     return $http->post($url, {
-        headers => {'content-type'=>'application/json'},
+        headers => $headers,
         content => encode_json($data),
     });
 }
@@ -87,6 +91,16 @@ sub validate_unit_identities {
             defined($unit->{owner_id}) && defined($unit->{unit_id}) &&
             $allowed{"$unit->{owner_id}:$unit->{unit_id}"};
     }
+}
+
+# Central may limit a gateway's assessment calls per day (aiGatewayPolicy.dailyCallLimit,
+# 0 = no limit). A used-up limit answers HTTP 429 daily_quota_exhausted: an expected skip
+# until the next day, not a failure the hourly timer would report every day.
+sub quota_exhausted {
+    my ($res) = @_;
+    return 0 unless ref($res) eq 'HASH' && ($res->{status} // 0) == 429;
+    my $body = eval { decode_json($res->{content} // '') };
+    return ref($body) eq 'HASH' && ($body->{error} // '') eq 'daily_quota_exhausted' ? 1 : 0;
 }
 
 my $cfg = read_tarasec_config();
@@ -221,7 +235,17 @@ $question .= "\nREQUIRED OUTPUT CONTRACT:\n".
              "botnet_clusters must distinguish member identity classes explicitly.\n";
 
 my $started = time();
-my $assessRes = post_json($http, "$base/aiGatewayAssess.php", {question=>$question});
+my $trace = new_request_trace();
+my $assessRes = post_json($http, "$base/aiGatewayAssess.php", {
+    question=>$question,
+    request_id=>$trace->{request_id},
+    source_ip=>$trace->{source_ip} || 'unknown',
+});
+if (quota_exhausted($assessRes)) {
+    print "Daily gateway AI call limit reached; skipped until tomorrow.\n";
+    $dbh->disconnect();
+    exit 0;
+}
 die "Sponsored gateway AI call failed: ".response_detail($assessRes)."\n"
     unless $assessRes->{success};
 my $reply = eval { decode_json($assessRes->{content}//'') };
@@ -234,6 +258,10 @@ my $elapsed = int(time() - $started + 0.5);
 
 my $localEnvelope = {
     source => 'gateway_local',
+    request_id => $trace->{request_id},
+    source_ip => $trace->{source_ip} || 'unknown',
+    flowise_chat_id => ($reply->{flowise_chat_id}//''),
+    flowise_message_id => ($reply->{flowise_message_id}//''),
     fundingMode => 'tarasec_test',
     gatewayAssessmentId => ($reply->{gatewayAssessmentId}//''),
     quota => $reply->{quota},
@@ -255,6 +283,8 @@ $dbh->disconnect();
 
 my $reportRes = post_json($http, "$base/aiGatewayReport.php", {
     fundingMode => 'tarasec_test',
+    request_id => $trace->{request_id},
+    source_ip => $trace->{source_ip} || 'unknown',
     gatewayAssessmentId => ($reply->{gatewayAssessmentId}//''),
     assessment => $assessment,
     evidenceSummary => \%evidence,

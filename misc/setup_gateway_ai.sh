@@ -12,6 +12,7 @@ fi
 
 mkdir -p "$RUNTIME_DIR"
 install -m 0755 "$ROOT_DIR/gateway_ai_assess.pl" "$RUNTIME_DIR/gateway_ai_assess.pl"
+install -m 0644 "$ROOT_DIR/request_trace.pm" "$RUNTIME_DIR/request_trace.pm"
 install -m 0644 "$ROOT_DIR/systemd/tarasec-gateway-ai.service" "$SYSTEMD_DIR/tarasec-gateway-ai.service"
 install -m 0644 "$ROOT_DIR/systemd/tarasec-gateway-ai.timer" "$SYSTEMD_DIR/tarasec-gateway-ai.timer"
 

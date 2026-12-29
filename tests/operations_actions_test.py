@@ -78,7 +78,10 @@ class ActionsTest(unittest.TestCase):
                                 1000, runner, lambda: None, lambda event: None))
                 self.assertFalse(automatic_log_rotation(policy, dict(disk_used_percent=89), state,
                                 1060, runner, lambda: None, lambda event: None))
-            self.assertEqual(calls, [(['/usr/sbin/logrotate', '/etc/logrotate.conf'], 120), (['/usr/bin/apt-get', 'clean'], 120)])
+            self.assertEqual(calls[:2], [(['/usr/sbin/logrotate', '/etc/logrotate.conf'], 120), (['/usr/bin/apt-get', 'clean'], 120)])
+            self.assertEqual(calls[2][0][:4], ['/usr/bin/mariadb', '-N', '-B', '-e'])   # table space reclaim listing
+            self.assertEqual(len(calls), 3)                                          # listing failed: no rebuild
+            self.assertEqual(state['last_log_rotation']['table_space_reclaim']['status'], 'database_unavailable')
             self.assertEqual(state['last_log_rotation']['exit_code'], 1)
             self.assertEqual(state['last_log_rotation']['disk_used_percent_after'], 89)
 
@@ -138,6 +141,54 @@ class ActionsTest(unittest.TestCase):
                                                lambda argv, timeout: {'exit_code': 0, 'output': ''},
                                                lambda: None, lambda event: None)
             self.assertEqual(calls, [expected])
+
+    def test_table_space_reclaim_rebuilds_one_table_with_room_to_spare(self):
+        import operations_actions as actions
+        MB = 1024 * 1024
+        listing = 'traffic\t%d\t%d\nbad-name\t1\t%d\nhackReport\t%d\t%d\n' % (84 * MB, 4928 * MB, 900 * MB, 2 * MB, 300 * MB)
+        calls = []
+        def runner(argv, timeout):
+            calls.append(argv)
+            if argv[-1].startswith('SELECT'):
+                return {'exit_code': 0, 'output': listing}
+            return {'exit_code': 0, 'output': 'taransvar.traffic\toptimize\tnote\tdoing recreate + analyze instead\n'
+                                              'taransvar.traffic\toptimize\tstatus\tOK\n'}
+        result = actions.reclaim_table_space(runner, 2300 * MB)
+        self.assertEqual(result['status'], 'rebuilt')
+        self.assertEqual(result['table'], 'traffic')
+        self.assertEqual(calls[1], ['/usr/bin/mariadb', '-N', '-B', 'taransvar', '-e', 'OPTIMIZE TABLE `traffic`'])
+        self.assertEqual(len(calls), 2)                     # one table per call
+
+    def test_table_space_reclaim_needs_twice_live_size_plus_margin(self):
+        import operations_actions as actions
+        MB = 1024 * 1024
+        calls = []
+        def runner(argv, timeout):
+            calls.append(argv)
+            return {'exit_code': 0, 'output': 'traffic\t%d\t%d\n' % (1000 * MB, 4000 * MB)}
+        result = actions.reclaim_table_space(runner, 2000 * MB)   # needs 2*1000 + 512 MB
+        self.assertEqual(result['status'], 'insufficient_disk_for_rebuild')
+        self.assertEqual(len(calls), 1)                            # listed, nothing rebuilt
+
+    def test_table_space_reclaim_reports_failed_rebuild_and_unavailable_database(self):
+        import operations_actions as actions
+        listing = {'exit_code': 0, 'output': 'traffic\t1\t%d\n' % (300 * 1024 * 1024)}
+        failed = lambda argv, timeout: listing if argv[-1].startswith('SELECT') else {'exit_code': 1, 'output': 'ERROR'}
+        self.assertEqual(actions.reclaim_table_space(failed, 10 ** 12)['status'], 'rebuild_failed')
+        down = lambda argv, timeout: {'exit_code': 1, 'output': ''}
+        self.assertEqual(actions.reclaim_table_space(down, 10 ** 12)['status'], 'database_unavailable')
+
+    def test_table_space_reclaim_only_runs_while_disk_stays_above_threshold(self):
+        import operations_actions as actions
+        for after, expected in ((80.0, 0), (88.0, 1)):
+            calls = []
+            with patch.object(actions, 'pressure', return_value={'disk_used_percent': after, 'disk_available_bytes': 1}), \
+                 patch.object(actions, 'prune_upgrade_dumps', return_value={}), \
+                 patch.object(actions, 'reclaim_table_space', side_effect=lambda run, available: calls.append(available) or {}):
+                actions.automatic_log_rotation(dict(mode='demo'), dict(disk_used_percent=89), {}, 1000,
+                                               lambda argv, timeout: {'exit_code': 0, 'output': ''},
+                                               lambda: None, lambda event: None)
+            self.assertEqual(len(calls), expected)
 
     def test_upgrade_retention_skips_active_upgrade_and_symlinks(self):
         import fcntl

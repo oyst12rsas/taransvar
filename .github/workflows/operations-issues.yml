@@ -1,7 +1,7 @@
 name: Operations issue lifecycle
 on:
   pull_request:
-    paths: ['misc/operations*', 'misc/install*', 'misc/upgrade_db.pl', 'html/script/statusReport.php', 'html/script/operationsIssues.php', 'html/gatekeeper/func/operationsStatusView.php', 'html/gatekeeper/func/unitsMore.php', 'html/gatekeeper/func/manualIssues.php', 'html/gatekeeper/func/reportIssue.php', 'html/gatekeeper/func/issues.php', 'html/gatekeeper/index.php', 'tests/operations*', '.github/workflows/operations-issues.yml']
+    paths: ['misc/agent_approval_worker.py', 'release.json', 'docs/ISSUES.md', 'misc/operations*', 'misc/install*', 'misc/upgrade_db.pl', 'html/script/statusReport.php', 'html/script/operationsIssues.php', 'html/gatekeeper/func/operationsStatusView.php', 'html/gatekeeper/func/unitsMore.php', 'html/gatekeeper/func/manualIssues.php', 'html/gatekeeper/func/reportIssue.php', 'html/gatekeeper/func/issues.php', 'html/gatekeeper/index.php', 'tests/operations*', '.github/workflows/operations-issues.yml']
 jobs:
   lifecycle:
     runs-on: ubuntu-latest

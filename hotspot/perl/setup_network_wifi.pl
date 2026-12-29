@@ -292,6 +292,8 @@ if ($bPingSuccess)
 	$szCmd = '/bin/sed -i "s/option routers \S*;/option routers '.$szInternalIP.';/" /etc/dhcp/dhcpd.conf';	
 	system($szCmd);
 
+	# install.sh leaves the DHCP server disabled until a hotspot is configured.
+	system("systemctl enable isc-dhcp-server.service");
 	system("service isc-dhcp-server restart");
 
 

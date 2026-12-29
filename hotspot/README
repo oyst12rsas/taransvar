@@ -25,7 +25,14 @@ From the repository `hotspot` directory:
 
     sudo bash distro/install.sh
 
-The installer now treats successful NetBird management enrollment as part of a successful hotspot install.
+The full clean-Linux installer (`sudo bash install.sh`) asks whether to provide
+a hotspot, completes NetBird and Google manager enrollment, and asks the owner
+to finish authenticator setup before it invokes the hotspot installer. The
+hotspot installer also checks enrollment before installing openNDS or
+configuring Wi-Fi when run on an existing TaraSec base system. A hotspot
+back-office administrator account is not created; managers sign in with their
+enrolled Google account. The optional Wi-Fi test subscriber is separate and
+remains an explicit choice.
 
 ## 2. Configure the Wi-Fi hotspot safely
 
