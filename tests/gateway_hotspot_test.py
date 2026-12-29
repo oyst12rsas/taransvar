@@ -204,5 +204,41 @@ class RebootTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+
+class OutageTest(unittest.TestCase):
+    """A portal that is slow or restarting pauses guests; only a lasting fault ends the hotspot."""
+    SLOW = subprocess.TimeoutExpired(('ndsctl', 'status'), 5)
+    DOWN = subprocess.CalledProcessError(3, ('systemctl', 'is-active', '--quiet', 'apache2'))
+
+    def monitor(self, *checks):
+        """Returns (what ended the monitor, leases given, leases closed)."""
+        class Done(Exception):
+            pass
+        clock = iter(range(0, 100000, 4))
+        with patch.object(g, 'health', side_effect=[None, *checks, Done]), patch.object(g, 'survive_reboot'), \
+                patch.object(g, 'READY'), patch.object(g, 'run') as run, patch.object(g.time, 'sleep'), \
+                patch.object(g.time, 'monotonic', side_effect=lambda: next(clock)):
+            try:
+                g.monitor(dict(AUDI))
+            except (Done, RuntimeError, subprocess.SubprocessError) as error:
+                calls = [c.args[:2] for c in run.call_args_list]
+                return type(error).__name__, calls.count(('nft', '-f')), calls.count(('nft', 'flush'))
+
+    def test_one_slow_answer_does_not_end_the_hotspot(self):
+        self.assertEqual(self.monitor(None, self.SLOW, None), ('Done', 2, 0))
+
+    def test_restarting_service_closes_guest_access_until_it_is_back(self):
+        self.assertEqual(self.monitor(None, self.DOWN, self.DOWN, None), ('Done', 2, 2))
+
+    def test_wrong_uplink_closes_guest_access_at_once(self):
+        self.assertEqual(self.monitor(RuntimeError('Unexpected Internet uplink'), None), ('Done', 1, 1))
+
+    def test_lasting_fault_ends_the_hotspot(self):
+        self.assertEqual(self.monitor(*[self.SLOW] * 40), ('TimeoutExpired', 0, 0))
+
+    def test_separate_short_faults_do_not_add_up(self):
+        self.assertEqual(self.monitor(*[self.SLOW, None] * 40)[:2], ('Done', 40))
+
+
 if __name__ == '__main__':
     unittest.main()

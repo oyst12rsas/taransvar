@@ -16,6 +16,7 @@ UNIT = 'tarasec-gateway-hotspot'
 DEADMAN = UNIT + '-rollback'
 DNS = 'tarasec-hotspot-dns'
 SERVICE_FILE = Path('/etc/systemd/system/' + UNIT + '.service')
+OUTAGE_SECONDS = 120  # how long the portal may be away before the hotspot is switched off
 TRIAL_SECONDS = 900  # installation plus the five-minute trial, with margin
 TABLE = 'inet tarasec_guest'
 READY = Path('/run/tarasec-guest-trial')
@@ -131,6 +132,11 @@ def portal_status(wait=8):
         time.sleep(0.25)
 
 
+def portal_slow(error):
+    return 'ndsctl' in (getattr(error, 'cmd', None) or ()) and (
+        isinstance(error, subprocess.TimeoutExpired) or getattr(error, 'returncode', None) == 4)
+
+
 def health(c):
     check_path(c)
     if c['wifi'] not in portal_status():
@@ -208,11 +214,28 @@ def monitor(c):
                 raise
             time.sleep(2)
     survive_reboot()
+    failing = None
     while True:
         if not READY.exists():
             c.pop('peer', None)
-        health(c)
-        run('nft', '-f', '-', data=f'flush set {TABLE} ready\nadd element {TABLE} ready {{ "{c["wifi"]}" }}\n')
+        try:
+            health(c)
+            run('nft', '-f', '-', data=f'flush set {TABLE} ready\nadd element {TABLE} ready {{ "{c["wifi"]}" }}\n')
+            if failing is not None:
+                print('The hotspot works again.', flush=True)
+            failing = None
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            # openNDS answers one request at a time and is restarted by updates, as is
+            # Apache. Guests wait meanwhile: a slow answer lets the forwarding lease run
+            # out, any other fault closes it now. Only a lasting fault ends the hotspot.
+            if not portal_slow(error):
+                run('nft', 'flush', 'set', *TABLE.split(), 'ready', check=False)
+            now = time.monotonic()
+            if failing is None:
+                failing = now
+                print(f'Hotspot check failed, trying again: {error}', flush=True)
+            if now - failing >= OUTAGE_SECONDS:
+                raise
         time.sleep(4)
 
 
