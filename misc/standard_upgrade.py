@@ -1309,6 +1309,10 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
         cleanup = subprocess.run(['bash', str(REPO / 'misc/install_retention.sh'), '--automatic'])
         if cleanup.returncode:
             print('Automatic database cleanup is NOT on. Retry: sudo bash misc/install_retention.sh --automatic')
+        # Same for the small-node memory baseline (no-op at 2 GiB RAM or more).
+        memory = subprocess.run(['python3', str(REPO / 'misc/configure_small_node_memory.py')])
+        if memory.returncode:
+            print('Small-node memory baseline incomplete. Check: sudo python3 misc/configure_small_node_memory.py --report')
         # Archive jobs set up on this machine follow the repo's scripts and policy too.
         for job in ('traffic', 'statuslog'):
             archive = subprocess.run(['bash', str(REPO / f'misc/install_{job}_archive.sh'), '--automatic'])
