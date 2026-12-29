@@ -49,7 +49,16 @@ TCP 8091. Everything else from the control path is dropped.
 `/etc/tarasecfw.conf` says `AUTO_FIREWALL_FIXES=no`. The operations agent also runs the
 known repairs as soon as it sees the fault. A rule is left alone only when the repair
 would shut out an address that logged in over SSH during the last 14 days; add that
-address to `SSH_ALLOWED_SOURCES`. The rest of this section is about the input guard.
+address to `SSH_ALLOWED_SOURCES`.
+
+A hand-written `/usr/local/sbin/tarasec-ssh-source-guard.sh` that checks an old
+`SSH_PORT` or source list stops at that check and guards nothing. The repair replaces
+it by a guard that reads the port and sources from `/etc/tarasecfw.conf` on every run,
+keeps the old one as `tarasec-ssh-source-guard.sh.bak-<UTC time>`, runs it, and updates
+its chain and hook in the saved rules. It leaves the guard alone, and the case goes to
+the owner with the reason, when nothing listens on the configured `SSH_PORT`.
+
+The rest of this section is about the input guard.
 
 Upgrade changes a machine's firewall on its own only where `/etc/tarasecfw.conf`
 allows it:

@@ -242,7 +242,7 @@ class GatewayDriftRepairTests(unittest.TestCase):
 
     def test_agent_repairs_one_issue_unless_the_conf_says_no(self):
         self.drift._original_login_sources = self.drift.login_sources
-        ssh, ipv6 = self.drift.ISSUES
+        ssh, ipv6, _ = self.drift.ISSUES
         code, calls = self.main('', '--protect-logins', '--issue', ssh)
         self.assertEqual((code, calls), (0, ['ssh']))
         code, calls = self.main('', '--protect-logins', '--issue', ipv6)
@@ -252,6 +252,104 @@ class GatewayDriftRepairTests(unittest.TestCase):
         self.assertEqual(self.main('AUTO_FIREWALL_FIXES=no\n', '--protect-logins', '--issue', ssh), (5, []))
         stranger = 'Accepted password for b from 203.0.113.5 port 6 ssh2\n'
         self.assertEqual(self.main('', '--protect-logins', '--issue', ssh, logins=stranger), (4, []))
+
+    STALE_GUARD = ('#!/bin/bash\nset -euo pipefail\nsource /etc/tarasecfw.conf\n'
+                   'test "${SSH_PORT:-}" = 4563\ntest "${SSH_ALLOWED_SOURCES:-}" = 192.0.2.7\n'
+                   'iptables -w -N TARASEC_SSH_SOURCE\n')
+
+    def guard_run(self, conf, input_rules):
+        """Run the shipped guard with fake iptables; returns the commands it gave."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fake = folder / 'fake'
+            fake.write_text('#!/bin/bash\necho "$(basename "$0") $*" >> "$LOG"\n'
+                            'if [ "$2" = -S ] && [ "$3" = INPUT ]; then printf "%s\\n" "$RULES"; fi\n')
+            fake.chmod(0o755)
+            for name in ('iptables', 'ip6tables'):
+                (folder / name).symlink_to(fake)
+            (folder / 'fw.conf').write_text(conf)
+            script = self.drift.GUARD_SCRIPT.replace('/etc/tarasecfw.conf', str(folder / 'fw.conf'))
+            result = subprocess.run(['bash', '-c', script], capture_output=True, text=True,
+                                    env=os.environ | dict(PATH=str(folder) + ':' + os.environ['PATH'],
+                                                          LOG=str(folder / 'log'), RULES=input_rules))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return (folder / 'log').read_text().splitlines()
+
+    def test_shipped_guard_reads_port_and_sources_from_the_conf(self):
+        old_hook = '-A INPUT -p tcp -m tcp --dport 5822 -j TARASEC_SSH_SOURCE'
+        new_hook = '-A INPUT -p tcp -m tcp --dport 4563 -j TARASEC_SSH_SOURCE'
+        log = self.guard_run('SSH_PORT=4563\nSSH_ALLOWED_SOURCES="192.0.2.7, 198.51.100.0/24"\n'
+                             'SSH_RECOVERY_SOURCES=192.0.2.9\n', old_hook + '\n' + new_hook)
+        v4 = [line for line in log if line.startswith('iptables ')]
+        for source in ('192.0.2.9', '192.0.2.7', '198.51.100.0/24'):
+            self.assertIn('iptables -w -A TARASEC_SSH_SOURCE -s ' + source + ' -j RETURN', v4)
+        self.assertLess(v4.index('iptables -w -A TARASEC_SSH_SOURCE -s 198.51.100.0/24 -j RETURN'),
+                        v4.index('iptables -w -A TARASEC_SSH_SOURCE -j DROP'))
+        # The old port's hook goes, the configured one stays; IPv6 gets no IPv4 sources.
+        self.assertIn('iptables -w -D INPUT -p tcp -m tcp --dport 5822 -j TARASEC_SSH_SOURCE', v4)
+        self.assertNotIn('iptables -w -D INPUT -p tcp -m tcp --dport 4563 -j TARASEC_SSH_SOURCE', v4)
+        self.assertFalse([line for line in log if line.startswith('ip6tables') and ' -s ' in line])
+        self.assertTrue(self.guard_run('SSH_PORT=4563\nSSH_ALLOWED_SOURCES=\n', ''))
+
+    def repair(self, listening, guard=None, saved=None):
+        calls = []
+
+        def run(argv, stdin=None, missing_ok=False):
+            argv = [str(part) for part in argv]
+            calls.append(argv)
+            if argv[0].endswith('/ss'):
+                return 'LISTEN 0 128 0.0.0.0:4563 0.0.0.0:*\n' if listening else ''
+            if argv[1:] == ['-S', 'TARASEC_SSH_SOURCE']:
+                return '-N TARASEC_SSH_SOURCE\n-A TARASEC_SSH_SOURCE -s 192.0.2.7/32 -j RETURN\n-A TARASEC_SSH_SOURCE -j DROP\n'
+            return ''
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / 'guard.sh'
+            path.write_text(guard or self.STALE_GUARD)
+            v4 = folder / 'rules.v4'
+            if saved is not None:
+                v4.write_text(saved)
+            with patch.object(self.drift, 'GUARD', path), patch.object(self.drift, 'RULES_V4', v4), \
+                    patch.object(self.drift, 'RULES_V6', folder / 'rules.v6'), \
+                    patch.object(self.drift, 'WINDOW_LOCK', folder / 'lock'):
+                reason = self.drift.repair_guard({'SSH_PORT': '4563', 'SSH_ALLOWED_SOURCES': '192.0.2.7'}, run, now=0)
+            backups = sorted(p.name for p in folder.glob('guard.sh.bak-*'))
+            return reason, path.read_text(), backups, v4.read_text() if v4.exists() else None, calls
+
+    def test_stale_guard_is_replaced_and_kept_as_a_backup(self):
+        saved = ('*filter\n:INPUT DROP [0:0]\n:TARASEC_SSH_SOURCE - [0:0]\n'
+                 '-A INPUT -p tcp -m tcp --dport 5822 -j TARASEC_SSH_SOURCE\n-A INPUT -i ap0 -j ACCEPT\n'
+                 '-A TARASEC_SSH_SOURCE -s 100.64.0.1/32 -j RETURN\n-A TARASEC_SSH_SOURCE -j DROP\nCOMMIT\n')
+        reason, text, backups, rules, calls = self.repair(True, saved=saved)
+        self.assertIsNone(reason)
+        self.assertEqual(text, self.drift.GUARD_SCRIPT)
+        self.assertEqual(backups, ['guard.sh.bak-19700101T000000Z'])
+        self.assertIn(['/bin/bash', str(Path(calls[1][1]))], calls)
+        self.assertEqual(rules, '*filter\n:INPUT DROP [0:0]\n:TARASEC_SSH_SOURCE - [0:0]\n'
+                         '-A INPUT -p tcp -m tcp --dport 4563 -j TARASEC_SSH_SOURCE\n-A INPUT -i ap0 -j ACCEPT\n'
+                         '-A TARASEC_SSH_SOURCE -s 192.0.2.7/32 -j RETURN\n-A TARASEC_SSH_SOURCE -j DROP\nCOMMIT\n')
+        self.assertFalse(self.drift.guard_conflicts(text, {'SSH_PORT': '1'}))
+
+    def test_guard_is_left_for_a_person_when_ssh_is_elsewhere_or_unknown(self):
+        reason, text, backups, _, calls = self.repair(False)
+        self.assertIn('nothing listens on SSH_PORT 4563', reason)
+        self.assertEqual((text, backups), (self.STALE_GUARD, []))
+        self.assertFalse([c for c in calls if c[0] == '/bin/bash'])
+        reason, text, _, _, _ = self.repair(True, guard='#!/bin/bash\ntest "${SSH_PORT:-}" = 1\n')
+        self.assertIn('not a TARASEC_SSH_SOURCE guard', reason)
+
+    def test_guard_issue_obeys_recent_logins(self):
+        self.drift._original_login_sources = self.drift.login_sources
+        issue = 'deployment:firewall_ssh_guard_conflicts_with_config'
+        repaired = []
+        with patch.object(self.drift, 'guard_stale', lambda config: True), \
+                patch.object(self.drift, 'repair_guard', lambda config: repaired.append(1)):
+            stranger = 'Accepted password for b from 203.0.113.5 port 6 ssh2\n'
+            self.assertEqual(self.main('', '--protect-logins', '--issue', issue, logins=stranger), (4, []))
+            self.assertEqual(repaired, [])
+            self.assertEqual(self.main('', '--protect-logins', '--issue', issue), (0, []))
+            self.assertEqual(repaired, [1])
 
     def test_repair_is_first_and_only_the_conf_can_switch_it_off(self):
         installer = (ROOT / 'misc/install_gateway_firewall.sh').read_text()
