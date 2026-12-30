@@ -3,8 +3,11 @@
 
 The issue catalog's "service_start" handler: the operations agent runs it with the
 issue key (service:<unit>) before any AI is asked. Exit 0 means the unit works,
-4 that only a person can clear what is in the way.
+4 that only a person can clear what is in the way, 75 that nothing was started
+because an upgrade is already running, and 76 that a long run was started: the
+agent judges that one by how it ends.
 """
+import fcntl
 import re
 import subprocess
 import sys
@@ -14,6 +17,11 @@ from pathlib import Path
 UNIT = re.compile(r'(?:tarasec-[A-Za-z0-9@_.:-]{1,100}|taralink|worker_[a-z0-9_]{1,60})\.service')
 SETTLE_SECONDS = 15
 NEEDS_PERSON = 4  # operations_issue_catalog.NEEDS_PERSON
+BUSY = 75         # operations_issue_catalog.BUSY
+STARTED = 76      # operations_issue_catalog.STARTED
+# Runs for up to 35 minutes, and makes its own rollout, freeze and quiet-time checks.
+UPGRADE = 'tarasec-managed-upgrade.service'
+UPGRADE_LOCKS = tuple(Path('/var/lib/tarasec/upgrade') / name for name in ('daily.lock', 'upgrade.lock'))
 HOTSPOT_DNS = 'tarasec-hotspot-dns.service'
 HOTSPOT_CONF = Path('/etc/tarasec/hotspot-dns.conf')
 
@@ -70,13 +78,36 @@ def hotspot_ready(call=command, sleep=time.sleep, conf=HOTSPOT_CONF, net=Path('/
     return 'No Wi-Fi hotspot that starts by itself is set up on ' + nic
 
 
-def start(key, call=systemctl, sleep=time.sleep, hotspot=hotspot_ready):
+def upgrade_running(locks=UPGRADE_LOCKS):
+    """Whether any upgrade, also one started by hand, holds its lock."""
+    for path in locks:
+        try:
+            with path.open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            continue
+        except BlockingIOError:
+            return True
+    return False
+
+
+def start_upgrade(before, call, running):
+    if before.get('ActiveState') in ('activating', 'active', 'reloading', 'deactivating') or running():
+        return BUSY, 'An upgrade is already running'
+    call('reset-failed', UPGRADE)
+    code, _ = call('start', '--no-block', UPGRADE)
+    return (1, UPGRADE + ' did not start') if code else (STARTED, UPGRADE + ' was started')
+
+
+def start(key, call=systemctl, sleep=time.sleep, hotspot=hotspot_ready, running=upgrade_running):
     unit = key.partition(':')[2] if key.startswith('service:') else ''
     if not UNIT.fullmatch(unit):
         return 2, 'Not a TaraSec service'
     before = properties(unit, call)
     if before.get('LoadState') != 'loaded' or before.get('UnitFileState') in ('disabled', 'masked'):
         return 2, unit + ' is not installed, or switched off by the owner'
+    if unit == UPGRADE:
+        return start_upgrade(before, call, running)
     if unit == HOTSPOT_DNS:
         problem = hotspot(sleep=sleep)
         if problem:

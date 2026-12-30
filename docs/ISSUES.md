@@ -76,7 +76,8 @@ actions per role. `until` (YYYY-MM-DD) makes a local entry lapse back to the def
 A handler is a fixed command run as root. It must be owned by root and not
 writable by group or others. It gets the issue key as its last argument. Exit 0
 only means the fix was attempted: the issue closes when the original check no
-longer finds it. After `escalate_after` attempts (default 3)
+longer finds it. Exit 75 means nothing was tried because something else is busy: it
+does not count as an attempt. After `escalate_after` attempts (default 3)
 the issue goes to the AI. Handlers do not run in inspection mode.
 
 `evidence` lists read-only diagnostics (at most 4) that the worker runs

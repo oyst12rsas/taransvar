@@ -630,8 +630,14 @@ def main():
             # A single failed run that the next run fixes is not an issue.
             stopped = stopped_services(run)
             failed_services = lasting_service_failures(state, sorted(set(failed_services) | set(stopped or [])), now)
-            observe_issues(state, 'service', {name: ('Service stopped: ' if name in (stopped or []) else 'Service failed: ') + name
-                                              for name in failed_services}, now, complete=stopped is not None)
+            findings = {name: ('Service stopped: ' if name in (stopped or []) else 'Service failed: ') + name
+                        for name in failed_services}
+            # A repair still running is neither solved nor failed: its issue stays open until it ends.
+            repairing = issue_catalog.running_repairs(state, snapshot['services']['output'])
+            findings.update({name: 'Service repair running: ' + name for name in repairing})
+            observe_issues(state, 'service', findings, now, complete=stopped is not None)
+            if stopped is not None:
+                issue_catalog.finish_started(state, repairing, now, issue_event)
         else:
             failed_services = []
         # A central outage is named as such: nothing on this unit, or its AI, can fix it.

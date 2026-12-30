@@ -47,9 +47,21 @@ OnUnitInactiveSec=1min
 [Install]
 WantedBy=timers.target
 UNIT
+# One lost connection must not fail the whole upgrade: later components, such as the
+# operations agent, would never be reached. A lasting failure still stops here.
+start_collector() {
+    local attempt attempts=4
+    for ((attempt = 1; attempt <= attempts; attempt++)); do
+        if systemctl start tarasec-gateway-app.service; then return 0; fi
+        echo "App linking: tarasec-gateway-app.service failed (attempt $attempt of $attempts)." >&2
+        if ((attempt < attempts)); then sleep 15; fi
+    done
+    echo "App linking could not reach the account service in $attempts attempts. Cause: journalctl -u tarasec-gateway-app.service" >&2
+    return 1
+}
 systemctl daemon-reload
 # Verify HTTPS registration before removing the obsolete HTTP transport restriction.
-systemctl start tarasec-gateway-app.service
+start_collector || exit 1
 systemctl enable --now tarasec-gateway-app.timer
 if systemctl cat tarasec-unit-link-poll.timer >/dev/null 2>&1; then
     systemctl disable --now tarasec-unit-link-poll.timer
