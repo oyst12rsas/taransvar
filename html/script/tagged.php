@@ -1,27 +1,14 @@
 <?php
 
 require_once "getSenderIp.php";
+require_once __DIR__."/hackReportEvidence.php";
 
+/* The current severity of this connection according to hackReport, or "" when
+ * there is no record or it is clean. */
 function getTheTag($szIp, $szPort)
 {
-    //NOTE! For now doesn't consider the port number - which it should in a NAT environment...
-    $szSQL = "select coalesce(tag,'') as tag from traffic where ipFrom = inet_aton(?) and lastSeen > NOW() - INTERVAL 1 HOUR order by tag desc limit 1";
-    //$szSQL = "select inet_ntoa(ipFrom) as aIpFrom, inet_ntoa(ipTo) as aIpTo, whoIsId, created, count, tag from traffic order by trafficId desc limit 10";
-
-	$conn = getConnection();
-	$stmt = $conn->prepare($szSQL);
-	$stmt->bind_param("s", $szIp); 
-	$stmt->execute();
-	$result = $stmt->get_result(); // get the mysqli result
-	$nCount = 0;
-	
-	if ($result && $row = $result->fetch_assoc())
-	{
-		//print "TAG is: ".$row["tag"]."<br>";
-		return $row["tag"];
-	}
-	//print "NONE FOUND<br>";
-	return "";	//Not found
+	$row = hackReportEvidence(getConnection(), $szIp, $szPort);
+	return ($row && (int)$row["severity"] > 0) ? (string)(int)$row["severity"] : "";
 }
 
 function isTagged($szIp, $szPort)
@@ -33,7 +20,7 @@ function isTagged($szIp, $szPort)
 function getUserTagged()
 {
     $szIp = getSenderIp();
-    $szPort = "0";
+    $szPort = $_SERVER["REMOTE_PORT"] ?? 0;
     $bTagged = isTagged($szIp, $szPort);
     return $bTagged;
 }

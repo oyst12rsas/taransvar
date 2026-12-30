@@ -5,6 +5,7 @@ ini_set('display_errors', '0');
 error_reporting(E_ALL);
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 require_once __DIR__ . '/../dbfunc.php';
+require_once __DIR__ . '/hackReportEvidence.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -138,15 +139,9 @@ try {
         ]);
     }
 
-    if ($action === 'poll' && $sourcePort > 0 && $serverPort > 0 &&
-        filter_var($sourceIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) &&
-        filter_var($serverIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-        $flow = $db->prepare('SELECT tag FROM traffic WHERE ipFrom=INET_ATON(?) AND portFrom=? AND ipTo=INET_ATON(?) AND portTo=? AND (lastSeen >= DATE_SUB(NOW(), INTERVAL 5 MINUTE) OR (lastSeen IS NULL AND created >= DATE_SUB(NOW(), INTERVAL 5 MINUTE))) ORDER BY COALESCE(lastSeen,created) DESC, trafficId DESC LIMIT 1');
-        $flow->bind_param('sisi', $sourceIp, $sourcePort, $serverIp, $serverPort);
-        $flow->execute();
-        $flowRow = $flow->get_result()->fetch_assoc();
-        $flow->close();
-        if ($flowRow !== null) $tagging = $flowRow['tag'] === null ? 'untagged' : 'tagged';
+    if ($action === 'poll' && $sourcePort > 0 && filter_var($sourceIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        $evidence = hackReportEvidence($db, $sourceIp, $sourcePort);
+        $tagging = $evidence !== null && (int)$evidence['severity'] > 0 ? 'tagged' : 'untagged';
     }
     if ($action === 'poll' && $gatewayTagging !== 'unknown') $tagging = $gatewayTagging;
 

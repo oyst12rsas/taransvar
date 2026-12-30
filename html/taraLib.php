@@ -7,6 +7,7 @@ else
 
 	require_once($szScriptFolder."getSenderIp.php");
 	require_once($szScriptFolder."reportHacking.php");
+	require_once(__DIR__."/script/hackReportEvidence.php");
 
 
 function getPartnerRouterOf($szIp)
@@ -140,25 +141,12 @@ function getTagData()
 	$result->close(); $stmt->close();
 	$retval["infectionSeverity"]=$nInfectionSeverity; $retval["infectionDisabled"]=$nInfectionDisabled;
 
-	// Only explicit demo evidence expires (five minutes after its last observation).
-	// Filter before LIMIT so an expired demo cannot hide an older genuine report.
-	// NULL/unknown provenance is treated as non-demo; real reports do not age out.
-	$szSQL = "SELECT reportId, severity, infoSharePartners, why,
-	                 INET_NTOA(partnerIp) AS reportedByIp,
-	                 TIMESTAMPDIFF(SECOND, COALESCE(lastSeen, created), NOW()) AS seconds_since
-	            FROM hackReport
-	           WHERE ip = INET_ATON(?) AND (port = 0 OR port = ?)
-	             AND (
-	                 NOT (COALESCE(hrCategory, '') = 'demo' OR COALESCE(why, '') LIKE 'DEMO:%')
-	                 OR TIMESTAMPDIFF(SECOND, COALESCE(lastSeen, created), NOW()) BETWEEN 0 AND 299
-	             )
-	           ORDER BY COALESCE(lastSeen, created) DESC, reportId DESC LIMIT 1";
-	$stmt=$conn->prepare($szSQL); $stmt->bind_param("si",$szSenderIp,$clientPort); $stmt->execute(); $result=$stmt->get_result();
-	$nHackReportSecondsSince=-1; $nHackSeverity=0;
-	if ($result->num_rows>0 && ($row=$result->fetch_assoc())) { $nHackSeverity=(int)$row["severity"]; $nHackReportSecondsSince=$row["seconds_since"]; }
-	$result->close(); $stmt->close();
+	$row=hackReportEvidence($conn, $szSenderIp, $clientPort);
+	$nHackSeverity=$row ? (int)$row["severity"] : 0;	// No record: clean
+	$nHackReportSecondsSince=$row ? (int)$row["seconds_since"] : -1;
 	$retval["hackReportSeverity"]=$nHackSeverity; $retval["hackReportSecondsSince"]=$nHackReportSecondsSince;
 
+	// History, returned for display only. It may lag and never decides the severity.
 	$nTrafficSecondsSince=-1; $nTrafficSeverity=0;
 	$sql="SELECT trafficId, created, lastSeen, count, tag, TIMESTAMPDIFF(SECOND, COALESCE(lastSeen, created), NOW()) AS seconds_since FROM traffic T WHERE ipFrom = INET_ATON(?) AND portFrom = ? ORDER BY trafficId DESC LIMIT 1";
 	$stmt=$conn->prepare($sql); if(!$stmt) throw new Exception("Prepare failed: ".$conn->error);
@@ -192,12 +180,7 @@ function getTagData()
 	$retval["trafficIsDemo"]=$nTrafficIsDemo;
 
 	$nSeverity=$nInfectionSeverity;
-	// A recent traffic tag is the receiver's freshest evidence and has priority over hackReport.
-	if ($nTrafficSecondsSince>=0 && $nTrafficSecondsSince<45) {
-		$nSeverity=$nTrafficSeverity;
-	} else if ($nHackSeverity>$nSeverity) {
-		$nSeverity=$nHackSeverity;
-	}
+	if ($nHackSeverity>$nSeverity) $nSeverity=$nHackSeverity;
 	$retval["severity"]=$nSeverity;
 	return $retval;
 }

@@ -913,8 +913,24 @@ CREATE TABLE IF NOT EXISTS simulatedBot (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 115;
 
+#version 116 (261230)
+# The current severity of each tagged connection. hackReport keeps one row per
+# incident, so it holds only the first source port and the highest severity.
+# Port 0 means every port of that address. No row means clean.
+CREATE TABLE IF NOT EXISTS hackReportConnection (
+  ip INT UNSIGNED NOT NULL,
+  port SMALLINT UNSIGNED NOT NULL,
+  reportId INT UNSIGNED NOT NULL,
+  severity TINYINT UNSIGNED NOT NULL,
+  lastSeen DATETIME(6) NOT NULL,
+  PRIMARY KEY (ip, port),
+  KEY idx_hackreportconnection_report (reportId),
+  KEY idx_hackreportconnection_seen (lastSeen)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 116;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 116;
+#update setup set dbVersion = 117;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

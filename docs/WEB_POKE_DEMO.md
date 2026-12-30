@@ -142,11 +142,11 @@ and DNS names need an explicit trusted-origin design.
    and creates only a `DEMO:WEB_POKE:<session>` infection row on the gateway.
 6. A direct Poke validates its scoped capability, real socket peer and stored
    browser origin. The receiver checks current DB authorization **before**
-   reading traffic, matches fresh evidence to that TCP connection, and sends an
+   reading hackReport, matches the record to that TCP connection (none means clean), and sends an
    authenticated report to the DB. Unknown/missing/stale tags stay UNKNOWN.
 7. Once per second, the browser requests combined status through its gateway.
    The DB returns its saved receiver reports. Polling never creates browser
-   traffic to receivers and never reads new receiver traffic evidence.
+   traffic to receivers and never reads new receiver evidence.
 8. Start / Reset requests a fresh DB-authorized session and clears current/earlier
    `DEMO:` marks for the actual local IP and matching unit (also unknown
    unit IDs from before registration). It works after page reload or session expiry.

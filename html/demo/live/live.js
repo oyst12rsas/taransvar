@@ -12,11 +12,11 @@ function buttons(){el('start').disabled=running||busy;['mark','clear','stop'].fo
 async function observation(base,file){try{return {data:await request(base,file),checked_at:new Date().toISOString()};}catch(error){return {error:error.message,checked_at:new Date().toISOString()};}}
 function receiver(id,result){
  const d=result.data;if(!d){card(id,'Unknown · request failed',result.error);return;}
- const fresh=d.source==='traffic'&&Number(d.trafficSecondsSince)>=0&&Number(d.trafficSecondsSince)<=2;
  const route=d.client_ip===path.gateway;
- if(!fresh||!route){card(id,route?'Waiting for fresh traffic evidence':'Different route observed','Source '+d.client_ip+' · evidence '+d.source+' · age '+d.trafficSecondsSince+'s');return;}
- const suspicious=Number(d.trafficSeverity)>1;
- card(id,suspicious?'Suspicious traffic observed':'Clean traffic observed','Source '+d.client_ip+' · traffic severity '+d.trafficSeverity+' · '+result.checked_at,suspicious?'bad':'good');
+ if(!route){card(id,'Different route observed','Source '+d.client_ip+' · evidence '+d.source);return;}
+ // The receiver's hackReport decides. No record there means clean.
+ const suspicious=Number(d.hackReportSeverity)>1;
+ card(id,suspicious?'Reported suspicious':'Clean: no active report','Source '+d.client_ip+' · severity '+d.hackReportSeverity+' · '+result.checked_at,suspicious?'bad':'good');
 }
 async function poll(){
  if(!running||busy)return;busy=true;buttons();
@@ -40,7 +40,7 @@ el('start').onclick=()=>{
 };
 async function control(infected){
  if(!running||busy)return;clearTimeout(timer);busy=true;buttons();
- try{const d=await request(path.base,'appInfectionControl.php',{infected:infected?'1':'0',demo:'1'});event('Gateway acknowledged: '+d.message);el('explanation').textContent=infected?'The gateway accepted the demo mark. Wait for fresh receiver observations to confirm the assessment carried by subsequent traffic.':'Demo state cleared on the gateway. Independent security findings may remain active; watch subsequent receiver evidence.';card('gw','Change acknowledged · awaiting poll',d.message);}
+ try{const d=await request(path.base,'appInfectionControl.php',{infected:infected?'1':'0',demo:'1'});event('Gateway acknowledged: '+d.message);el('explanation').textContent=infected?'The gateway accepted the demo mark. The receivers show it as soon as their hack report is stored.':'Demo state cleared on the gateway. Independent security findings may remain active; watch subsequent receiver evidence.';card('gw','Change acknowledged · awaiting poll',d.message);}
  catch(error){event('Control failed: '+error.message);el('message').textContent='Gateway control failed: '+error.message;}
  finally{busy=false;buttons();poll();}
 }

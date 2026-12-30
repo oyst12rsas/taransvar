@@ -44,11 +44,6 @@ This is what I know about your status:<br>
 	else
 		print "<li>Incident has been registered on you. Severity: ".$data["hackReportSeverity"]."</li>";
 
-	if ($data["trafficSeverity"]+0 <= 0)
-		print "<li>Incoming data packets are not tagged.</li>";
-	else
-		print "<li>Incident has been registered on you. Severity: ".$data["trafficSeverity"]."</li>";
-
 	if ($data["severity"]+0 <= 0)
 	{
 		print "<li>The overall assesment is that your data is clean.";
@@ -62,7 +57,7 @@ This is what I know about your status:<br>
 
 		$szGwInfections = "http://".$data["senderIp"]."/gatekeeper/index.php?f=infections";
 
-		if ($data["trafficSeverity"]+0 > 0)
+		if ($data["hackReportSeverity"]+0 > 0)
 			print "Incoming data from your gadget is tagged. To clear it, go to <a href=\"$szGwInfections\">your gateway</a> and disable the infection there. <br>";
 		else
 		{
@@ -100,7 +95,7 @@ If you're not yet infected, you can go to <a href="<?php print $szGwLogin; ?>">y
 		}
 	}
 	else
-		print "<li>The overall assesment is that you're a security threat. Severity: ".$data["trafficSeverity"]."</li></ul>";
+		print "<li>The overall assesment is that you're a security threat. Severity: ".$data["severity"]."</li></ul>";
 
 ?>
 	</div>

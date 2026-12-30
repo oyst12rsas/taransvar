@@ -34,16 +34,18 @@ try {
         $packet = webPokeSeal(['action'=>$action,'node_id'=>$nodeId,'session_id'=>$id]+$extra, $key);
         return webPokeHttp($dbIp, 'webPokeCoordinator.php', ['action'=>'receiver','node_id'=>$nodeId]+$packet);
     };
-    // Fail closed on policy changes or DB loss, before reading any traffic state.
+    // Fail closed on policy changes or DB loss, before reading any threat state.
     $callDb('validate');
     unset($_SERVER['HTTP_CLIENT_IP']);
     mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
     chdir(__DIR__); require_once __DIR__ . '/../dbfunc.php'; require_once __DIR__ . '/../taraLib.php';
-    $deadline = microtime(true)+1.5;
+    // One press gets one answer, so give a report sent just before this connection
+    // a moment to be stored. No record after that means clean.
+    $deadline = microtime(true)+0.5;
     do {
         $data=getTagData();
-        if ((int)($data['trafficSecondsSince'] ?? -1)===0) break;
-        usleep(100000);
+        if ((int)($data['hackReportSecondsSince'] ?? -1)>=0) break;
+        usleep(50000);
     } while (microtime(true)<$deadline);
     $observation = webPokeEvidence($data, $peer, $session['gateway_ip']);
     $callDb('report', ['observation'=>$observation]);
