@@ -92,7 +92,7 @@ sub sendRequest {
     );
     die "Flowise request $request_id from $source_ip failed: ".$response->status_line."\n"
         unless $response->is_success;
-    my $reply = eval { decode_json($response->decoded_content) };
+    my $reply = eval { decode_json($response->decoded_content(charset => 'none')) };
     warn "Flowise request completed request_id=$request_id source_ip=$source_ip".
         (ref($reply) eq 'HASH' && $reply->{chatMessageId} ? " chat_message_id=$reply->{chatMessageId}" : '')."\n";
     return $response;
@@ -133,7 +133,10 @@ sub decodeAiResponse {
     die "Flowise response did not contain a text field.\n" unless defined $json && length $json;
     $json =~ s/^\s*```(?:json)?\s*//i;
     $json =~ s/\s*```\s*$//;
-    my $decoded = eval { decode_json($json) };
+    # The text field is already a character string (decode_json above decoded
+    # the UTF-8). decode_json expects bytes and dies on any non-ASCII
+    # character, so a model answer with one "é" or "–" failed the whole run.
+    my $decoded = eval { JSON->new->decode($json) };
     die "Invalid AI assessment JSON: $@\nAI text was:\n$json\n" if $@ || ref($decoded) ne 'HASH';
     return $decoded;
 }
@@ -247,7 +250,8 @@ sub requestAssessment {
 }
 
 my ($response,$elapsed)=requestAssessment();
-my $rawResponse=$response->decoded_content;
+# Bytes, not characters: decode_json does the UTF-8 decoding.
+my $rawResponse=$response->decoded_content(charset => 'none');
 my $decoded=decodeAiResponse($rawResponse);
 print "\nDecoded response:\n$rawResponse\n\n";
 print "Summary: ".($decoded->{summary}//'(none)')."\n";
