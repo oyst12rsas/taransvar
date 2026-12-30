@@ -139,8 +139,19 @@ def gate_pressure(state, values, config, now):
     pressure_trigger_samples consecutive raw triggers, and clears only once every
     value is back past its threshold by a margin. A re-measurement within the same
     tick (after housekeeping) can clear pressure but never adds a sample.
+
+    Memory has its own gate: it is another problem than a full disk or a busy CPU,
+    with its own issue and evidence.
     """
     cfg = gate_settings(config)
+    memory = values.get('memory_available_percent', 100)
+    disk, load = values.get('disk_used_percent', 0), values.get('load_per_cpu', 0)
+    memory_limit = float(config.get('memory_available_percent', 10))
+    disk_limit, load_limit = float(config.get('disk_used_percent', 85)), float(config.get('load_per_cpu', 2))
+    checks = {  # part: (over its threshold, back past it by the margin)
+        'memory': (memory <= memory_limit, memory > memory_limit + cfg['memory_clear_margin_percent']),
+        'disk_or_load': (disk >= disk_limit or load >= load_limit,
+                         disk < disk_limit - cfg['disk_clear_margin_percent'] and load < load_limit * cfg['load_clear_ratio'])}
     gate = state.get('resource_pressure_gate')
     if not isinstance(gate, dict):
         # First run after an upgrade: keep an already-triggered condition open
@@ -148,23 +159,26 @@ def gate_pressure(state, values, config, now):
         previous = state.get('resource_pressure')
         active = isinstance(previous, dict) and previous.get('triggered') is True
         gate = dict(active=active, streak=cfg['pressure_trigger_samples'] if active else 0, at=None)
-    raw = values.get('triggered') is True
-    streak = int(gate.get('streak', 0)) if isinstance(gate.get('streak'), int) else 0
-    if gate.get('at') != now:
-        streak = streak + 1 if raw else 0
-    active = gate.get('active') is True
-    clear = (values.get('disk_used_percent', 0)
-                 < float(config.get('disk_used_percent', 85)) - cfg['disk_clear_margin_percent']
-             and values.get('memory_available_percent', 100)
-                 > float(config.get('memory_available_percent', 10)) + cfg['memory_clear_margin_percent']
-             and values.get('load_per_cpu', 0)
-                 < float(config.get('load_per_cpu', 2)) * cfg['load_clear_ratio'])
-    if not active and raw and streak >= cfg['pressure_trigger_samples']:
-        active = True
-    elif active and not raw and clear:
-        active = False
-    state['resource_pressure_gate'] = dict(active=active, streak=min(streak, 1000), at=now)
-    return dict(values, raw_triggered=raw, triggered=active)
+    parts = gate.get('parts') if isinstance(gate.get('parts'), dict) else {}
+    result = {}
+    for name, (raw, clear) in checks.items():
+        # Before the split one gate covered everything: each part that has not cleared inherits it.
+        old = parts.get(name) if isinstance(parts.get(name), dict) else dict(
+            active=gate.get('active') is True and not clear, streak=gate.get('streak', 0))
+        streak = old.get('streak') if isinstance(old.get('streak'), int) else 0
+        if gate.get('at') != now:
+            streak = streak + 1 if raw else 0
+        active = old.get('active') is True
+        if not active and raw and streak >= cfg['pressure_trigger_samples']:
+            active = True
+        elif active and not raw and clear:
+            active = False
+        result[name] = dict(active=active, streak=min(streak, 1000))
+    active = any(part['active'] for part in result.values())
+    state['resource_pressure_gate'] = dict(active=active, streak=max(part['streak'] for part in result.values()),
+                                           at=now, parts=result)
+    return dict(values, raw_triggered=values.get('triggered') is True, triggered=active,
+                memory_pressure=result['memory']['active'], disk_or_load_pressure=result['disk_or_load']['active'])
 
 
 def validate_resource(decision, policy, evidence):

@@ -470,7 +470,12 @@ def reboot_decision_feedback(decision, policy, snapshot, state, now=None):
         if not blocker:
             return None
         reason = 'The dedicated reboot guard currently prohibits dispatch: ' + blocker + '.'
-    if snapshot.get('resource_pressure', {}).get('triggered') is True:
+    pressure = snapshot.get('resource_pressure', {})
+    if pressure.get('memory_pressure') is True and pressure.get('disk_or_load_pressure') is not True:
+        return (reason + ' Reboot is not an eligible remedy for memory pressure. Use the memory_usage '
+                'diagnostic, then propose a permitted repair for the program that uses the memory, or '
+                'report what the owner must decide.')
+    if pressure.get('triggered') is True:
         return (reason + ' Reboot is not an eligible remedy for the outstanding resource pressure. '
                 'Continue this assessment with an available large_logs, storage_summary or '
                 'logging_policy diagnostic, then select a permitted resource remedy. '
