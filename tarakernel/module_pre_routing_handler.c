@@ -190,10 +190,12 @@ void reportInboundTraffic(struct _PacketInspection *pPacket)
 			uint16_t nObservedTag = pPacket->tcp_header->urg_ptr;
 
 			/*
-			 * A TaraSec tag may appear only on the connection-opening packet.
-			 * Subsequent ACK/data packets normally have urg_ptr=0. Preserve a
-			 * nonzero tag for the lifetime of this reported flow instead of
-			 * allowing an ordinary follow-up packet to erase the evidence.
+			 * The sender tags every TCP packet from an infected unit to a partner
+			 * (checkFixTagging() -> tagThePacket()); only the UDP threat message is
+			 * limited to new connections and severity changes. Between units on
+			 * NetBird nothing on the way can clear the tag. Outside it, a router may.
+			 * So keep a nonzero tag until this entry is sent; a tag that has really
+			 * dropped to 0 (unit cleaned, tagging off) shows in the next report.
 			 */
 			if (nObservedTag || !nExTag)
 				pSetup->cPendingIncomingReportArr[n].nTag = nObservedTag;
