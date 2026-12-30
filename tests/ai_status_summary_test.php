@@ -61,4 +61,9 @@ $nodes = array_fill(0, 200, nodeRow('long', ['err'=>str_repeat("ø\n", 300)] + $
 $large = renderReport();
 verifySummary(strlen($large) <= 12000 && str_contains($large, 'nodes omitted'), 'length limit');
 verifySummary(preg_match('//u', $large) && !str_contains($large, '�'), 'UTF-8');
+$loadIssue = fn($data) => implode("\n", preg_grep('/recent load/', aiStatusIssues(10, $data + $ok)));
+verifySummary($loadIssue(['ld'=>'1.30 1.20 1.40', 'cpuCount'=>2]) === '', 'normal load per CPU');
+verifySummary(str_starts_with($loadIssue(['ld'=>'2.22 1.77 1.58', 'cpuCount'=>2]), 'WARNING'), 'load 2.22 on 2 CPUs');
+verifySummary(str_starts_with($loadIssue(['ld'=>'4.10 1.77 1.58', 'cpuCount'=>2]), 'ERROR'), 'high load per CPU');
+verifySummary(str_starts_with($loadIssue(['ld'=>'2.22 1.77 1.58']), 'ERROR'), 'one CPU when not reported');
 echo "PASS\n";

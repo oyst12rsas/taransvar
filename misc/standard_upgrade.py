@@ -1006,6 +1006,18 @@ def local_hotspot_enabled(root=Path('/')):
         return None
 
 
+def refresh_wifi_watch(directory, target=Path('/usr/local/sbin/tarasec-wifi-session-watch')):
+    """Update an installed hotspot session watcher; only hotspot setup installs it."""
+    source = REPO / 'hotspot/opennds/tarasec-wifi-session-watch'
+    if not target.is_file() or target.read_bytes() == source.read_bytes():
+        return False
+    backup(target, directory)
+    atomic(target, source.read_text(), 0o755)
+    # try-restart leaves a hotspot that is switched off alone.
+    run(['systemctl', 'try-restart', 'tarasec-wifi-session-watch.service'])
+    return True
+
+
 def ensure_operations_activity(root=Path('/'), interactive=False):
     """Resume a configured observer; require real feed enrollment for missing data."""
     path = root / 'etc/tarasec/operations-activity.json'
@@ -1323,6 +1335,11 @@ def apply_feature(name, directory, allow_enrollment=False, configure_activity=Fa
             if hotspot.returncode:
                 print('The gateway hotspot was NOT updated. Retry: sudo python3 '
                       f"{REPO / 'misc/gateway_hotspot.py'} refresh")
+        try:
+            refresh_wifi_watch(directory)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f'The hotspot session watcher was NOT updated: {error}. '
+                  f"Retry: sudo bash {REPO / 'misc/install_wifi_session_watch.sh'}")
         # Nodes with the two-minute node firewall timer run a root-owned copy of
         # firewall.sh; refresh it so firewall fixes reach the timer (no-op elsewhere).
         if Path('/etc/systemd/system/tarasec-node-firewall.service').exists():
