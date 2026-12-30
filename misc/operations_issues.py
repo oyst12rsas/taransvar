@@ -246,6 +246,27 @@ def waiting_for(item, facts, now):
     return None
 
 
+# The reboot routine waits for these by itself and tries again every tick. The AI
+# cannot shorten the wait, and a "report" from it used to hand the case to the owner.
+QUIET_WAIT_BLOCKERS = frozenset((
+    'quiet_period_not_yet_elapsed', 'interactive_session_recently_active', 'demo_currently_active',
+    'meaningful_client_traffic_active', 'meaningful_hotspot_traffic_within_2_minutes',
+    'activity_changed_before_dispatch', 'traffic_activity_unavailable_or_awaiting_baseline'))
+QUIET_WAIT_LIMIT = 3 * 86400      # never quiet in this time: someone has to look
+
+
+def quiet_wait(item, state, now):
+    """Text while a required reboot only waits for a quiet moment, else None."""
+    reboot = state.get('reboot') or {}
+    blockers = reboot.get('blockers')
+    if (item.get('key') != 'reboot:required' or item.get('detected') is False
+            or reboot.get('status') != 'waiting_for_quiet'
+            or not isinstance(blockers, list) or not blockers or not QUIET_WAIT_BLOCKERS.issuperset(blockers)
+            or now - item.get('quiet_wait_since', now) >= QUIET_WAIT_LIMIT):
+        return None
+    return 'Restarts by itself at the next quiet moment.'
+
+
 def update_since(item, facts):
     """An update was installed after the case went to the owner (and it is the fixing release, if named)."""
     last, handed = facts.get('last_update_at'), item.get('handed_at')
@@ -279,7 +300,23 @@ def plan_tick(state, now=None):
     for item in state.get('issues', {}).values():
         status = item.get('status')
         if status in CLOSED_STATES:
+            item.pop('quiet_wait_since', None)
             continue
+        waiting = quiet_wait(item, state, now)
+        if waiting:
+            item.setdefault('quiet_wait_since', now)
+            if item.get('quiet_waiting') is not True or status == 'with_owner':
+                event(item, 'waiting_for_quiet', now, waiting)
+                _reset_attempt(item)
+                for field in ('ai_retry', 'owner_note', 'handed_at'):
+                    item.pop(field, None)
+            item.update(waiting_for=waiting, quiet_waiting=True, status='pending', next_action_at=None, blocker=None)
+            continue
+        if item.pop('quiet_waiting', None):
+            # Something else blocks it now, or it was never quiet: it goes on as usual.
+            item.pop('waiting_for', None)
+            item['next_action_at'] = now
+            event(item, 'quiet_wait_ended', now, 'The reboot is no longer only waiting for a quiet moment.')
         if status == 'with_owner' and item.get('action') == 'ignore':
             # The catalog now says there is nothing to do on this unit (an optional, by-hand
             # task, say): the owner no longer has to settle it.
@@ -510,6 +547,7 @@ def observe(state, category, findings, now=None, complete=True):
             item.update(status='solved', solved_at=now, checked_at=now, verification_checked_at=now, next_action_at=None,
                         blocker=None)
             item.pop('waiting_for', None)
+            item.pop('quiet_waiting', None)
             event(item, 'verified_solved', now, 'Fresh ' + category + ' check no longer detects the issue.')
 
 
