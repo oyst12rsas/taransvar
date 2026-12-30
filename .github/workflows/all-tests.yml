@@ -1,0 +1,32 @@
+name: All tests
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjson-perl libwww-perl libdbi-perl php-cli python3-paramiko
+          npm install --no-save --prefix "$RUNNER_TEMP/browser" playwright
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Run all tests
+        env:
+          NODE_PATH: ${{ runner.temp }}/browser/node_modules
+          # PHP tests provide their own curl functions.
+          PHP_INI_SCAN_DIR: ""
+        run: |
+          # Use Ubuntu's Python with the distro Paramiko package.
+          export TMPDIR="$(mktemp -d)"
+          PATH="/usr/bin:$PATH" python3 misc/run_all_tests.py

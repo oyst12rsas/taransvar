@@ -1,0 +1,18 @@
+tests/demo2_participants_test.php # Requires a disposable MariaDB on DEMO2_TEST_PORT
+tests/demo3_isolation_test.php # Requires a disposable MariaDB on DEMO3_TEST_PORT
+tests/demo3_sweep_test.php # Requires a disposable MariaDB on DEMO3_TEST_PORT
+tests/demo5_database_test.php # Requires a disposable MariaDB socket or port
+tests/hotspot_status_partner_router_test.php # Requires a disposable MariaDB on HOTSPOT_STATUS_TEST_PORT
+tests/operations_issues_database_test.php # Requires a disposable MariaDB for the issue schema
+tests/operations_local_database_test.pl # Requires the tarasec_issue_test database
+tests/retention_database_test.pl # Requires a disposable MySQL database for retention
+tests/statuslog_archive_test.sh # Starts a private MariaDB server
+tests/traffic_archive_test.sh # Starts a private MariaDB server
+tests/web_poke_database_test.php # Requires a disposable MariaDB on WEB_POKE_TEST_PORT
+tests/gateway_hotspot_netns.sh # Requires privileged network namespaces
+tests/ssh_port_kernel_test.py # Changes real firewall rules and requires an isolated network namespace
+tests/gateway_firewall_install_test.sh # Gateway firewall installer requires root
+tests/node_firewall_install_test.sh # Node firewall installer requires root ownership
+tests/setup_upgrade_source_test.sh # Upgrade source setup requires root
+tests/upgrade_pull_test.py # All launcher tests require root
+tests/vpn_input_guard_test.sh # VPN guard installer requires root

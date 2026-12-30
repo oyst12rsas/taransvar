@@ -14,6 +14,13 @@ for my $case (["demo\n", 'demo'], [" Production \n", 'production'], ['', '']) {
 }
 die 'Missing mode file must not count as demo' if statusDeploymentMode('/nonexistent/tarasec-mode') eq 'demo';
 # The report must store the full local JSON but send sshCtl only in demo mode.
-die 'Local status must keep sshCtl' unless $code =~ /my \$cLocalJson = encode_json\(\\%json\);\s*delete \$json\{"sshCtl"\} unless statusDeploymentMode\(\) eq "demo";\s*my \$cJson = encode_json/;
-die 'Local store must use the unfiltered JSON' unless $code =~ /networkStatus = \?.*?execute\(\$cLocalJson\)/s;
+my ($report) = $code =~ /^sub reportStatus\s*\{(.*?)^\}/ms;
+die 'Cannot locate reportStatus' unless defined $report;
+# The local operations handoff can occur between serialization and filtering.
+my $local = index($report, 'my $cLocalJson = encode_json(\%json);');
+my $filter = index($report, 'delete $json{"sshCtl"} unless statusDeploymentMode() eq "demo";');
+my $outbound = index($report, 'my $cJson = encode_json(\%json);');
+die 'Local status must capture sshCtl before filtering' unless $local >= 0 && $local < $filter;
+die 'Outbound status must apply the demo-only sshCtl filter' unless $filter < $outbound;
+die 'Local store must use the unfiltered JSON' unless $report =~ /networkStatus = \?.*?execute\(\$cLocalJson\)/s;
 print "SSH control status privacy checks passed\n";
