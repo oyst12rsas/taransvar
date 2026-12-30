@@ -45,7 +45,7 @@ class Base(unittest.TestCase):
 class Roles(Base):
     def test_shipped_roles_are_valid(self):
         self.assertEqual([r["name"] for r in ms.all_roles()],
-                         ["ai-assistance", "ai-dispatcher", "ai-global-threat", "log-archive", "mail-server"])
+                         ["ai-assistance", "ai-dispatcher", "ai-global-threat", "log-archive", "mail-server", "vm-host"])
 
     def test_ai_roles_share_the_dispatcher_once(self):
         self.assertEqual(ms.expand_roles(["ai-global-threat", "ai-assistance"]),
