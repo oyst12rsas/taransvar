@@ -33,9 +33,21 @@ sub decode_assessment {
     return undef unless defined $text && length $text;
     $text =~ s/^\s*```(?:json)?\s*//i;
     $text =~ s/\s*```\s*$//;
-    my $data = eval { decode_json($text) };
+    # $text is already a character string (decode_json above decoded the UTF-8).
+    # decode_json expects bytes and dies on non-ASCII characters such as "é".
+    my $data = eval { JSON::PP->new->decode($text) };
     return undef if $@ || ref($data) ne 'HASH';
     return $data;
+}
+
+# The connection has no UTF-8 flag, so text columns get UTF-8 bytes, the same as
+# the encode_json columns beside them.
+sub db_text {
+    my ($v) = @_;
+    return $v if !defined $v || ref $v;
+    $v = "$v";
+    utf8::encode($v);
+    return $v;
 }
 
 sub array_values_for {
@@ -108,7 +120,7 @@ for my $item (array_values_for($data,
     my $evidence = first_defined($item, qw(evidence signals indicators));
     my $evidence_json = defined($evidence) ? encode_json($evidence) : undef;
     $unit_insert->execute($row->{aiResponseId}, int($owner), int($unit), $confidence,
-        $severity, $category, $summary, $evidence_json, encode_json($item));
+        $severity, db_text($category), db_text($summary), $evidence_json, encode_json($item));
     $unit_count++;
 }
 $unit_insert->finish();
@@ -135,7 +147,7 @@ for my $item (array_values_for($data,
     my $summary = first_defined($item, qw(summary reason reasoning description));
     my $members = first_defined($item, qw(members units unit_keys candidate_members));
     my $evidence = first_defined($item, qw(evidence signals indicators shared_behavior));
-    $bot_insert->execute($row->{aiResponseId}, $key, $confidence, $summary,
+    $bot_insert->execute($row->{aiResponseId}, db_text($key), $confidence, db_text($summary),
         defined($members) ? encode_json($members) : undef,
         defined($evidence) ? encode_json($evidence) : undef,
         encode_json($item));
