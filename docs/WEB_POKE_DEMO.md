@@ -143,7 +143,7 @@ and DNS names need an explicit trusted-origin design.
 6. A direct Poke validates its scoped capability, real socket peer and stored
    browser origin. The receiver checks current DB authorization **before**
    reading hackReport, matches the record to that TCP connection (none means clean), and sends an
-   authenticated report to the DB. Unknown/missing/stale tags stay UNKNOWN.
+   authenticated report to the DB. A failed or misrouted request stays UNKNOWN.
 7. Once per second, the browser requests combined status through its gateway.
    The DB returns its saved receiver reports. Polling never creates browser
    traffic to receivers and never reads new receiver evidence.
