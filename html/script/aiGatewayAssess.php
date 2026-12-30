@@ -144,10 +144,9 @@ try {
         $conn->close();
         replyJson(502, ['ok'=>false,'error'=>'invalid_ai_response']);
     }
-    $text = preg_replace('/^\s*```(?:json)?\s*/i', '', $text);
-    $text = preg_replace('/\s*```\s*$/', '', $text);
-    $assessment = json_decode($text, true);
-    if (!is_array($assessment)) {
+    $assessment = gatewayAiDecodeAssessment($text);
+    if ($assessment === null) {
+        error_log('aiGatewayAssess request_id='.$requestId.' source_ip='.$ip.': model reply holds no JSON object; '.gatewayAiReplyShape($text));
         $conn->close();
         replyJson(502, ['ok'=>false,'error'=>'invalid_ai_assessment_json']);
     }
