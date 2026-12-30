@@ -117,6 +117,7 @@ unsigned int inet__aton(char *lpIp);
 int send_to_kernel(int fd, const void *data, size_t len);
 void insertHackReport(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, char *cCategory, char *cInfo, unsigned int nRemoteUnitId, unsigned int nInfectionId, unsigned int nSeverity, unsigned int nBotnetId);
 void insertHackReportForUnit(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, char *cCategory, char *cInfo, unsigned int nRemoteUnitId, unsigned int nInfectionId, unsigned int nSeverity, unsigned int nBotnetId, unsigned int nIncidentUnitId);
+void setHackReportConnection(MYSQL *conn, uint32_t ip, unsigned short port, unsigned long long nReportId, unsigned int nSeverity, bool bMayLower);
 static int test_stmt_error(MYSQL_STMT * stmt, int status);  //Defined in module_traffic_report.c for now
 void urlencode(const char *src, char *dst, size_t dstsize);
 
@@ -447,6 +448,18 @@ int create_netlink_socket(void)
     return fd;
 }
 
+/* Threat info for a new connection, or a changed severity on an open one. */
+static bool isThreatInfoPrefix(const char *lpPrefix)
+{
+    return !strcmp(lpPrefix, "ELABORATED_THREAT_INFO") || !strcmp(lpPrefix, INFECTION_CHANGED_PREFIX);
+}
+
+/* 10/8, 172.16/12 and 192.168/16 mean something else here than at the sender. */
+static bool isPrivateIp(uint32_t ip)
+{
+    return (ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8;
+}
+
 void registerRemoteInfection(u_int32_t nSenderIp, char *lpMessage)
 {
     printf("About to interprete (but taralink doesn't know what to do with it yet...): %s\n", lpMessage);
@@ -460,9 +473,9 @@ void registerRemoteInfection(u_int32_t nSenderIp, char *lpMessage)
 
     if (nFlds == 10)
     {   
-        if (strcmp(cPrefix, "ELABORATED_THREAT_INFO"))
+        if (!isThreatInfoPrefix(cPrefix))
         {
-            printf("**** ERROR *** Prefix is supposed to be ELABORATED_THREAT_INFO\n");
+            printf("**** ERROR *** Unknown threat info prefix\n");
 			return;
 		}
 
@@ -489,7 +502,7 @@ void registerRemoteInfection(u_int32_t nSenderIp, char *lpMessage)
             printf("******** WARNING *** Decoded the shorter version... Check if ok.. Severity: %u\n", nSeverity);
     }
 
-	if (strcmp(cPrefix, "ELABORATED_THREAT_INFO"))
+	if (!isThreatInfoPrefix(cPrefix))
 	{
 		printf("Rejecting elaborated threat information with an invalid prefix\n");
 		return;
@@ -519,6 +532,12 @@ void registerRemoteInfection(u_int32_t nSenderIp, char *lpMessage)
         return;
     }
     uint32_t ip = (uint32_t)nParsedIp;
+    /* Older senders name the unit's own private address when a severity changes. */
+    if (!strcmp(cPrefix, INFECTION_CHANGED_PREFIX) && ip != nSenderIp && isPrivateIp(ip))
+    {
+        printf("Ignoring severity change for a private address behind the sender\n");
+        return;
+    }
     //unsigned int ip = ntohl(addr.s_addr);
     //unsigned int ip = inet_addr(cSourceIp);   // or your actual value
     unsigned short port = sPort;

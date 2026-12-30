@@ -115,7 +115,12 @@ or mark reports resolved.
 A fresh demo clean notification can supersede earlier demo evidence immediately;
 the five-minute limit bounds residual fallback evidence if propagation is missed.
 This is an assessment fallback limit, not a timer that resets an active gateway
-infection, a kernel rule, or a demo session. Traffic-tag precedence is unchanged.
+infection, a kernel rule, or a demo session.
+
+`hackReport` decides the status; `traffic` is history and never does. No record
+means clean. `hackReport` keeps one row per incident, so `hackReportConnection`
+holds the current severity of each connection (address and port; port 0 means the
+whole address). A connection counts for an hour after it was last seen.
 
 Validation: `python3 tests/hack_report_expiry_test.py` exercises the actual SELECT
 with SQLite compatibility functions, including the 299/300-second boundary,

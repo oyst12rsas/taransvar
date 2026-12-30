@@ -38,14 +38,14 @@ function webPokeRequireAllowed(array $config, string $gateway): void
 }
 function webPokeEvidence(array $data, string $peer, string $expectedGateway): array
 {
-    $age = (int)($data['trafficSecondsSince'] ?? -1);
-    $valid = $peer === $expectedGateway && ($data['senderIp'] ?? '') === $peer && $age >= 0 && $age <= 2
-        && isset($data['trafficSeverity']) && is_numeric($data['trafficSeverity'])
-        && (int)$data['trafficSeverity'] >= 0 && (int)$data['trafficSeverity'] <= 15;
-    return ['state'=>$valid ? ((int)$data['trafficSeverity'] > 1 ? 'infected' : 'clean') : 'unknown',
-        'severity'=>$valid ? (int)$data['trafficSeverity'] : null, 'observed_at'=>gmdate('c'),
-        'source'=>$valid ? 'traffic' : 'unverified',
-        'message'=>$valid ? 'Last direct Poke through your gateway' : 'No fresh traffic tag for this authorized connection; retry Poke'];
+    // No hackReport record means clean; getTagData() then returns severity 0.
+    $valid = $peer === $expectedGateway && ($data['senderIp'] ?? '') === $peer
+        && isset($data['hackReportSeverity']) && is_numeric($data['hackReportSeverity'])
+        && (int)$data['hackReportSeverity'] >= 0 && (int)$data['hackReportSeverity'] <= 15;
+    return ['state'=>$valid ? ((int)$data['hackReportSeverity'] > 1 ? 'infected' : 'clean') : 'unknown',
+        'severity'=>$valid ? (int)$data['hackReportSeverity'] : null, 'observed_at'=>gmdate('c'),
+        'source'=>$valid ? 'hackReport' : 'unverified',
+        'message'=>$valid ? 'Last direct Poke through your gateway' : 'No status for this authorized connection; retry Poke'];
 }
 function webPokeDirectory(): string
 {

@@ -26,136 +26,47 @@ char *bufferToHex(char *lpBuffer, int len, char* lpTarget, int nBufSize)
       return lpTarget;
 }
 
+/* A cleared tag is not believed this soon after the connection was reported
+ * infected: the report may have been queued before the first tagged packet. */
+#define HACK_REPORT_CLEAR_GUARD_SECONDS 5
+/* How often a connection that is still tagged refreshes its lastSeen. */
+#define HACK_REPORT_CONNECTION_REFRESH_SECONDS 60
+
+/* Compare an observed tag with what is recorded for the connection. The sender's
+ * UDP message normally got here first, so usually there is nothing to do. */
 void checkUpdateHackReport(MYSQL *conn, char *lpIpHex, char *lpPortHex, char *lpTagHex)
 {
-	//MYSQL *conn = getConnection();
+	unsigned int nIp = strtoul(lpIpHex, NULL, 16);
+	unsigned short nPort = (unsigned short)strtoul(lpPortHex, NULL, 16);
+	union _TagUnion cUnion;
+	cUnion.nTag = strtoul(lpTagHex, NULL, 16);
+	unsigned int nSeverity = cUnion.cTag.presumed_infected;
 
-	char *lpRec;
-	char *lpTokens = "^";
-    
-	int status;
-	MYSQL_RES *result;
-	MYSQL_ROW row;
-	MYSQL_FIELD *field;
-	MYSQL_RES *rs_metadata;
-	MYSQL_BIND queryParams[2];
-
-	MYSQL_STMT *stmt = mysql_stmt_init(conn);
-	if (stmt == NULL) 
-    {
-		printf("************ ERROR ********** Could not initialize statement\n");
-        exit(1);
-    }
-
-	char *lpSql = "select reportId, severity from hackReport where ip = CONV(?,16,10) and port = CONV(?,16,10) order by coalesce(lastSeen, created) desc limit 1";	//260623 - Was ordering ascending.. meaing we got an old probably...
-
-	status = mysql_stmt_prepare(stmt, lpSql, strlen(lpSql));
-	test_stmt_error(stmt, status); //line which gives me the syntax error 
-
-	//printf("\nRunning: %s\nWith: %s and %s\n", lpSql, lpIpHex, lpPortHex);
-
-	memset(queryParams, 0, sizeof(queryParams));
-	unsigned long nIpLen = strlen(lpIpHex);
-	unsigned long nPortLen = strlen(lpPortHex);
-
-	//ipFrom
-	queryParams[0].buffer_type = MYSQL_TYPE_VAR_STRING;
-	queryParams[0].buffer_length = 100; //Irrelevant because we'll only do insert
-	queryParams[0].is_unsigned = 1;
-	queryParams[0].is_null = 0; 
-    queryParams[0].buffer = lpIpHex;
-	queryParams[0].length = &nIpLen;
-
-	//portFrom
-	queryParams[1].buffer_type = MYSQL_TYPE_VAR_STRING;
-	queryParams[1].buffer_length = 100; //Irrelevant because we'll only do insert
-	queryParams[1].is_unsigned = 1;
-	queryParams[1].is_null = 0;
-    queryParams[1].buffer = lpPortHex;
-	queryParams[1].length = &nPortLen;
-
-	// bind parameters
-	status = mysql_stmt_bind_param(stmt, queryParams); //muore qui
-	test_stmt_error(stmt, status);
-
-	status = mysql_stmt_execute(stmt);
-//	printf("************ Debug ********** After execute..(status: %d)\n", status);
-	test_stmt_error(stmt, status);
-
-	MYSQL_BIND rec[2];
-	memset(rec, 0, sizeof(rec));
-
-	unsigned int nReportId;
-	int severity;
-	
-	rec[0].buffer_type = MYSQL_TYPE_LONG;//MYSQL_TYPE_VAR_STRING;
-    rec[0].buffer = (char*) &nReportId;   
-	rec[0].buffer_length = sizeof(unsigned int);
-	rec[0].length = 0; //int-field;
-	rec[0].is_unsigned = 1;
-	rec[0].is_null = 0;
-
-	rec[1].buffer_type = MYSQL_TYPE_LONG;//MYSQL_TYPE_VAR_STRING;
-    rec[1].buffer = (char*) &severity;   
-	rec[1].buffer_length = sizeof(unsigned int);
-	rec[1].length = 0; //int-field;
-	rec[1].is_unsigned = 0;
-	rec[1].is_null = 0;
-
-
-//	printf("************ Debug ********** About to bind result..(status: %d)\n", status);
-	status = mysql_stmt_bind_result(stmt, rec);
-	test_stmt_error(stmt, status);	
-
-	status = mysql_stmt_fetch(stmt);
-	unsigned int nTag = strtoul(lpTagHex, NULL, 16);		
-	bool bInsertHackReport = false;
-
-	if (status == MYSQL_NO_DATA) {
-
-    	//printf("No hackReport found for 0x%s:0x%s. Tag: 0x%s (dec: %u\n", lpIpHex, lpPortHex, lpTagHex, nTag);
-
-		if (nTag)
-			bInsertHackReport = true;
-	} 
-	else 
-		if (status == 0) 
-		{
-			//HackReport found... Check if they agree...
-			bool bHackReportSaysInfected = (severity > 0);
-			bool bTrafficSaysInfected = (nTag > 0);
-			if (bHackReportSaysInfected != bTrafficSaysInfected)
-			{
-				bInsertHackReport = true;
-				//printf("\n************ HackReport found but it disagrees with traffic.. Insert new hack report: Traffic tag: %s, hack report severity: %d\n", lpTagHex, severity);
-				//bInsertHackReport = false;
-				printf("\n************ HackReport found but it disagrees with traffic.. Used to insert new hack report: Traffic tag: %s, hack report severity: %d (but now dropping inserting b'coz created lots of records - doesn't find the newly inserted record above so always makes new one.)\n", lpTagHex, severity);
-	    		//printf("\n************ HackReport for 0x%s:0x%s. Tag: 0x%s - ID: %u, severity: %d\n\n", lpIpHex, lpPortHex, lpTagHex, nReportId, severity);
-			}
-
-		} else 
-    		test_stmt_error(stmt, status);
-
-	if (stmt)
-		mysql_stmt_close(stmt);
-
-	if (bInsertHackReport)
+	char szSql[400];
+	snprintf(szSql, sizeof(szSql),
+		"select reportId, severity, timestampdiff(second, lastSeen, now(6)), port from hackReportConnection "
+		"where ip = %u and port in (0, %u) order by lastSeen desc, port desc limit 1", nIp, (unsigned int)nPort);
+	if (mysql_query(conn, szSql))
 	{
-		unsigned int nIp = strtoul(lpIpHex, NULL, 16);		
-		unsigned short nPort = (unsigned short)strtoul(lpPortHex, NULL, 16);		
-		char *lpInfo = "From traffic report.";
-
-		union _TagUnion cUnion;
-		cUnion.nTag = nTag;
-		unsigned int nSeverity = cUnion.cTag.presumed_infected;	//Changed from what's below....
-		//unsigned int nSeverity = (nTag > 10? 7 : 0);
-		//260623 - NOTE! FIND CORRECT SEVERITY AT LEAST...
-
-		insertHackReport(conn, nIp, nPort, 0 /*nSenderIp*/, "tagged_traffic", lpInfo, cUnion.cTag.owners_id, 0 /*nInfectionId*/, nSeverity, 0 /*nBotnetId*/);
+		printf("hackReportConnection lookup failed: %s\n", mysql_error(conn));
+		return;
 	}
+	MYSQL_RES *res = mysql_store_result(conn);
+	if (!res)
+		return;
+	MYSQL_ROW row = mysql_fetch_row(res);
+	unsigned long long nReportId = row ? strtoull(row[0], NULL, 10) : 0;
+	unsigned int nKnownSeverity = row ? strtoul(row[1], NULL, 10) : 0;	//No record: clean
+	int nAge = row ? atoi(row[2]) : 0;
+	unsigned short nKnownPort = row ? (unsigned short)atoi(row[3]) : 0;
+	mysql_free_result(res);
 
-
-//	mysql_close(conn);
+	if (nSeverity && !nKnownSeverity)
+		insertHackReport(conn, nIp, nPort, 0 /*nSenderIp*/, "tagged_traffic", "From traffic report.", cUnion.cTag.owners_id, 0 /*nInfectionId*/, nSeverity, 0 /*nBotnetId*/);
+	else if (!nSeverity && nKnownSeverity && nAge >= HACK_REPORT_CLEAR_GUARD_SECONDS)
+		setHackReportConnection(conn, nIp, nPort, nReportId, 0, true);
+	else if (nSeverity && nKnownSeverity && nAge >= HACK_REPORT_CONNECTION_REFRESH_SECONDS)
+		setHackReportConnection(conn, nIp, nKnownPort, nReportId, nKnownSeverity, true);
 }
 
 /*

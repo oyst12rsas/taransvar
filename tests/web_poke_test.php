@@ -43,8 +43,8 @@ $nodeId='roquefort'; $node=webPokeNodes()[$nodeId]; $key=$config['KEY_ROQUEFORT'
 $receiverMessage=function($action,$extra=[]) use ($key,$id,$nodeId) {
     return ['action'=>'receiver','node_id'=>$nodeId]+webPokeSeal(['action'=>$action,'node_id'=>$nodeId,'session_id'=>$id]+$extra,$key);
 };
-$clean=webPokeEvidence(['senderIp'=>$newGateway,'trafficSeverity'=>0,'trafficSecondsSince'=>0],$newGateway,$newGateway);
-$red=webPokeEvidence(['senderIp'=>$newGateway,'trafficSeverity'=>3,'trafficSecondsSince'=>0],$newGateway,$newGateway);
+$clean=webPokeEvidence(['senderIp'=>$newGateway,'hackReportSeverity'=>0,'hackReportSecondsSince'=>-1],$newGateway,$newGateway);
+$red=webPokeEvidence(['senderIp'=>$newGateway,'hackReportSeverity'=>3,'hackReportSecondsSince'=>0],$newGateway,$newGateway);
 webPokeCoordinator($config,$node['address'],$receiverMessage('report',['observation'=>$clean]),$rpc,$registered);
 $read=webPokeCoordinator($config,$newGateway,$status,$rpc,$registered);
 check($read['receivers']['roquefort']['state']==='clean','Receiver report records actual clean observation');
@@ -66,9 +66,10 @@ denied(fn()=>webPokeVerify(webPokeSeal(['action'=>'test'],$key),bin2hex(random_b
 $stale=['action'=>'test','issued_at'=>time()-60,'nonce'=>bin2hex(random_bytes(32))];
 $payload=base64_encode(json_encode($stale));
 denied(fn()=>webPokeVerify(['payload'=>$payload,'signature'=>hash_hmac('sha256',$payload,$key)],$key),'Stale signed message rejected');
-foreach([-1,3,100] as $age) check(webPokeEvidence(['senderIp'=>$newGateway,'trafficSeverity'=>3,'trafficSecondsSince'=>$age],$newGateway,$newGateway)['state']==='unknown','Stale/missing tag stays unknown');
-check(webPokeEvidence(['senderIp'=>$gateway,'trafficSeverity'=>3,'trafficSecondsSince'=>0],$gateway,$newGateway)['state']==='unknown','Wrong route cannot pass');
-check(webPokeEvidence(['senderIp'=>$newGateway,'trafficSecondsSince'=>0],$newGateway,$newGateway)['state']==='unknown','Missing severity cannot become green');
+check($clean['state']==='clean','No hackReport record means clean');
+check(webPokeEvidence(['senderIp'=>$newGateway,'hackReportSeverity'=>0,'trafficSeverity'=>3,'trafficSecondsSince'=>0],$newGateway,$newGateway)['state']==='clean','Traffic history does not decide');
+check(webPokeEvidence(['senderIp'=>$gateway,'hackReportSeverity'=>3,'hackReportSecondsSince'=>0],$gateway,$newGateway)['state']==='unknown','Wrong route cannot pass');
+check(webPokeEvidence(['senderIp'=>$newGateway,'hackReportSecondsSince'=>0],$newGateway,$newGateway)['state']==='unknown','Missing severity cannot become green');
 webPokeRecord('central',$id,function($row){$row['expires']=time()-1;return $row;});
 denied(fn()=>webPokeCoordinator($config,$newGateway,$status,$rpc,$registered),'Expired sessions cannot disclose state');
 check(!array_intersect(['tomato','squash','audi','porsche'],array_keys(webPokeNodes())),'Excluded topology');

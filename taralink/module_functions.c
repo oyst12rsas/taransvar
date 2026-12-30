@@ -465,6 +465,48 @@ int addPendingWgetOk(et_wgetCategories eCategory, char *lpUrl, int nRegardingId)
 }
 
 
+/* Record the current severity of one tagged connection (port 0: all ports of
+ * the address). hackReport keeps one row per incident, with the first port and
+ * the highest severity; the web pages look up the connection here.
+ * bMayLower: a registered partner, or our own observation of the tag. Anybody
+ * can send UDP, so other senders can only raise the severity. */
+void setHackReportConnection(MYSQL *conn, uint32_t ip, unsigned short port, unsigned long long nReportId, unsigned int nSeverity, bool bMayLower)
+{
+    char szSql[600];
+
+    if (!nReportId || (!bMayLower && !nSeverity))
+        return;
+
+    snprintf(szSql, sizeof(szSql),
+        "insert into hackReportConnection (ip, port, reportId, severity, lastSeen) values (%u, %u, %llu, %u, now(6)) "
+        "on duplicate key update reportId = values(reportId), "
+        "severity = %s, lastSeen = values(lastSeen)",
+        ip, (unsigned int)port, nReportId, nSeverity,
+        bMayLower ? "values(severity)" : "greatest(severity, values(severity))");
+    if (mysql_query(conn, szSql))
+        printf("hackReportConnection update failed: %s\n", mysql_error(conn));
+}
+
+/* Is this sender one of our registered partner routers? */
+static bool isRegisteredPartnerSender(MYSQL *conn, uint32_t nSenderIp)
+{
+    char szSql[200];
+    bool bFound = false;
+
+    snprintf(szSql, sizeof(szSql),
+        "select 1 from partnerRouter where (%u & nettmask) = (ip & nettmask) limit 1", nSenderIp);
+    if (mysql_query(conn, szSql)) {
+        printf("partnerRouter lookup failed: %s\n", mysql_error(conn));
+        return false;
+    }
+    MYSQL_RES *res = mysql_store_result(conn);
+    if (res) {
+        bFound = mysql_num_rows(res) > 0;
+        mysql_free_result(res);
+    }
+    return bFound;
+}
+
 /* A repeat of the same incident within this many minutes of its lastSeen
  * refreshes the existing hack report instead of adding a new one.
  * Keep in step with HACK_REPORT_INCIDENT_WINDOW_MINUTES in html/script/report.php. */
@@ -484,11 +526,11 @@ int addPendingWgetOk(et_wgetCategories eCategory, char *lpUrl, int nRegardingId)
  * it names the sender's infection (INFECTION_ID, unique per sender), that
  * infection is. Either way, different infected devices behind the same sender
  * stay separate incidents while one device's new connections refresh its own.
- * Returns 1 if an open incident was refreshed, 0 if a new report is needed. */
-static int refreshHackReportIncident(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, const char *cCategory, unsigned int nIncidentUnitId, unsigned int nInfectionId, unsigned int nSeverity)
+ * Returns the reportId of the refreshed incident, 0 if a new report is needed. */
+static unsigned long long refreshHackReportIncident(MYSQL *conn, uint32_t ip, unsigned short port, uint32_t nSenderIp, const char *cCategory, unsigned int nIncidentUnitId, unsigned int nInfectionId, unsigned int nSeverity)
 {
     const char *sql =
-        "update hackReport set count = count + 1, severity = greatest(severity, ?), lastSeen = now() "
+        "update hackReport set reportId = last_insert_id(reportId), count = count + 1, severity = greatest(severity, ?), lastSeen = now() "
         "where ip = ? and sentByIp = ? and hrCategory = ? "
         "and lastSeen >= now() - interval " HR_STR(HACK_REPORT_INCIDENT_WINDOW_MINUTES) " minute "
         "and (ip <> (select adminIP from setup limit 1) or port = ?) "
@@ -535,11 +577,11 @@ static int refreshHackReportIncident(MYSQL *conn, uint32_t ip, unsigned short po
     param[8].buffer = &nInfectionId;
     param[8].is_unsigned = 1;
 
-    int nRefreshed = 0;
+    unsigned long long nRefreshed = 0;
     if (mysql_stmt_bind_param(stmt, param) != 0 || mysql_stmt_execute(stmt) != 0)
         printf("hackReport incident refresh failed: %s\n", mysql_stmt_error(stmt));
-    else
-        nRefreshed = (mysql_stmt_affected_rows(stmt) == 1);
+    else if (mysql_stmt_affected_rows(stmt) == 1)
+        nRefreshed = mysql_stmt_insert_id(stmt);
     mysql_stmt_close(stmt);
     return nRefreshed;
 }
@@ -565,8 +607,12 @@ void insertHackReportForUnit(MYSQL *conn, uint32_t ip, unsigned short port, uint
     if (!cCategory)
         cCategory = "other";
 
-    if (refreshHackReportIncident(conn, ip, port, nSenderIp, cCategory, nIncidentUnitId, nInfectionId, nSeverity))
+    /* nSenderIp 0: from our own traffic report, not from a message. */
+    bool bMayLower = !nSenderIp || isRegisteredPartnerSender(conn, nSenderIp);
+    unsigned long long nReportId = refreshHackReportIncident(conn, ip, port, nSenderIp, cCategory, nIncidentUnitId, nInfectionId, nSeverity);
+    if (nReportId)
     {
+        setHackReportConnection(conn, ip, port, nReportId, nSeverity, bMayLower);
         printf("hackReport incident refreshed (lastSeen): %u from %u, category: %s\n", ip, nSenderIp, cCategory);
         if (bPrivateConnection)
             mysql_close(conn);
@@ -666,9 +712,9 @@ void insertHackReportForUnit(MYSQL *conn, uint32_t ip, unsigned short port, uint
         return;
     }   
 
-    //printf("Closing\n");
-
+    nReportId = mysql_stmt_insert_id(stmt);
     mysql_stmt_close(stmt);
+    setHackReportConnection(conn, ip, port, nReportId, nSeverity, bMayLower);
     if (bPrivateConnection)
         mysql_close(conn);
 }

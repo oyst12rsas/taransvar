@@ -1391,6 +1391,10 @@ start_iptables_monitor();	#Check if iptables_log_monitor.pl is already running. 
 start_local_iptables_monitor();
 # Optional cleanup must not interrupt the minute status report.
 eval { logDmesg(); 1 } or warn "Kernel log cleanup failed: $@";
+# Pages ignore a connection not seen for an hour; the hackReport row is kept.
+eval {
+	getConnection()->do("delete from hackReportConnection where lastSeen < now() - interval 1 day limit 10000"); 1
+} or warn "hackReportConnection cleanup failed: $@";
 # A standardized service owns both processes, including intentional stops.
 # Do not revive the legacy launcher from cron while systemd is managing them.
 my $systemdTaralink = -e "/etc/tarasec/taralink-managed-by-systemd" ||

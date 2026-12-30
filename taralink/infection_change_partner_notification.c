@@ -524,7 +524,13 @@ void *worker(void *arg) {
                         printf("Checking if port should be set to 0\n");
     					unsigned int sport = rec.orig.sport;        //How sure are we that this is the right port number? (probably doesn't matter until NAT)
 
-                        if (bMeOrMine && (nAdminIp != nInternalIp))
+                        /* The receiver sees the translated address and port, not the unit's own. */
+                        if (rec.reply.dst[0] && rec.reply.dport > 0 && strcmp(rec.reply.dst, rec.orig.src))
+                        {
+                            lpFromIp = rec.reply.dst;
+                            sport = rec.reply.dport;
+                        }
+                        else if (bMeOrMine && (nAdminIp != nInternalIp))
                         {
                             printf("No NAT for %u. Setting port to 0 - indicating that is applies to all ports on this IP\n", addr.s_addr);
                             sport = 0;

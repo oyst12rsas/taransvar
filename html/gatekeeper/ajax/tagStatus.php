@@ -4,8 +4,8 @@
  * Live Gatekeeper tag status.
  *
  * Keep assessment logic in taraLib.php::getTagData(). The previous version
- * repeated the infection, hack-report and traffic queries here, with different
- * freshness and precedence rules from the app.
+ * repeated its queries here, with different freshness and precedence rules from
+ * the app.
  */
 
 /*
@@ -33,29 +33,13 @@ function tagStatus()
 
 	$data = getTagData();
 
-	/*
-	 * The AJAX request itself is the traffic being assessed. tarakernel sends
-	 * queued traffic within one second, so briefly wait for an observation from
-	 * the current second instead of displaying the preceding poll's state.
-	 */
-	$deadline = microtime(true) + 1.5;
-	while ((int)($data["trafficSecondsSince"] ?? -1) !== 0 &&
-		microtime(true) < $deadline) {
-		usleep(100000);
-		$data = getTagData();
-	}
-
 	$senderIp = htmlspecialchars(getSenderIp(), ENT_QUOTES, 'UTF-8');
 	$severity = (int)($data["severity"] ?? 0);
-	$trafficAge = (int)($data["trafficSecondsSince"] ?? -1);
 	$hackAge = (int)($data["hackReportSecondsSince"] ?? -1);
 	$infectionSeverity = (int)($data["infectionSeverity"] ?? -1);
 	$infectionDisabled = (int)($data["infectionDisabled"] ?? 0);
 
-	if ($trafficAge >= 0 && $trafficAge < 45) {
-		$source = "current traffic";
-		$age = $trafficAge;
-	} elseif ($hackAge >= 0) {
+	if ($hackAge >= 0) {
 		$source = "hack report";
 		$age = $hackAge;
 	} elseif ($infectionSeverity >= 0) {
