@@ -31,9 +31,9 @@ close $fh;
 my $latest = (sort { $b <=> $a } keys %migration)[0]
     or die "No numbered SQL migrations found in $sql_file\n";
 
-# Reviewed through migration 115. Adds an empty local simulator registry.
+# Reviewed through migration 116. Adds an empty table for hotspot Google logins.
 # Schema changes are verified against information_schema before being applied.
-my $reviewed_through = 115;
+my $reviewed_through = 116;
 my $dbh = DBI->connect(
     'DBI:mysql:database=taransvar;host=localhost', 'root', '',
     { RaiseError => 1, PrintError => 0, AutoCommit => 1 }

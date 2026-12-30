@@ -158,7 +158,8 @@ grant_errors=0
 # are touched here; clients without access remain captive as before.
 if command -v ndsctl >/dev/null 2>&1 && [ -x "$ACCESS_CHECKER" ]; then
     NDS_TMP="$(mktemp /run/tarasec-access-nds.XXXXXX)"
-    if ndsctl json >"$NDS_TMP" 2>/dev/null; then
+    # openNDS answers one ndsctl call at a time and refuses the rest as busy.
+    if (for _ in 1 2 3 4; do ndsctl json >"$NDS_TMP" && exit 0; sleep 0.5; done; exit 1) 2>/dev/null; then
         while IFS=$'\t' read -r mac ip state; do
             [ -n "$mac" ] || continue
             [[ -n "$ip" && "$ip" == "$prefix"* ]] || continue
@@ -166,7 +167,7 @@ if command -v ndsctl >/dev/null 2>&1 && [ -x "$ACCESS_CHECKER" ]; then
             grant_checked=$((grant_checked+1))
 
             if "$ACCESS_CHECKER" "$ip" >/dev/null 2>&1; then
-                if ndsctl auth "$ip" >/dev/null 2>&1; then
+                if (for _ in 1 2 3 4; do ndsctl auth "$ip" && exit 0; sleep 0.5; done; exit 1) >/dev/null 2>&1; then
                     granted=$((granted+1))
                     logger -t tarasec-access "authenticated $mac/$ip: TaraSec access is valid"
                 else

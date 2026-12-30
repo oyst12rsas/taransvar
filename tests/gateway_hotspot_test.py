@@ -81,6 +81,25 @@ class Gateway(unittest.TestCase):
             self.assertIn("AND s.ip LIKE '192.168.50.%'", sql)
             self.assertNotIn('DELETE FROM access;', sql)
 
+    def test_grant_survives_a_busy_portal(self):
+        source = (ROOT / 'hotspot/opennds/tarasec-access-refresh').read_text()
+        for refusals, granted in ((2, 1), (9, 0)):
+            with self.subTest(refusals=refusals), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)
+                script = source.replace('/etc/tarasec/gateway-hotspot.json', tmp + '/none')
+                script = script.replace('/run/', tmp + '/').replace('/tmp/dhcp.leases', tmp + '/leases')
+                script = script.replace('sleep 0.5', 'sleep 0')
+                for name, body in (('mysql', 'cat >/dev/null; echo 1'), ('logger', ':'), ('checker', ':'), ('ndsctl', f'''
+echo x >>{tmp}/$1
+[ $(wc -l <{tmp}/$1) -gt {refusals if granted else '$([ $1 = auth ] && echo 9 || echo 0)'} ] || exit 4
+[ $1 = auth ] || echo '{{"clients":{{"aa:bb:cc:dd:ee:ff":{{"ip":"192.168.50.9","state":"Preauthenticated"}}}}}}\'''')):
+                    (path / name).write_text('#!/bin/bash\n' + body + '\n'); (path / name).chmod(0o755)
+                subprocess.run(['bash', '-c', script], check=True, env=dict(
+                    os.environ, PATH=tmp + ':' + os.environ['PATH'], TARASEC_ACCESS_CHECKER=tmp + '/checker',
+                    TARASEC_SESSION_CONFIG='/nonexistent'))
+                state = g.json.loads((path / 'tarasec-access-refresh.json').read_text())
+                self.assertEqual((state['granted'], state['grant_errors']), (granted, 1 - granted))
+
     def test_logout(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

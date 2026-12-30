@@ -12,6 +12,15 @@ on:
       - 'html/script/upgradeNotices.php'
       - 'html/script/operationsActivity.php'
       - 'html/gatekeeper/func/upgradeRollout.php'
+      - 'misc/refresh_hotspot_portal.py'
+      - 'hotspot/opennds/theme_tarasec.sh'
+      - 'tests/refresh_hotspot_portal_test.py'
+      - 'tests/hotspot_google_usage_test.php'
+      - 'html/hotspot/google_usage.php'
+      - 'html/hotspot/portal_session.php'
+      - 'html/hotspot/xxx/users_show.php'
+      - 'html/hotspot/xxx/users_chpw.php'
+      - 'html/hotspot/funcs.php'
       - 'tests/managed_upgrade_test.py'
       - 'tests/upgrade_rollout_test.php'
       - '.github/workflows/managed-upgrades.yml'
@@ -21,6 +30,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/managed_upgrade_test.py
+      - run: python3 tests/refresh_hotspot_portal_test.py
+      - run: php tests/hotspot_google_usage_test.php
       - run: python3 tests/standard_upgrade_test.py
       - run: python3 -m unittest discover -s tests -p 'operations*_test.py'
       - run: php -n tests/upgrade_rollout_test.php

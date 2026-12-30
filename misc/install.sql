@@ -913,8 +913,18 @@ CREATE TABLE IF NOT EXISTS simulatedBot (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 UPDATE setup SET dbVersion = 115;
 
+#version 116 (261223)
+CREATE TABLE IF NOT EXISTS hotspotGoogleLogin (
+  subscriberId INT UNSIGNED NOT NULL,
+  firstLogin DATETIME NOT NULL,
+  lastLogin DATETIME NOT NULL,
+  logins INT UNSIGNED NOT NULL DEFAULT 0,
+  PRIMARY KEY (subscriberId)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE setup SET dbVersion = 116;
+
 #******** NEXT TIME ALSO add *****
-#update setup set dbVersion = 116;
+#update setup set dbVersion = 117;
 
 #NOTE! The versions (#version nn ...) are imported by the installed
 #diagnostics script. Deploy misc to /root/taransvar/perl, then run:

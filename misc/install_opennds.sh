@@ -178,7 +178,7 @@ fi
 # Do not expose the gateway's other web applications through the portal vhost.
 PORTAL_LOCATION=""
 if [[ "${TARASEC_GUARDED_GATEWAY:-}" = 1 ]]; then
-    PORTAL_LOCATION='<LocationMatch "^/(?!hotspot/(portal_login|portal_status|portal_global_bind|tarasec_identity|tarasec_hotspot_info)\.php$)">
+    PORTAL_LOCATION='<LocationMatch "^/(?!hotspot/(portal_login|portal_google|portal_status|portal_global_bind|tarasec_identity|tarasec_hotspot_info)\.php$)">
         Require all denied
     </LocationMatch>'
 fi
@@ -232,7 +232,7 @@ EOF
     WALLEDGARDEN_DNSMASQ_CHANGED=0
     WALLEDGARDEN_DNSMASQ_TMP="$(mktemp)"
     cat > "$WALLEDGARDEN_DNSMASQ_TMP" <<'EOF'
-nftset=/tarasec.org/accounts.google.com/oauth2.googleapis.com/www.googleapis.com/ssl.gstatic.com/accounts.googleusercontent.com/4#ip#nds_filter#walledgarden
+nftset=/tarasec.org/accounts.google.com/oauth2.googleapis.com/www.googleapis.com/ssl.gstatic.com/www.gstatic.com/fonts.gstatic.com/accounts.googleusercontent.com/4#ip#nds_filter#walledgarden
 EOF
     if [ ! -f "$WALLEDGARDEN_DNSMASQ" ] || ! cmp -s "$WALLEDGARDEN_DNSMASQ_TMP" "$WALLEDGARDEN_DNSMASQ"; then
         install -m 0644 "$WALLEDGARDEN_DNSMASQ_TMP" "$WALLEDGARDEN_DNSMASQ"
@@ -262,7 +262,7 @@ config opennds 'opennds'
     list users_to_router 'allow tcp port 8080'
     # Permit only the HTTPS endpoints needed to bootstrap global sign-in.
     # Port 80 remains captive so operating-system portal detection still works.
-    list walledgarden_fqdn_list 'tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com accounts.googleusercontent.com'
+    list walledgarden_fqdn_list 'tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com www.gstatic.com fonts.gstatic.com accounts.googleusercontent.com'
     list walledgarden_port_list '443'
 EOF
 
@@ -279,7 +279,7 @@ FirewallRuleSet users-to-router {
     FirewallRule allow udp port 67
     FirewallRule allow tcp port 8080
 }
-walledgarden_fqdn_list tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com accounts.googleusercontent.com
+walledgarden_fqdn_list tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com www.gstatic.com fonts.gstatic.com accounts.googleusercontent.com
 walledgarden_port_list 443
 EOF
 
@@ -530,12 +530,12 @@ EOF
     grep -q "option login_option_enabled '3'" /etc/config/opennds
     grep -q "option themespec_path '/usr/lib/opennds/theme_tarasec.sh'" /etc/config/opennds
     grep -q "list users_to_router 'allow tcp port 8080'" /etc/config/opennds
-    grep -Fqx "    list walledgarden_fqdn_list 'tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com accounts.googleusercontent.com'" /etc/config/opennds
+    grep -Fqx "    list walledgarden_fqdn_list 'tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com www.gstatic.com fonts.gstatic.com accounts.googleusercontent.com'" /etc/config/opennds
     grep -Fqx "    list walledgarden_port_list '443'" /etc/config/opennds
     grep -q 'FirewallRule allow tcp port 8080' /etc/opennds/opennds.conf
-    grep -Fqx 'walledgarden_fqdn_list tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com accounts.googleusercontent.com' /etc/opennds/opennds.conf
+    grep -Fqx 'walledgarden_fqdn_list tarasec.org accounts.google.com oauth2.googleapis.com www.googleapis.com ssl.gstatic.com www.gstatic.com fonts.gstatic.com accounts.googleusercontent.com' /etc/opennds/opennds.conf
     grep -Fqx 'walledgarden_port_list 443' /etc/opennds/opennds.conf
-    grep -Fqx 'nftset=/tarasec.org/accounts.google.com/oauth2.googleapis.com/www.googleapis.com/ssl.gstatic.com/accounts.googleusercontent.com/4#ip#nds_filter#walledgarden' "$WALLEDGARDEN_DNSMASQ"
+    grep -Fqx 'nftset=/tarasec.org/accounts.google.com/oauth2.googleapis.com/www.googleapis.com/ssl.gstatic.com/www.gstatic.com/fonts.gstatic.com/accounts.googleusercontent.com/4#ip#nds_filter#walledgarden' "$WALLEDGARDEN_DNSMASQ"
     ss -lnt | grep -q ':8080 '
 
     # Resolve through the hotspot dnsmasq to populate the dynamic nft set,

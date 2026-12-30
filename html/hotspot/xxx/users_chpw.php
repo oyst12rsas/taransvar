@@ -13,10 +13,16 @@ function users_chpw()
 	print "Change password for $szUserEsc<br><br>";
 
 	$pDb = new CDb;
-	$cUser = $pDb->fetch("select username from hotspotSubscriber where username=:name limit 1", array(":name"=>$szUser));
+	$cUser = $pDb->fetch("select username, password='' as googleOnly from hotspotSubscriber where username=:name limit 1", array(":name"=>$szUser));
 	if (!$cUser)
 	{
 		print "User not found! Aborting.";
+		return;
+	}
+
+	if ((int)$cUser["googleOnly"] === 1)
+	{
+		print "This user logs in with Google and has no password.";
 		return;
 	}
 

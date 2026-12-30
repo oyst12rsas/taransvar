@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/google_usage.php';
 
 /*
 	- db.pl should open access to RADIUS routers based on info in nas table... 
@@ -477,6 +478,8 @@ function addUser()
 		return; 	//Should report hacking..
 
 	print "Register new user<br><br>";
+	if (isSuperUser())
+		print "For a user who logs in with Google, enter only the email address and leave username and password empty.<br><br>";
 	$szRows = tr(td("Username").td('<input name="name" maxlength="20" value="'.request("name").'">')).
 			tr(td("Password").td('<input name="pass" maxlength="20" value="'.request("pass").'">')).
 			tr(td("Confirm").td('<input name="conf" maxlength="20" value="'.request("conf").'">')).
@@ -582,7 +585,22 @@ function userSubmitted()
 	$szName = trim(request("name"));
 	$szPass = trim(request("pass"));
 	
-	if ($szName == "" or strlen($szPass) < 4)
+	// Only an operator can register a user without a password.
+	$bGoogle = isSuperUser() && $szPass === "" && request("conf") === "" && trim(request("email")) !== "";
+	if ($bGoogle)
+	{
+		$pDb = new CDb;
+		$szProblem = googleEmailProblem($pDb, request("email"));
+		if ($szProblem !== "")
+		{
+			print red(htmlspecialchars($szProblem, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'))."<br><br>";
+			addUser();
+			return;
+		}
+		if ($szName === "")
+			$szName = googleUsername($pDb, request("email"));
+	}
+	else if ($szName == "" or strlen($szPass) < 4)
 	{
 		print red("User name can't be blank and password must have at least 4 chars. You should be careful, or others may steal your data.")."<br><br>";
 		addUser();
@@ -633,7 +651,7 @@ function userSubmitted()
 
 	print "<br>".h1("NOTE! Click link below to submit:");
 	print table(tr(td("User name:").td($szName)).
-		tr(td("Password:").td(urldecode($szPass))).
+		tr(td("Password:").td($bGoogle?"None (Google login only)":urldecode($szPass))).
 		tr(td("Email:").td(urldecode($szEmail))).
 		tr(td("Phone:").td(urldecode($szPhone)))
 		);
@@ -672,6 +690,19 @@ function confUserSubmitted()
 
 	$szEmail = request("email");
 	$szPhone = request("phone");
+
+	$bGoogle = (string)$szPass === "";
+	if ($bGoogle)
+	{
+		$szProblem = !isSuperUser()?"Password is missing.":(trim($szName) === ""?"User name is missing.":googleEmailProblem($pDb, $szEmail));
+		if ($szProblem !== "")
+		{
+			print red(htmlspecialchars($szProblem, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'))."<br><br>";
+			addUser();
+			return;
+		}
+		$szEmail = googleEmail($szEmail);
+	}
 
 	$cParam = array(":name" => $szName, ":pass" => $szPass, ":email"=>$szEmail, ":phone"=>$szPhone);
 
@@ -727,15 +758,17 @@ function confUserSubmitted()
 	// Keep an explicit FreeRADIUS compatibility row while legacy reports and
 	// group/campaign pages still consume it. It is not an admin account store.
 	$szSQL = "insert into radcheck (username, attribute, op, value, email, phone, confirmedTime, mbquota, expirytime, subscriptionType) values (:name, 'Cleartext-Password', ':=', :pass, :email, :phone, $szConfirmed, :quota, str_to_date(:expiry,'%Y-%m-%d %H:%i:%s'), :subtype)";
-	$pDb->execute($szSQL, $cParam);
+	// Without a password there must be no such row: a blank one could match.
+	if (!$bGoogle)
+		$pDb->execute($szSQL, $cParam);
 
 	$cParam = array(":name" => $szName);
 	$pDb->execute("insert into radusergroup(username, groupname, priority) values (:name, 'thisgroup', 1)", $cParam);
 	
 	print "<br>".h1("User registered!")."<br><br>";
 	print table(tr(td("User name:").td($szName)).
-		tr(td("Password:").td(urldecode($szPass))).
-		tr(td("Email:").td(urldecode($szEmail))).
+		tr(td("Password:").td($bGoogle?"None (Google login only)":urldecode($szPass))).
+		tr(td("Email:").td($bGoogle?htmlspecialchars($szEmail, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'):urldecode($szEmail))).
 		tr(td("Phone:").td(urldecode($szPhone)))
 		);
 	//print h1("User is saved!");
