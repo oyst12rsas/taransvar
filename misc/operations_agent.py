@@ -741,6 +741,8 @@ def main():
             state['resource_pressure'] = snapshot['resource_pressure']
             save(path, state)
             return
+        # Before a trigger is chosen: an issue that only waits must not wake the model.
+        plan_issues(state, now)
         allow_retry = experimental_enabled(policy) or policy.get('owner_case_retry_after_upgrade') is True
         if allow_retry and args.tick and not snapshot['resource_pressure']['triggered']:
             refresh_owner_evidence(state, catalog, roles, policy, cached_diagnostics, now)
@@ -757,7 +759,6 @@ def main():
             save(path, state)
             record({'lightweight_tick': state['status']})
             return
-        plan_issues(state, now)
         activate_issue(state, choose_issue(state, now, requested))
         state.pop('issue_decision', None)
         previous_attempt_at = state.get('last_model_attempt_at', 0)
