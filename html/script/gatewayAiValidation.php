@@ -54,3 +54,41 @@ function gatewayAiUnitId($id): bool
 {
     return (is_int($id) || is_string($id)) && preg_match('/^[0-9]+$/D', (string)$id) === 1;
 }
+
+/* The assessment object from the model reply. Models sometimes wrap the JSON in a
+   code fence, put a sentence before or after it, or both; take the first complete
+   top-level object that decodes. Returns null when the reply holds none. */
+function gatewayAiDecodeAssessment(string $text): ?array
+{
+    $text = trim($text);
+    $direct = json_decode(preg_replace('/\s*```\s*$/', '', preg_replace('/^\s*```(?:json)?\s*/i', '', $text)), true);
+    if (is_array($direct) && !array_is_list($direct)) return $direct;
+    $length = strlen($text);
+    for ($start = strpos($text, '{'); $start !== false; $start = strpos($text, '{', $start + 1)) {
+        $depth = 0; $inString = false;
+        for ($i = $start; $i < $length; $i++) {
+            $c = $text[$i];
+            if ($inString) {
+                if ($c === '\\') $i++;
+                elseif ($c === '"') $inString = false;
+            } elseif ($c === '"') $inString = true;
+            elseif ($c === '{') $depth++;
+            elseif ($c === '}' && --$depth === 0) {
+                $object = json_decode(substr($text, $start, $i - $start + 1), true);
+                if (is_array($object) && !array_is_list($object)) return $object;
+                break;
+            }
+        }
+    }
+    return null;
+}
+
+/* What an undecodable reply looked like, for the log: shape only, no content. */
+function gatewayAiReplyShape(string $text): string
+{
+    $text = trim($text);
+    $open = substr_count($text, '{'); $close = substr_count($text, '}');
+    return 'length='.strlen($text).' braces='.$open.'/'.$close
+        .' starts_with='.json_encode(substr($text, 0, 1)).' ends_with='.json_encode(substr($text, -1))
+        .($open > $close ? ' (looks truncated)' : '');
+}
