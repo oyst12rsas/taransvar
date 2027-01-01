@@ -11,6 +11,7 @@ paired-phone connection as the AI server's alerts:
            DB server, which shows it as status dots like any other server.
   serve    unprivileged HTTPS service: serves both to paired phones, and the
            pairing page. It cannot run checks or change the root-owned files.
+  notify   root: puts a message in the phones' alerts, for other programs on this server.
   pair / devices / revoke / allow / operations / status / roles / configure   owner commands.
 
 Cases and approved repairs are in server_operations.py, a separate root program.
@@ -60,6 +61,9 @@ PLACE = re.compile(r"\{([a-z][a-z0-9_]*)\}")               # {setting}; a regex 
 UNIT = re.compile(r"[A-Za-z0-9@:._\\-]{1,200}")
 HOLD = 3                    # runs a new state must last before it is announced
 STALE_SECONDS = 600
+FETCH_WARN, FETCH_FAIL = 30, 60                       # minutes since a phone last fetched alerts (it tries every 15)
+TEST_SECONDS = 60           # least time between two test alerts asked for by phones
+LEVELS = ("action", "upgrade", "info")
 MAX_ALERTS = 200
 MAX_FEED = 50
 MAX_DEVICES = 10
@@ -526,6 +530,23 @@ def fill(check, role, settings):
     return result
 
 
+def phone_role(now):
+    """Whether warnings reach the owner. Without a phone that fetches them, every other alert here is lost."""
+    revoked = read_json(STATE / "revoked.json", []) or []
+    phones = [v for k, v in read_devices().items() if k not in revoked]
+    # The web service writes these times: one that is not a plausible past time counts as never.
+    times = [t for t in (v.get("alerts_at") for v in phones) if type(t) is int and 0 < t <= now + 60]
+    if not phones:
+        state, detail = "fail", "no phone is connected"
+    elif not times:
+        state, detail = "fail", "no connected phone has fetched alerts"
+    else:
+        age = max(0, int(now) - max(times)) // 60
+        state, detail = level(age, FETCH_WARN, FETCH_FAIL), f"last fetched by a phone {age} min ago"
+    return {"name": "phone", "title": "Alerts to your phone", "state": state,
+            "checks": [{"id": "alerts", "title": "Phone alerts", "state": state, "detail": detail}]}
+
+
 def run_role(role, settings):
     results = []
     for check in role["checks"]:
@@ -561,10 +582,31 @@ def add_alert(outbox, kind, title, text, now):
         "level": kind, "title": title[:200], "text": text[:2000]}])[-MAX_ALERTS:]
 
 
+TEST_TEXT = "This is a test. If your phone made a sound, alerts from this server reach you."
+
+
+def notify(kind, title, text, now=None):
+    """Queue a message from another program on this server. Returns its id."""
+    def clean(value, keep=""):
+        return "".join(c for c in value if c.isprintable() or c in keep).strip()
+    title, text = clean(title), clean(text, "\n")
+    if kind not in LEVELS or not title:
+        raise ConfigError("give a level (" + ", ".join(LEVELS) + ") and a title")
+    with open(STATE / ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        saved = read_json(STATE / "alerts.json", {}) or {}
+        outbox = {"last": int(saved.get("last", 0)), "items": list(saved.get("items", []))}
+        add_alert(outbox, kind, title, text, now or time.time())
+        write_json(STATE / "alerts.json", {**saved, **outbox})
+    return outbox["last"]
+
+
 def update_alerts(status, memory, outbox, now):
     """Announce a state once it has lasted HOLD runs. A healthy first run is not announced."""
     server, current = status["name"], {}
     for role in status["roles"]:
+        if role["name"] == "phone":
+            continue        # an alert cannot report that alerts are not fetched; the status dots do
         for check in role["checks"]:
             key = f"{role['name']}.{check['id']}"
             old = memory.get(key) or {"announced": "ok", "state": "ok", "runs": HOLD}
@@ -613,6 +655,7 @@ def collect(now=None):
             for check in system["checks"]:
                 if check["id"] in ("memory", "load", "disk"):
                     check["always"] = True
+        roles.append(phone_role(now))
         roles.append(system)
         status = {"schema": SCHEMA, "name": config["name"], "generated": int(now), "state": overall(roles), "roles": roles}
         saved = read_json(STATE / "alerts.json", {}) or {}
@@ -624,7 +667,12 @@ def collect(now=None):
             if device not in known:
                 add_alert(outbox, "info", f"{config['name']}: a phone was connected",
                           "If this was not you, run on the server: sudo tarasec-server devices\n\n" + summary(status), now)
-        write_json(STATE / "alerts.json", {**outbox, "checks": memory, "devices": devices})
+        # A test asked for from a phone goes the same way as a real alert. Only its time is read.
+        asked, tested = read_web("test.json").get("at"), saved.get("tested", 0)
+        if type(asked) is int and tested < asked <= now + 60:
+            tested = asked
+            add_alert(outbox, "action", f"{config['name']}: test alert", TEST_TEXT, now)
+        write_json(STATE / "alerts.json", {**outbox, "checks": memory, "devices": devices, "tested": tested})
         write_json(STATE / "status.json", status)
     if config.get("report_to"):
         report_to_db(config["report_to"], status, now)
@@ -763,6 +811,25 @@ class Phones:
                 write_json(WEB / "devices.json", devices, 0o600, group=False)
         return digest
 
+    def fetched(self, device, now=None):
+        """Remember that this phone fetched its alerts, which opening the status page does not do."""
+        now = int(now or time.time())
+        with self.lock:
+            devices = read_devices()
+            if device in devices and now - devices[device].get("alerts_at", 0) > 60:
+                devices[device]["alerts_at"] = now
+                write_json(WEB / "devices.json", devices, 0o600, group=False)
+
+    def ask_test(self, now=None):
+        """Ask the collector for a test alert; False if one was asked for just now."""
+        now = int(now or time.time())
+        with self.lock:
+            last = read_web("test.json").get("at", 0)
+            if 0 <= now - last < TEST_SECONDS:
+                return False
+            write_json(WEB / "test.json", {"at": now}, 0o600, group=False)
+        return True
+
     def save_key(self, device, key):
         """The phone's approval key. It has no effect until the owner allows it on the server."""
         if not valid_key(key):
@@ -892,9 +959,10 @@ def make_handler(phones, name):
                 self.json(503, {"error": "The checks on this server have stopped"})
                 return
             self.json(200, result)
+            phones.fetched(device)
 
         def do_POST(self):
-            if self.path not in ("/pair", "/pair-app", "/operations/key", "/operations/decision"):
+            if self.path not in ("/pair", "/pair-app", "/operations/key", "/operations/decision", "/test-alert"):
                 self.json(404, {"error": "Not found"})
                 return
             try:
@@ -905,6 +973,14 @@ def make_handler(phones, name):
                 self.json(400, {"error": "Bad request size"})
                 return
             form = parse_qs(self.rfile.read(length).decode("ascii", "replace"))
+            if self.path == "/test-alert":
+                if not phones.authorized(self.headers.get("Authorization", "")):
+                    self.json(401, {"error": "Unauthorized"})
+                elif phones.ask_test():
+                    self.json(200, {"ok": True})
+                else:
+                    self.json(429, {"error": "A test alert was sent less than a minute ago"})
+                return
             if self.path.startswith("/operations/"):
                 device = phones.authorized(self.headers.get("Authorization", ""))
                 if not device:
@@ -1044,11 +1120,16 @@ def command_devices(args):
     rows = [(k, v) for k, v in read_devices().items() if k not in revoked]
     approvers = read_json(STATE / "approvers.json", {}) or {}
     for key, value in rows:
-        created, seen = (time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t)) if isinstance(t, int) and t else "never"
-                         for t in (value.get("created"), value.get("last_seen")))
-        print(f"{key[:12]}  paired {created}  last seen {seen}" + ("  may approve repairs" if key in approvers else ""))
+        created, seen, fetched = (time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t)) if isinstance(t, int) and t else "never"
+                         for t in (value.get("created"), value.get("last_seen"), value.get("alerts_at")))
+        print(f"{key[:12]}  paired {created}  last seen {seen}  fetched alerts {fetched}" + ("  may approve repairs" if key in approvers else ""))
     if not rows:
         print("No phones are connected. Connect one with: sudo tarasec-server pair")
+
+
+def command_notify(args):
+    load_config()
+    print(f"queued as alert {notify(args.level, args.title, args.text)}")
 
 
 def command_revoke(args):
@@ -1143,6 +1224,10 @@ def main():
                        ("pair", "connect a phone"), ("devices", "list connected phones"), ("roles", "list the roles")):
         sub.add_parser(name, help=text)
     sub.add_parser("status", help="show the latest status").add_argument("--json", action="store_true")
+    p = sub.add_parser("notify", help="send a message to the connected phones")
+    p.add_argument("level", choices=LEVELS)
+    p.add_argument("title")
+    p.add_argument("text", nargs="?", default="")
     sub.add_parser("revoke", help="disconnect a phone").add_argument("device")
     sub.add_parser("allow", help="let a phone approve repairs").add_argument("code", help="shown in the app")
     sub.add_parser("operations", help="show or set the mode of server operations").add_argument(
