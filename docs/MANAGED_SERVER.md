@@ -84,6 +84,25 @@ out, and the installer names them.
   `tarasec.server_status.v1`. States are `ok`, `warn`, `fail` and `unknown`.
   `stale` is true when the checks have stopped. Needs an app version that shows it.
 
+- `POST /test-alert`: queues a test alert, which then travels the same way as a real one.
+
+**Phone alerts must arrive.** Every server has the check "Phone alerts". It is red
+when no phone is connected, when no connected phone has ever fetched its alerts,
+and when the last fetch is an hour old (yellow after 30 minutes). Opening the
+server in the app does not count. The app tries every 15 minutes, but Android can
+hold it back while the phone sleeps, so let TaraSec run without battery
+limits. This check is shown as a dot and never sent as an alert, because the
+alert would not arrive.
+
+Other programs on the server can send the owner a message:
+
+```
+sudo tarasec-server notify action "Restart the mail server" "Why, and what to do."
+```
+
+The level is `action`, `upgrade` or `info`. `sudo tarasec-server devices` shows
+when each phone last fetched its alerts.
+
 A server that is off or unreachable cannot send an alert. The app then shows an
 error for it under Alerts, but makes no sound.
 

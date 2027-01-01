@@ -410,6 +410,59 @@ class Web(Base):
         self.assertEqual(self.call("GET", f"/notifications?after={feed['latest']}", token=token)[0], 503)
         self.assertTrue(json.loads(self.call("GET", "/server-status", token=token)[1])["stale"])
 
+    def phone_check(self, now=None):
+        return ms.phone_role(now or time.time())["checks"][0]
+
+    def test_phone_alerts_are_red_until_a_phone_fetches_them(self):
+        self.assertEqual((self.phone_check()["state"], self.phone_check()["detail"]), ("fail", "no phone is connected"))
+        token = self.pair()["token"]
+        self.call("GET", "/server-status", token=token)             # opening the server in the app is not enough
+        self.assertEqual(self.phone_check()["detail"], "no connected phone has fetched alerts")
+        self.assertEqual(self.call("GET", "/notifications?after=0", token=token)[0], 200)
+        for _ in range(50):                                         # noted just after the answer is sent
+            if self.phone_check()["state"] == "ok":
+                break
+            time.sleep(0.05)
+        now = time.time()
+        self.assertEqual([self.phone_check(now + m * 60)["state"] for m in (0, 20, 40, 70)], ["ok", "ok", "warn", "fail"])
+        ms.write_json(ms.STATE / "revoked.json", [ms.sha(token)])
+        self.assertEqual(self.phone_check()["detail"], "no phone is connected")
+
+    def test_times_the_web_service_could_not_have_seen_are_ignored(self):
+        for bad in (time.time() + 9999, int(time.time()) + 9999, "1", True, -5, None):
+            ms.write_json(ms.WEB / "devices.json", {"a" * 64: {"alerts_at": bad}})
+            self.assertEqual(self.phone_check()["state"], "fail", bad)
+
+    def test_phone_check_is_a_dot_but_never_an_alert(self):
+        sent = []
+        value = {**self.config(), "report_to": "http://db/x"}
+        (ms.ETC / "config.json").write_text(json.dumps(value))
+        with mock.patch.object(ms, "report_to_db", lambda url, status, now: sent.append(ms.db_heartbeat(status))), \
+                mock.patch.object(ms, "run_role", return_value={"name": "r", "title": "R", "state": "ok", "checks": []}):
+            for _ in range(4):
+                status = ms.collect()
+        self.assertEqual(status["state"], "fail")
+        self.assertIn(("Phone alerts", "fail"), [(c["title"], c["state"]) for c in sent[-1]["checks"]])
+        self.assertEqual(ms.feed(0)["items"], [])
+
+    def test_test_alert_and_messages_reach_the_feed_once(self):
+        self.assertEqual(self.call("POST", "/test-alert", "x=1")[0], 401)
+        token = self.pair()["token"]
+        self.assertEqual(self.call("POST", "/test-alert", "x=1", token)[0], 200)
+        self.assertEqual(self.call("POST", "/test-alert", "x=1", token)[0], 429)
+        ms.notify("action", "Do this\x00", "line 1\nline 2")
+        with mock.patch.object(ms, "run_role", return_value={"name": "r", "title": "R", "state": "ok", "checks": []}):
+            ms.collect()
+            ms.collect()
+        items = json.loads(self.call("GET", "/notifications?after=0", token=token)[1])["items"]
+        titles = [i["title"] for i in items]
+        self.assertEqual((titles.count("Do this"), titles.count("box: test alert")), (1, 1))
+        self.assertEqual(items[0]["text"], "line 1\nline 2")
+        self.assertEqual(len({i["id"] for i in items}), len(items))
+        for bad in (("loud", "t"), ("info", " ")):
+            with self.assertRaises(ms.ConfigError):
+                ms.notify(*bad, "x")
+
     def test_silent_clients_do_not_block(self):
         import socket
         idle = [socket.create_connection(self.server.server_address) for _ in range(5)]
