@@ -118,6 +118,32 @@ class Checks(Base):
             self.assertEqual(ms.check_journal_last({"unit": "a", "pattern": "bad"})[0], "fail")
         self.assertEqual(ms.check_unit({"unit": "--all"})[0], "unknown")
 
+    def calls(self, *events):
+        """State and detail of a role's check for calls (minutes ago, HTTP status)."""
+        check = next(c for c in ms.load_role("ai-dispatcher")["checks"] if c["id"] == "failed_requests")
+        now = time.time()
+        text = "".join(f'{now - m * 60:.6f} h p[1]: 1.2.3.4 - - [x] "POST /assessment/prediction HTTP/1.1" {code} -\n'
+                       for m, code in sorted(events, reverse=True))
+        with mock.patch.object(ms, "command", return_value=text):
+            return ms.check_journal({**check, "unit": "d"})
+
+    def test_finished_outage_is_not_red_but_a_running_one_is(self):
+        outage = [(m, 504) for m in range(25, 400, 10)]
+        self.assertEqual(self.calls(*outage)[0], "fail")                            # no good call yet
+        self.assertEqual(self.calls(*outage, (8, 200))[0], "fail")                  # one may be luck
+        state, detail = self.calls(*outage, (8, 200), (4, 200))
+        self.assertEqual(state, "ok")
+        self.assertRegex(detail, r"^0 of 6 in the last 60 min, not counting an outage that ended \d\d:\d\d UTC$")
+        self.assertEqual(self.calls((58, 504), (70, 504), (80, 504), (30, 200), (20, 200))[0], "ok")    # only its end is left
+        self.assertEqual(self.calls((3, 504), (6, 504), (9, 504), (2, 200), (1, 200))[0], "fail")       # too soon to tell
+
+    def test_failures_that_are_not_an_outage_stay_red(self):
+        good = [(m + 0.5, 200) for m in range(1, 60)]
+        self.assertEqual(self.calls((30, 504), *good)[0], "fail")
+        self.assertEqual(self.calls((20, 504), (30, 504), (40, 504), (50, 504), *good)[0], "fail")      # a recurring fault
+        state, detail = self.calls((100, 504), (90, 504), (80, 504), (70, 200), (65, 200), (10, 503), *good)
+        self.assertEqual((state, detail), ("fail", "1 of 60 in the last 60 min"))                       # a new one afterwards
+
     def test_summary_item(self):
         path = self.dir / "quality.json"
         check = {"path": path, "item": "quality"}
@@ -269,13 +295,14 @@ class DbReport(Base):
     def test_failed_ai_requests_are_red_at_once(self):
         role = ms.load_role("ai-dispatcher")
         check = next(c for c in role["checks"] if c["id"] == "failed_requests")
-        lines = ('1.2.3.4 - - [x] "GET / HTTP/1.1" 401 -\n'
-                 '1.2.3.4 - - [x] "POST /assessment/prediction HTTP/1.1" 200 -\n')
+        stamp = f"{time.time() - 60:.6f} h p[1]: "
+        lines = (stamp + '1.2.3.4 - - [x] "GET / HTTP/1.1" 401 -\n' +
+                 stamp + '1.2.3.4 - - [x] "POST /assessment/prediction HTTP/1.1" 200 -\n')
         with mock.patch.object(ms, "command", return_value=lines):
             self.assertEqual(ms.check_journal({**check, "unit": "d"})[0], "ok")
         for bad in ('1.2.3.4 - - [x] "POST /assessment/prediction HTTP/1.1" 503 -',
                     '1.2.3.4 - - [x] "POST /reports/' + "a" * 32 + '/evidence HTTP/1.1" 404 -'):
-            with mock.patch.object(ms, "command", return_value=lines + bad + "\n"):
+            with mock.patch.object(ms, "command", return_value=lines + stamp + bad + "\n"):
                 self.assertEqual(ms.check_journal({**check, "unit": "d"}), ("fail", "1 of 2 in the last 60 min"), bad)
         for name in ("ai-global-threat", "ai-assistance"):
             for c in ms.load_role(name)["checks"]:

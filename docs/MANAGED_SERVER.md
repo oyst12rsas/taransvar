@@ -138,6 +138,12 @@ not get answered and has to be found and fixed. The detail says out of how many 
 requests, for example "1 of 125 in the last 60 min" (a `journal` check's
 optional `of` pattern counts the total).
 
+**An outage that is over is not red.** With `"outages": true`, a `journal` check with `of`
+leaves out the failures of a finished outage: 3 or more failures, each at most 30
+minutes after the one before, with at least half of the calls failing. It is over after
+2 good calls and 5 minutes without a failure. The detail still says when it ended.
+Single failures stay red for the hour.
+
 ## Server operations
 
 Off until you turn it on:
