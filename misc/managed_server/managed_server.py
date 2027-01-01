@@ -386,11 +386,60 @@ def check_disk(c):
     return level(percent, c.get("warn", 85), c.get("fail", 95)), f"{percent}% used, {usage.free / 1e9:.1f} GB free"
 
 
+def finished_outages(events, now):
+    """Outages that are over, as (first failure, last failure). events: (time, failed) of every call, oldest first.
+
+    An outage is 3 or more failures, each at most 30 minutes after the one before, while at least half of
+    the calls failed. It is over after 2 good calls and 5 minutes without a failure. Anything else, such as
+    one failed call in an hour of good ones, is a fault of its own and not an outage.
+    """
+    groups = []
+    for when, failed in events:
+        if failed:
+            if groups and when - groups[-1][-1] <= 1800:
+                groups[-1].append(when)
+            else:
+                groups.append([when])
+    over = []
+    for group in groups:
+        first, last = group[0], group[-1]
+        calls = sum(1 for when, _ in events if first <= when <= last)
+        good_after = sum(1 for when, failed in events if when > last and not failed)
+        if len(group) >= 3 and 2 * len(group) >= calls and good_after >= 2 and now - last >= 300:
+            over.append((first, last))
+    return over
+
+
+def check_calls(c, minutes):
+    """Failed calls in the last minutes, without those of an outage that is over: the service works again."""
+    now = time.time()
+    # Look further back than the window: an outage must still be recognised when only its end is left in it.
+    text = command("journalctl", "-u", c["unit"], "--since", f"-{minutes + 360}min", "-n", "50000", "-o", "short-unix",
+                   "--no-pager", "-q", timeout=40)
+    pattern, every = re.compile(c["pattern"]), re.compile(c["of"])
+    events = []
+    for line in text.splitlines():
+        failed = bool(pattern.search(line[:2000]))
+        if failed or every.search(line[:2000]):
+            events.append((float(line.split()[0]), failed))
+    outages = finished_outages(events, now)
+    recent = [(when, failed) for when, failed in events if when >= now - minutes * 60]
+    bad = [when for when, failed in recent if failed]
+    left = [when for when in bad if not any(first <= when <= last for first, last in outages)]
+    detail = f"{len(left)} of {len(recent)} in the last {minutes} min"
+    if len(left) < len(bad):
+        ended = time.strftime("%H:%M", time.gmtime(outages[-1][1]))     # its start may be before what was read
+        detail += f", not counting an outage that ended {ended} UTC"
+    return level(len(left), c.get("warn", 1), c.get("fail", 10)), detail
+
+
 def check_journal(c):
     """Number of matching lines. The lines themselves are never reported."""
     if not UNIT.fullmatch(c["unit"]) or c["unit"].startswith("-"):
         return "unknown", "bad unit name"
     minutes = int(c.get("minutes", 60))
+    if c.get("outages") is True and c.get("of"):
+        return check_calls(c, minutes)
     text = command("journalctl", "-u", c["unit"], "--since", f"-{minutes}min", "-n", "50000", "-o", "cat", "--no-pager",
                    "-q", timeout=40)
     pattern = re.compile(c["pattern"])
