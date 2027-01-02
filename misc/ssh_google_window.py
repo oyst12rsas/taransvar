@@ -138,6 +138,23 @@ def migration_blocked(port):
                for tool in ("iptables", "ip6tables"))
 
 
+def window_sources(sources, address):
+    if address is None:
+        return sources
+    if not isinstance(address, str) or '%' in address:
+        raise ValueError("Invalid SSH approval IP")
+    ip = ipaddress.ip_address(address)
+    if (not ip.is_global or ip.is_multicast or ip.is_reserved
+            or getattr(ip, "ipv4_mapped", None) is not None):
+        raise ValueError("Expected one public SSH approval IP")
+    if settings(POLICY).get("SSH_ALLOW_APPROVER_IP", "yes").lower() != "yes":
+        return sources
+    # Empty local list historically means any source during the window.
+    if not sources or any(ip in net for net in sources):
+        return sources
+    return [*sources, ipaddress.ip_network(ip)]
+
+
 def reconcile():
     port, sources = configuration()
     state = read_state()
@@ -150,12 +167,13 @@ def reconcile():
     if until > time.time():
         try:
             local_manager_policy.require_manager(state.get("approved_operator_sha256"))
+            sources = window_sources(sources, state.get("window_ip"))
         except (OSError, ValueError, RuntimeError):
             until = 0
     apply_rules(port, sources, until)
 
 
-def open_window(job_id, until, operator_hash=None, approved_at=None):
+def open_window(job_id, until, operator_hash=None, approved_at=None, window_ip=None):
     local_manager_policy.require_manager(operator_hash)
     port, sources = configuration()
     if migration_blocked(port):
@@ -168,7 +186,10 @@ def open_window(job_id, until, operator_hash=None, approved_at=None):
     closed_at = int(state.get("closed_at", 0))
     if closed_at and (isinstance(approved_at, bool) or not isinstance(approved_at, int) or approved_at <= closed_at):
         raise ValueError("Opening predates the last explicit SSH closure")
+    sources = window_sources(sources, window_ip)
     if state.get("id") == job_id:
+        if state.get("window_ip") != window_ip:
+            raise ValueError("Window retry changed source")
         if int(state.get("until", 0)) != until or state.get("approved_operator_sha256") != operator_hash:
             raise ValueError("Window retry changed deadline")
         reconcile()
@@ -185,7 +206,7 @@ def open_window(job_id, until, operator_hash=None, approved_at=None):
             "--on-calendar=@%d" % until, "--timer-property=AccuracySec=1s",
             "--timer-property=RandomizedDelaySec=0",
             "/usr/bin/python3", "/usr/local/lib/tarasec/ssh_google_window.py", "close", job_id)
-    write_state({"id": job_id, "until": until, "port": port, "approved_operator_sha256": operator_hash, "closed_at": closed_at})
+    write_state({"id": job_id, "until": until, "port": port, "window_ip": window_ip, "approved_operator_sha256": operator_hash, "closed_at": closed_at})
     try:
         apply_rules(port, sources, until)
     except Exception:
@@ -227,14 +248,15 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         if sys.argv[1:] == ["reconcile"]:
             reconcile()
-        elif len(sys.argv) in (5, 6) and sys.argv[1] == "open":
-            open_window(sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5]) if len(sys.argv) == 6 else None)
+        elif len(sys.argv) in (5, 6, 7) and sys.argv[1] == "open":
+            open_window(sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5]) if len(sys.argv) >= 6 else None,
+                        sys.argv[6] if len(sys.argv) == 7 else None)
         elif len(sys.argv) == 4 and sys.argv[1] == "lock":
             lock_now(sys.argv[2], sys.argv[3])
         elif len(sys.argv) == 3 and sys.argv[1] == "close":
             close_window(sys.argv[2])
         else:
-            raise ValueError("Expected reconcile, open ID DEADLINE OPERATOR_SHA256 [APPROVED_AT], lock ID OPERATOR_SHA256, or close ID")
+            raise ValueError("Expected reconcile, open ID DEADLINE OPERATOR_SHA256 [APPROVED_AT [PUBLIC_IP]], lock ID OPERATOR_SHA256, or close ID")
 
 
 if __name__ == "__main__":

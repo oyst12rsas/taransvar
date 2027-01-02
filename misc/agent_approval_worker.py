@@ -124,6 +124,10 @@ def execute_approved_job(job):
                 "open", job["id"], str(until), operator_hash]
         if isinstance(job.get("approved_at"), int) and not isinstance(job["approved_at"], bool):
             args.append(str(job["approved_at"]))
+        if "window_ip" in job:
+            if len(args) != 6 or not isinstance(job["window_ip"], str):
+                raise ValueError("Invalid approved SSH source or timestamp")
+            args.append(job["window_ip"])
         result = run(*args)
         success = result.returncode == 0
         audit({"action": "open_ssh_temporarily", "success": success})
