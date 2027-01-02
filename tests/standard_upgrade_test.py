@@ -1259,6 +1259,20 @@ class OperationsRecoveryTests(unittest.TestCase):
                 u.resume_operations(u.load_state())
         activate.assert_not_called()
 
+    def test_installed_wifi_watch_is_replaced_once(self):
+        target=self.root/'sbin/watch';saved=self.root/'backup'
+        source=u.REPO/'hotspot/opennds/tarasec-wifi-session-watch'
+        with patch.object(u,'run') as run:
+            self.assertFalse(u.refresh_wifi_watch(saved,target))
+            self.assertFalse(target.exists());run.assert_not_called()
+            target.parent.mkdir();target.write_text('old')
+            self.assertTrue(u.refresh_wifi_watch(saved,target))
+            self.assertEqual(target.read_bytes(),source.read_bytes())
+            self.assertEqual(target.stat().st_mode & 0o777,0o755)
+            self.assertEqual((saved/str(target).lstrip('/')).read_text(),'old')
+            self.assertFalse(u.refresh_wifi_watch(saved,target))
+        run.assert_called_once_with(['systemctl','try-restart','tarasec-wifi-session-watch.service'])
+
     def test_production_activation_needs_fresh_confirmation(self):
         self.prepare_recovery();u.MODE.write_text('production\n')
         with patch.object(u,'choice',return_value='no') as confirm,patch.object(u,'activate_operations') as activate:

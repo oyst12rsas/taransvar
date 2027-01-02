@@ -82,10 +82,14 @@ function aiStatusIssues($secondsSince, $status)
     if (isset($status['ld'])) {
         $loads = preg_split('/\s+/', trim((string)$status['ld']));
         $recentLoads = array_slice(array_map('floatval', $loads), 0, 2);
-        if ($recentLoads && max($recentLoads) >= 2) {
-            $issues[] = 'ERROR: high recent load (' . $status['ld'] . ')';
-        } elseif ($recentLoads && max($recentLoads) > 0.7) {
-            $issues[] = 'WARNING: elevated recent load (' . $status['ld'] . ')';
+        $cpuCount = isset($status['cpuCount']) && is_numeric($status['cpuCount'])
+            ? max(1, (int)$status['cpuCount']) : 1;
+        $loadPerCpu = max($recentLoads) / $cpuCount;    // same limits as the status dot
+        $loadText = round($loadPerCpu, 2) . ' per CPU; ' . trim((string)$status['ld']) . ' across ' . $cpuCount . ' CPUs';
+        if ($loadPerCpu >= 2) {
+            $issues[] = 'ERROR: high recent load (' . $loadText . ')';
+        } elseif ($loadPerCpu > 0.7) {
+            $issues[] = 'WARNING: elevated recent load (' . $loadText . ')';
         }
     }
     if (isset($status['rsyslog'])) {
