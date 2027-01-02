@@ -97,7 +97,8 @@ class ShippedCatalogTests(unittest.TestCase):
             entry = resolve(self.catalog, 'deployment:' + finding)
             self.assertEqual(entry['entry'], 'deployment:' + finding)
             # Faults with one known answer are repaired by code before the AI is asked.
-            known = finding in ('firewall_ssh_rule_ignores_allowed_sources', 'firewall_ipv6_input_policy_accept')
+            known = finding in ('firewall_ssh_rule_ignores_allowed_sources', 'firewall_ipv6_input_policy_accept',
+                                'firewall_ssh_guard_conflicts_with_config')
             self.assertEqual(entry['action'], 'handle_locally' if known else 'send_inhouse_ai')
             self.assertTrue(entry['evidence'], finding)
 

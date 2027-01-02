@@ -79,6 +79,15 @@ def read_firewall_config(path):
     return values
 
 
+def guard_conflicts(text, config):
+    """Values a hand-written SSH guard asserts that differ from the configuration.
+
+    Such a guard fails the firewall start as soon as the configuration changes."""
+    return [(name, expected, config.get(name, ''))
+            for name, expected in re.findall(r'test\s+"\$\{([A-Z_]+):-\}"\s*=\s*"?([^\s"]+)"?', text)
+            if config.get(name, '') != expected]
+
+
 def firewall_findings(run, root=Path('/')):
     """Read-only gateway firewall drift checks.
     Returns finding labels only, never rules, addresses or configuration."""
@@ -106,14 +115,9 @@ def firewall_findings(run, root=Path('/')):
     if (props.get('LoadState') != 'not-found' and props.get('UnitFileState')
             and props['UnitFileState'] not in ('enabled', 'enabled-runtime')):
         findings.append('firewall_service_not_enabled')
-    guard = local(SSH_GUARD)
     try:
-        # A hand-written guard that asserts old values fails the firewall
-        # start as soon as the configuration changes.
-        for name, expected in re.findall(r'test\s+"\$\{([A-Z_]+):-\}"\s*=\s*"?([^\s"]+)"?', guard.read_text(errors='replace')):
-            if config.get(name, '') != expected:
-                findings.append('firewall_ssh_guard_conflicts_with_config')
-                break
+        if guard_conflicts(local(SSH_GUARD).read_text(errors='replace'), config):
+            findings.append('firewall_ssh_guard_conflicts_with_config')
     except OSError:
         pass
     ssh_port = config.get('SSH_PORT', '22')

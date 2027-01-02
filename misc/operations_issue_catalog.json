@@ -182,13 +182,14 @@
     },
     "deployment:firewall_ssh_guard_conflicts_with_config": {
       "title": "Hand-written SSH guard stops the firewall from starting",
-      "action": "send_inhouse_ai",
+      "action": "handle_locally",
+      "handler": "firewall_repair",
       "evidence": [
         "firewall_config"
       ],
       "escalate_after": 2,
       "source": "operations_deployment.py: firewall_findings (gateways)",
-      "handling": "The hand-written /usr/local/sbin/tarasec-ssh-source-guard.sh checks old SSH_PORT or SSH_ALLOWED_SOURCES values, so the firewall start fails. /etc/tarasecfw.conf holds the owner's current settings and is correct. firewall_config shows each asserted value next to the config value, the files that call the guard, and the firewall service journal. Steps: copy the guard to a dated .bak file (/usr/bin/cp -p); change each stale asserted value to the config value with /usr/bin/sed -i using a | delimiter and the exact old and new text; check the guard with /usr/bin/bash -n; restart the failed firewall service from firewall_config.units and check that it is active. Propose one command per assessment as argv with expected_result and a recovery_plan that names the exact restore command; it goes to Gatekeeper for approval. Back up a file before changing it. Never flush chains, never change /etc/tarasecfw.conf to match old rules, and never remove the SSH gate chains or the app SSH window.",
+      "handling": "The agent already ran the known repair and it did not clear this. The repair replaces /usr/local/sbin/tarasec-ssh-source-guard.sh by a guard that reads SSH_PORT and the allowed sources from /etc/tarasecfw.conf on every run (the old guard is kept as a dated .bak next to it). It refuses when nothing listens on the configured SSH_PORT, when a recent SSH login is not in the allowed sources, when the guard is not a TARASEC_SSH_SOURCE guard, or when AUTO_FIREWALL_FIXES is off; its last line says which. If it was refused, report that reason and do not change the guard. /etc/tarasecfw.conf holds the owner's current settings: never change it to match the old guard. Never flush chains, and never remove the SSH gate chains or the app SSH window.",
       "verification": "The next deployment inventory no longer reports the finding and the firewall service is active."
     },
     "deployment:firewall_ssh_rule_ignores_allowed_sources": {
