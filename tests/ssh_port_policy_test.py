@@ -81,6 +81,9 @@ class PolicyTests(unittest.TestCase):
             rules = next(kwargs['input'] for args, kwargs in calls if args[0] == tool)
             self.assertLess(rules.index('--match-set'), rules.index('--dport 2345 -j REDIRECT'))
             self.assertLess(rules.index('--dport 2345 -j REDIRECT'), rules.index('--dport 1000:5000'))
+            self.assertIn('--dport 443 -j RETURN', rules)
+            self.assertNotIn('--dport 443 -j ACCEPT', rules)
+            self.assertIn('--dport 22 -j ACCEPT', rules)
             self.assertIn('--dport 3306 -j ACCEPT', rules)
             self.assertNotIn('--dport 2345 -j ACCEPT\n', rules)
         hooks = [args for args, _ in calls if 'PREROUTING' in args]

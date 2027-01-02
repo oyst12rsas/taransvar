@@ -121,7 +121,10 @@ def prepare():
                  f'-A {CHAIN} -p tcp --dport {port} -m set --match-set {name} src,dst -j ACCEPT',
                  f'-A {CHAIN} -p tcp --dport {port} -j REDIRECT --to-ports {backend}']
         for reserved in excluded:
-            lines.append(f'-A {CHAIN} -p tcp --dport {reserved} -j ACCEPT')
+            # Resume PREROUTING so Docker can DNAT HTTPS with the client IP intact.
+            # Never hand the decoy listener itself to a later port mapping.
+            target = 'RETURN' if reserved == 443 and reserved != backend else 'ACCEPT'
+            lines.append(f'-A {CHAIN} -p tcp --dport {reserved} -j {target}')
         for lo, hi in decoys:
             spec = str(lo) if lo == hi else f'{lo}:{hi}'
             lines.append(f'-A {CHAIN} -p tcp --dport {spec} -j REDIRECT --to-ports {backend}')
