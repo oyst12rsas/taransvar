@@ -139,7 +139,7 @@ def migration_blocked(port):
 
 
 def window_sources(sources, address):
-    if address is None:
+    if address is None or settings(POLICY).get("SSH_ALLOW_APPROVER_IP", "no").lower() != "yes":
         return sources
     if not isinstance(address, str) or '%' in address:
         raise ValueError("Invalid SSH approval IP")
@@ -147,8 +147,6 @@ def window_sources(sources, address):
     if (not ip.is_global or ip.is_multicast or ip.is_reserved
             or getattr(ip, "ipv4_mapped", None) is not None):
         raise ValueError("Expected one public SSH approval IP")
-    if settings(POLICY).get("SSH_ALLOW_APPROVER_IP", "yes").lower() != "yes":
-        return sources
     # Empty local list historically means any source during the window.
     if not sources or any(ip in net for net in sources):
         return sources
