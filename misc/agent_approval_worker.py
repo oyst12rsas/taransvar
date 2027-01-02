@@ -122,10 +122,11 @@ def execute_approved_job(job):
             raise ValueError("Invalid SSH window deadline")
         args = ["/usr/bin/python3", "/usr/local/lib/tarasec/ssh_google_window.py",
                 "open", job["id"], str(until), operator_hash]
-        if isinstance(job.get("approved_at"), int) and not isinstance(job["approved_at"], bool):
+        has_timestamp = type(job.get("approved_at")) is int
+        if has_timestamp:
             args.append(str(job["approved_at"]))
         if "window_ip" in job:
-            if len(args) != 6 or not isinstance(job["window_ip"], str):
+            if not has_timestamp or not isinstance(job["window_ip"], str):
                 raise ValueError("Invalid approved SSH source or timestamp")
             args.append(job["window_ip"])
         result = run(*args)

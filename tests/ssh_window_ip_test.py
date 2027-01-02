@@ -9,6 +9,23 @@ import ssh_google_window as w
 
 
 class WindowIP(unittest.TestCase):
+    def test_worker_command(self):
+        import agent_approval_worker as worker
+        job = dict(operation="open_ssh_temporarily", id="a"*32,
+                   approved_operator_sha256="b"*64, open_until=400,
+                   approved_at=100, window_ip="83.108.76.79")
+        with patch.object(worker.local_manager_policy, "require_manager"), \
+                patch.object(worker, "enabled", return_value=True), \
+                patch.object(worker, "audit"), patch.object(worker, "run") as run:
+            run.return_value.returncode = 0
+            self.assertTrue(worker.execute_approved_job(job))
+            run.assert_called_once_with("/usr/bin/python3", "/usr/local/lib/tarasec/ssh_google_window.py",
+                                        "open", job["id"], "400", "b"*64, "100", "83.108.76.79")
+            for invalid in (None, True, "100"):
+                with self.assertRaises(ValueError):
+                    worker.execute_approved_job(dict(job, approved_at=invalid))
+            run.assert_called_once()
+
     def test_lifetime(self):
         local = [ipaddress.ip_network("88.90.184.124/32")]
         state = {}
